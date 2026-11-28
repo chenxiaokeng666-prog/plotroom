@@ -21,6 +21,7 @@ from plotroom.ports.github_write import BranchUpdateReceipt
 
 BRANCH_UPDATE_STAGED = "core.branch_update_staged"
 BRANCH_UPDATE_AUTHORIZED = "core.branch_update_authorized"
+BRANCH_UPDATE_ATTEMPT_PIN = "core.branch_update_attempt_pin"
 BRANCH_UPDATE_DECLINED = "core.branch_update_declined"
 BRANCH_UPDATED = "core.branch_updated"
 BRANCH_UPDATE_CONFLICT = "branch_update_conflict"
@@ -31,7 +32,11 @@ BRANCH_UPDATE_FIELDS = (
 )
 
 BRANCH_UPDATED_FIELDS = (*BRANCH_UPDATE_FIELDS, FieldSpec("main_sha", "str"))
-BRANCH_UPDATE_AUTHORIZED_FIELDS = (*BRANCH_UPDATED_FIELDS, FieldSpec("action_key", "str"))
+BRANCH_UPDATE_AUTHORIZED_FIELDS = (
+    *BRANCH_UPDATED_FIELDS,
+    FieldSpec("action_key", "str"),
+    FieldSpec("calls_before", "int"),
+)
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,7 @@ async def stage_branch_update(uow: UnitOfWork, update: BranchUpdate) -> bool:
 
 
 async def authorize_branch_update(
-    uow: UnitOfWork, action: Action, update: BranchUpdate
+    uow: UnitOfWork, action: Action, update: BranchUpdate, *, calls_before: int
 ) -> tuple[Action, Event] | None:
     key = f"{action.key}:{update.main_sha}"
     fields = {
@@ -103,11 +108,32 @@ async def authorize_branch_update(
         "number": update.number,
         "head_sha": update.head_sha,
         "main_sha": update.main_sha,
+        "calls_before": calls_before,
     }
     result = await uow.append(NewEvent("core", BRANCH_UPDATE_AUTHORIZED, key, fields))
     if not result.created:
         return None
-    return await record_attempt(uow, action), result.event
+    attempted = await record_attempt(uow, action)
+    await uow.append(
+        NewEvent(
+            "core",
+            BRANCH_UPDATE_ATTEMPT_PIN,
+            f"{action.key}:{attempted.attempts}",
+            {"authorization": key},
+        )
+    )
+    return attempted, result.event
+
+
+async def previous_branch_update(uow: UnitOfWork, action: Action) -> Event | None:
+    if not action.attempts:
+        return None
+    pointer = await uow.find_event(
+        "core", BRANCH_UPDATE_ATTEMPT_PIN, f"{action.key}:{action.attempts}"
+    )
+    if pointer is None:
+        return None
+    return await uow.find_event("core", BRANCH_UPDATE_AUTHORIZED, pointer.fields["authorization"])
 
 
 def receipt_matches(receipt: object, authorization: Event) -> bool:

@@ -889,7 +889,9 @@ async def test_provider_ref_race_cannot_apply_the_evaluated_pins(
     tmp_path: Path, moved: str
 ) -> None:
     port = FixtureWrite()
-    store, ledger, runtime = await setup(tmp_path, FixedClock(), port)
+    store, ledger, runtime = await setup(
+        tmp_path, FixedClock(), port, attempts=1 if moved == "main" else 3
+    )
     try:
         await observe(ledger)
         assert await runtime.stage_branch_update(7)
@@ -898,10 +900,16 @@ async def test_provider_ref_race_cannot_apply_the_evaluated_pins(
         else:
             port.current_main = NEXT
         assert await runtime.run_one_action()
-        assert not await runtime.run_one_action()
         assert port.calls == [KEY]
         assert port.effects == {}
         assert not (await ledger.read_board("worker:worker1"))[1]
+        if moved == "main":
+            await observe(ledger, main=NEXT)
+            assert await runtime.run_one_action()
+            assert await ledger.pending_action() is None
+            assert port.calls == [KEY]  # a provider decline consumed the sole call
+        else:
+            assert not await runtime.run_one_action()  # unchanged evidence cannot replay a decline
     finally:
         await ledger.stop()
         await store.close()
@@ -912,7 +920,7 @@ async def test_gate_movement_between_authorization_and_call_defers_the_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: str
 ) -> None:
     port = FixtureWrite()
-    store, ledger, runtime = await setup(tmp_path, FixedClock(), port)
+    store, ledger, runtime = await setup(tmp_path, FixedClock(), port, attempts=1)
     original = ledger.run
     changed = False
 
@@ -925,7 +933,8 @@ async def test_gate_movement_between_authorization_and_call_defers_the_write(
             if moved == "head":
                 await observe(ledger, head=NEXT, version=2)
             elif moved == "main":
-                await observe(ledger, main=NEXT, overlap=False)
+                port.current_main = NEXT
+                await observe(ledger, main=NEXT)
             else:
                 await ledger.execute("orchestrator", "freeze", "freeze", {"reason": "fixture"})
         return result
@@ -938,6 +947,10 @@ async def test_gate_movement_between_authorization_and_call_defers_the_write(
         assert changed
         assert port.calls == []
         assert port.effects == {}
+        if moved == "main":
+            assert await runtime.run_one_action()
+            assert port.calls == [KEY]
+            assert port.effects == {KEY: receipt("conflict", NEXT)}
     finally:
         await ledger.stop()
         await store.close()

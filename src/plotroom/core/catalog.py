@@ -10,6 +10,7 @@ from plotroom.core.actions import ACTION_FIELDS, FAILED_ACTION
 from plotroom.core.ask_checks import ASK_ITEMS
 from plotroom.core.asks import record_ask
 from plotroom.core.branch_updates import (
+    BRANCH_UPDATE_ATTEMPT_PIN,
     BRANCH_UPDATE_AUTHORIZED,
     BRANCH_UPDATE_AUTHORIZED_FIELDS,
     BRANCH_UPDATE_CONFLICT,
@@ -175,7 +176,20 @@ def build_catalog(
     events.register(
         EventKind(BRANCH_UPDATE_AUTHORIZED, BRANCH_UPDATE_AUTHORIZED_FIELDS, frozenset({"system"}))
     )
-    events.register(EventKind(BRANCH_UPDATE_DECLINED, (), frozenset({"system"})))
+    events.register(
+        EventKind(
+            BRANCH_UPDATE_ATTEMPT_PIN,
+            (FieldSpec("authorization", "str"),),
+            frozenset({"system"}),
+        )
+    )
+    events.register(
+        EventKind(
+            BRANCH_UPDATE_DECLINED,
+            (FieldSpec("sent", "bool"),),
+            frozenset({"system"}),
+        )
+    )
     events.register(EventKind(BRANCH_UPDATED, BRANCH_UPDATED_FIELDS, frozenset({"system"})))
     for kind, fields in MERGE_EVENTS.items():
         events.register(EventKind(kind, fields, frozenset({"system"})))

@@ -15,12 +15,12 @@ from plotroom.core.actions import (
     record_attempt,
 )
 from plotroom.core.branch_updates import (
-    BRANCH_UPDATE_AUTHORIZED,
     BRANCH_UPDATE_DECLINED,
     BranchUpdate,
     authorize_branch_update,
     complete_branch_update,
     eligible_branch_update,
+    previous_branch_update,
     receipt_matches,
     stage_branch_update,
 )
@@ -249,19 +249,29 @@ class ProjectRuntime:
                     uow, action, "failed", failure_reason="legacy unbound branch update"
                 )
                 return None
-            prior = await uow.latest_event(
-                BRANCH_UPDATE_AUTHORIZED, fields={"action_key": action.key}
+            prior = await previous_branch_update(uow, action)
+            if action.attempts and prior is None:
+                log.warning("fixture branch update authorization is unavailable")
+                raise _BranchUpdateDeferred
+            declined = (
+                await uow.find_event("core", BRANCH_UPDATE_DECLINED, prior.upstream_id)
+                if prior is not None
+                else None
             )
-            outstanding = (
-                prior is not None
-                and await uow.find_event("core", BRANCH_UPDATE_DECLINED, prior.upstream_id) is None
-            )
+            outstanding = prior is not None and declined is None
             update = self._eligible_update(uow, snapshot)
             if not outstanding and update is not None and allowed(update):
-                if action.attempts >= self.action_attempts:
+                calls_before = (
+                    prior.fields["calls_before"] + int(declined.fields["sent"])
+                    if prior is not None and declined is not None
+                    else 0
+                )
+                if calls_before >= self.action_attempts:
                     await finish_action(uow, action, "failed")
                     return None
-                result = await authorize_branch_update(uow, action, update)
+                result = await authorize_branch_update(
+                    uow, action, update, calls_before=calls_before
+                )
                 if result is not None:
                     return result
                 raise _BranchUpdateDeferred
@@ -302,7 +312,9 @@ class ProjectRuntime:
             if update is None or not allowed(update) or update.main_sha != main_sha:
                 # The gate moved between commits. This turn has sent nothing.
                 await uow.append(
-                    NewEvent("core", BRANCH_UPDATE_DECLINED, authorization.upstream_id)
+                    NewEvent(
+                        "core", BRANCH_UPDATE_DECLINED, authorization.upstream_id, {"sent": False}
+                    )
                 )
                 return
             try:
@@ -319,7 +331,9 @@ class ProjectRuntime:
                 return
             if receipt is None:
                 await uow.append(
-                    NewEvent("core", BRANCH_UPDATE_DECLINED, authorization.upstream_id)
+                    NewEvent(
+                        "core", BRANCH_UPDATE_DECLINED, authorization.upstream_id, {"sent": True}
+                    )
                 )
             elif receipt_matches(receipt, authorization):
                 await complete_branch_update(uow, attempted, receipt, branch)
