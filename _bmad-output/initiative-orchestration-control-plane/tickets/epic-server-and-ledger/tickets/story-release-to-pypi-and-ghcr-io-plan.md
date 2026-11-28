@@ -42,6 +42,14 @@ The candidate check can read GitHub build evidence and fetch public dependencies
 
 The runner writes the candidate directory to temporary storage and prints the provenance. For a local run, set `--output` to a new directory outside the checkout to retain the files. The workflow uses read permissions and has no artifact upload step.
 
+## Release Please operator modes
+
+- **Propose.** Dispatch only `propose_release` on owner-reviewed main with the current SHA, the current version, and the exact successful main push CI run. The locked Release Please CLI package applies the proposal-only behavior of `skip-github-release`. Proposal planning reads reviewed files by SHA and checks the head on every commit-history page. Both proposal and overflow-note writers refuse a different base commit. The one Python component uses its separate Release Please PR branch and keeps a bare `v` tag. Repository Settings > Actions > General > Workflow permissions currently blocks GitHub Actions from creating or approving pull requests. Enable that setting only with separate owner authorization before the first proposal. CI on a PR opened by the default token may require the eligible maintainer's workflow approval in the PR. The clerk reviews and merges the release PR through the normal gate.
+- **Finalize.** After the reviewed merge and green CI on that exact current main tip, dispatch only `finalize_release` with the reviewed PR number, SHA, new version, matching v-tag, and CI run. The locked Release Please CLI package applies the same release-only behavior as `skip-github-pull-request`. Its manifest planner must return exactly the reviewed root release. The adapter rechecks the approved CI attempt and GitHub state and passes that one plan to Release Please's writer. It verifies the release and actual tag target before emitting the version, tag, SHA, and attempt to this same run's artifact builder. An exact existing release can resume through the verified receipt and repair interrupted release PR labels. A matching tag with a missing release can complete via the reviewed plan. Conflicts fail closed.
+- **Publish or recover.** The existing explicit `publish` dispatch still consumes an existing approved tag using its original gates. Finalization feeds these same verified jobs through workflow dependencies. Promotion does not depend on a tag or release event starting a second run.
+
+References for permissions and default-token events are the [Release Please action](https://github.com/googleapis/release-please-action#workflow-permissions) and [GitHub Actions workflow trigger documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). The proposal and finalize jobs have separate scopes. PyPI and GHCR permissions remain confined to their publishing jobs.
+
 ## Manual publishing
 
 The repository owner dispatches `release.yml` on main with `publish=true`, `candidate=false`, the exact reviewed SHA, stable non-seed version, existing matching v-tag, and successful main push CI run. The gate resolves the tag to the commit and rechecks the same current CI attempt before the verified bundle moves to either publish job. The build records the full bundle ID, a distribution-only bundle ID, one shared provenance checksum, and the CI attempt. Each publish job checks its pinned artifact and the provenance and digests for its required files.
@@ -75,3 +83,11 @@ Build, install, smoke, and Docker commands use disposable credential and home pa
 
 - The focused suites exercise owner and ref eligibility, annotated and lightweight tag resolution, stale CI evidence, manifest and file tampering, PyPI partial publication, and GHCR first-write and retry behavior.
 - The promotion checks bind the approved bundle to the saved image configuration and root filesystem independently of Docker’s storage-specific image ID. The reviewed workflow uses distinct scoped publishing jobs and the default preview still performs its read-only dry run.
+
+## Release Please verification
+
+- Run the focused Python candidate, publish, and Release Please guard suites on locked Python 3.14 and 3.15.
+- Run `node --test tests/test_release_please_finalize.cjs` and `actionlint` on both workflows.
+- Exercise the pinned Release Please package with fake GitHub calls and verify its Python package configuration updates the editable lock entry and plans the bare v-tag from the component PR.
+
+The locked Release Please package was exercised locally with a fake GitHub API. It produced the component PR, bumped project, lock and manifest versions, and finalized the requested bare v-tag. The before-write tests exercise stale base SHAs, wrong or extra proposals, draft conflicts, and interrupted label repair. The post-release registry smoke remains part of the later authorized first release.

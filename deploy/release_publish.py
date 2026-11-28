@@ -44,7 +44,7 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(ProxyHandler({}), NoRedirect())
 
 
-def dispatch_context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
+def owner_dispatch(sha: str, env: Mapping[str, str]) -> None:
     expected = {
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REPOSITORY": REPOSITORY,
@@ -52,10 +52,14 @@ def dispatch_context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
         "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/heads/main",
         "GITHUB_ACTOR": OWNER,
         "GITHUB_TRIGGERING_ACTOR": OWNER,
-        "GITHUB_SHA": args.sha,
+        "GITHUB_SHA": sha,
     }
     if any(env.get(name) != value for name, value in expected.items()):
         raise ValueError("publishing requires an owner dispatch of the reviewed main workflow")
+
+
+def dispatch_context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
+    owner_dispatch(args.sha, env)
     if (
         not re.fullmatch("[0-9a-f]{40}", args.sha)
         or not re.fullmatch("[1-9][0-9]*", args.ci_run)
@@ -410,6 +414,8 @@ def main() -> None:
             return
         attempt = approved(source, args, os.environ)
         if args.command == "build":
+            if args.ci_attempt is not None and args.ci_attempt != attempt:
+                raise ValueError("the finalized release CI attempt has changed")
             candidate.build(
                 argparse.Namespace(
                     source=source,
@@ -427,6 +433,9 @@ def main() -> None:
                 raise ValueError("the reviewed CI attempt changed during the build")
             logged_output("provenance_sha", args.provenance_sha)
             logged_output("ci_attempt", str(attempt))
+            logged_output("sha", args.sha)
+            logged_output("tag_name", args.tag)
+            logged_output("version", args.version)
         else:
             if not args.provenance_sha or not re.fullmatch(HEX, args.provenance_sha):
                 raise ValueError("a build provenance checksum is required for promotion")

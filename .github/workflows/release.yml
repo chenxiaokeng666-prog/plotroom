@@ -11,14 +11,25 @@ on:
         description: Publish the approved version to GHCR and PyPI
         type: boolean
         default: false
+      propose_release:
+        description: Open or update the conventional Release Please PR only
+        type: boolean
+        default: false
+      finalize_release:
+        description: Finalize the reviewed Release Please merge and promote it
+        type: boolean
+        default: false
+      release_pr:
+        description: Reviewed merged Release Please PR number for finalization
+        type: string
       release_tag:
-        description: Existing approved v-tag for publishing mode
+        description: Reviewed v-tag for publishing or finalization
         type: string
       reviewed_sha:
-        description: Full reviewed main SHA for candidate mode
+        description: Full reviewed main SHA
         type: string
       reviewed_version:
-        description: Reviewed Python version for candidate mode
+        description: Reviewed Python version on main
         type: string
       ci_run:
         description: Successful main push CI run ID for candidate mode
@@ -26,10 +37,13 @@ on:
 
 concurrency:
   group: >-
-    ${{ inputs.publish && !inputs.candidate &&
+    ${{ !inputs.candidate &&
+        ((inputs.publish && !inputs.finalize_release && !inputs.propose_release) ||
+         (inputs.finalize_release && !inputs.publish && !inputs.propose_release) ||
+         (inputs.propose_release && !inputs.publish && !inputs.finalize_release)) &&
         github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-        'plotroom-manual-publish' || format('release-preview-{0}', github.run_id) }}
+        'plotroom-manual-release' || format('release-preview-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -38,7 +52,7 @@ permissions:
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/main' && !inputs.candidate && !inputs.publish
+    if: github.ref == 'refs/heads/main' && !inputs.candidate && !inputs.publish && !inputs.propose_release && !inputs.finalize_release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -107,7 +121,7 @@ jobs:
           exit "$preview_status"
 
   candidate:
-    if: inputs.candidate && !inputs.publish
+    if: inputs.candidate && !inputs.publish && !inputs.propose_release && !inputs.finalize_release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -134,8 +148,101 @@ jobs:
             --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" \
             --ci-run "$CI_RUN" --output "$RUNNER_TEMP/plotroom-candidate"
 
+  reject_release_dispatch:
+    if: >-
+      ${{ (inputs.propose_release || inputs.finalize_release) &&
+          (inputs.candidate || inputs.publish || (inputs.propose_release && inputs.finalize_release) ||
+           github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main' ||
+           github.actor != github.repository_owner || github.triggering_actor != github.repository_owner ||
+           inputs.reviewed_sha != github.sha) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Refuse an ineligible Release Please dispatch
+        run: exit 1
+
+  propose_release:
+    if: >-
+      ${{ inputs.propose_release && !inputs.candidate && !inputs.publish && !inputs.finalize_release &&
+          github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          inputs.reviewed_sha == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_PR: ${{ inputs.release_pr }}
+      CI_RUN: ${{ inputs.ci_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the locked Release Please CLI
+        run: |
+          mkdir "$RUNNER_TEMP/release-please"
+          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
+          cd "$RUNNER_TEMP/release-please"
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Open or update the one reviewed proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node deploy/release_please_ops.cjs propose
+
+  finalize_release:
+    if: >-
+      ${{ inputs.finalize_release && !inputs.candidate && !inputs.publish && !inputs.propose_release &&
+          github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          inputs.reviewed_sha == github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+      issues: write
+    outputs:
+      release_created: ${{ steps.finish.outputs.release_created }}
+      release_verified: ${{ steps.finish.outputs.release_verified }}
+      sha: ${{ steps.finish.outputs.sha }}
+      tag_name: ${{ steps.finish.outputs.tag_name }}
+      version: ${{ steps.finish.outputs.version }}
+      ci_attempt: ${{ steps.finish.outputs.ci_attempt }}
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_PR: ${{ inputs.release_pr }}
+      CI_RUN: ${{ inputs.ci_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the locked Release Please CLI
+        run: |
+          mkdir "$RUNNER_TEMP/release-please"
+          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
+          cd "$RUNNER_TEMP/release-please"
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Finalize the one reviewed Release Please release
+        id: finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node deploy/release_please_ops.cjs finalize
+
   publish_candidate:
-    if: inputs.publish
+    needs: finalize_release
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.publish && !inputs.finalize_release && needs.finalize_release.result == 'skipped') ||
+           (inputs.finalize_release && needs.finalize_release.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -146,14 +253,26 @@ jobs:
       distribution_id: ${{ steps.distributions.outputs.artifact-id }}
       provenance_sha: ${{ steps.build.outputs.provenance_sha }}
       ci_attempt: ${{ steps.build.outputs.ci_attempt }}
+      sha: ${{ steps.build.outputs.sha }}
+      version: ${{ steps.build.outputs.version }}
+      tag_name: ${{ steps.build.outputs.tag_name }}
     env:
-      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
+      REVIEWED_SHA: ${{ needs.finalize_release.outputs.sha || inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ needs.finalize_release.outputs.version || inputs.reviewed_version }}
+      RELEASE_TAG: ${{ needs.finalize_release.outputs.tag_name || inputs.release_tag }}
       CI_RUN: ${{ inputs.ci_run }}
     steps:
       - name: Check dispatch context
-        if: inputs.candidate || github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main'
+        if: inputs.candidate || inputs.propose_release || github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main'
+        run: exit 1
+      - name: Require the verified GitHub release handoff
+        if: >-
+          ${{ inputs.finalize_release &&
+              (needs.finalize_release.outputs.release_verified != 'true' ||
+               needs.finalize_release.outputs.sha != inputs.reviewed_sha ||
+               needs.finalize_release.outputs.version != inputs.reviewed_version ||
+               needs.finalize_release.outputs.tag_name != inputs.release_tag ||
+               needs.finalize_release.outputs.ci_attempt == '') }}
         run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -165,10 +284,16 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
+          FINALIZED: ${{ inputs.finalize_release }}
+          FINALIZED_CI_ATTEMPT: ${{ needs.finalize_release.outputs.ci_attempt }}
         run: |
+          approval=()
+          if [[ "$FINALIZED" == "true" ]]; then
+            approval+=(--ci-attempt "$FINALIZED_CI_ATTEMPT")
+          fi
           uv run --no-project --python 3.14 python deploy/release_publish.py build \
             --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle"
+            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" "${approval[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -197,9 +322,9 @@ jobs:
       contents: read
       packages: write
     env:
-      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
+      REVIEWED_SHA: ${{ needs.publish_candidate.outputs.sha }}
+      REVIEWED_VERSION: ${{ needs.publish_candidate.outputs.version }}
+      RELEASE_TAG: ${{ needs.publish_candidate.outputs.tag_name }}
       CI_RUN: ${{ inputs.ci_run }}
       PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
     steps:
@@ -230,9 +355,9 @@ jobs:
       contents: read
       id-token: write
     env:
-      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
+      REVIEWED_SHA: ${{ needs.publish_candidate.outputs.sha }}
+      REVIEWED_VERSION: ${{ needs.publish_candidate.outputs.version }}
+      RELEASE_TAG: ${{ needs.publish_candidate.outputs.tag_name }}
       CI_RUN: ${{ inputs.ci_run }}
       PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
     steps:
