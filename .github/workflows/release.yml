@@ -2,6 +2,20 @@ name: Release preview
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Build and smoke-test a nonpublishing candidate
+        type: boolean
+        default: false
+      reviewed_sha:
+        description: Full reviewed main SHA for candidate mode
+        type: string
+      reviewed_version:
+        description: Reviewed Python version for candidate mode
+        type: string
+      ci_run:
+        description: Successful main push CI run ID for candidate mode
+        type: string
 
 permissions:
   contents: read
@@ -9,7 +23,7 @@ permissions:
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.candidate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -76,3 +90,31 @@ jobs:
           # Neutralize modern and legacy Actions commands in commit-derived text.
           tr -d '\r' < "$preview_dir/output" | sed -e 's/##\[/# #[/g' -e 's/^/| /'
           exit "$preview_status"
+
+  candidate:
+    if: inputs.candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.8"
+      - name: Verify and build the release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: |
+          uv run --no-project --python 3.14 python deploy/release_candidate.py \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" \
+            --ci-run "$CI_RUN" --output "$RUNNER_TEMP/plotroom-candidate"
