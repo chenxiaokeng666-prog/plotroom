@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -27,15 +28,22 @@ def test_archive_ignores_checkout_edits_replace_refs_and_local_attributes(
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
+    environment = {
+        **candidate.BUILD_ENV,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
 
     def git(*args: str) -> str:
         return subprocess.check_output(
             ("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", *args),
             cwd=repo,
+            env=environment,
             text=True,
         ).strip()
 
-    git("init", "-q")
+    git("init", "-q", "--template=")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / "input.txt").write_text("reviewed")
     git("add", "input.txt")
     git("commit", "-qm", "Reviewed")
