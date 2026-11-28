@@ -3,7 +3,7 @@ title: Prepare and publish the first Plotroom release
 type: feature
 ticket: 11
 created: '2026-11-28'
-status: in-progress
+status: built
 baseline_revision: 'ecbdc394ce93cbd22cd9d4346eb4049898efba6d'
 route: full
 route_source: auto
@@ -90,4 +90,12 @@ Build, install, smoke, and Docker commands use disposable credential and home pa
 - Run `node --test tests/test_release_please_finalize.cjs` and `actionlint` on both workflows.
 - Exercise the pinned Release Please package with fake GitHub calls and verify its Python package configuration updates the editable lock entry and plans the bare v-tag from the component PR.
 
-The locked Release Please package was exercised locally with a fake GitHub API. It produced the component PR, bumped project, lock and manifest versions, and finalized the requested bare v-tag. The before-write tests exercise stale base SHAs, wrong or extra proposals, draft conflicts, and interrupted label repair. The post-release registry smoke remains part of the later authorized first release.
+The locked Release Please package was exercised locally with a fake GitHub API. It produced the component PR, bumped project, lock and manifest versions, and finalized the requested bare v-tag. The before-write tests exercise stale base SHAs, wrong or extra proposals, draft conflicts, and interrupted label repair. The first-release registry smoke is recorded below.
+
+### First public release (2026-11-28)
+
+Built: [PR #245](https://github.com/mgd43b/plotroom/pull/245) for the Release Please
+handoff and [PR #247](https://github.com/mgd43b/plotroom/pull/247) for the reviewed
+0.1.0 release source. The [canonical #25 Notes](story-release-to-pypi-and-ghcr-io.md#first-public-release-2026-11-28)
+record the release, promotion, public receipts, local smoke, and finalization
+disposition. Both registries passed independent public readback.
