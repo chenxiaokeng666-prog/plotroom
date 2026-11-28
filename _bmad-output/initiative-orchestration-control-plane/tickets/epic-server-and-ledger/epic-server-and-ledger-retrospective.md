@@ -72,6 +72,14 @@ be attributed to this epic. The last endpoint is the final Epic 1 delivery.
 | 1.11 | ecbdc394..c5033a8d |
 | 1.12, 1.16 | c5033a8d..1802b4ec |
 
+### Safe-migration integration range
+
+The recorded 1.14 baseline, 38240710, is a branch-local container commit
+outside the verified main ancestry. For the integrated container and
+safe-migration changes (1.10 and 1.14), use [PR #183](https://github.com/mgd43b/plotroom/pull/183)'s
+actual first-parent merge range 4460dc2f..217cd36d. This records the exact
+merged diff without attributing the branch-only baseline to main.
+
 ## Findings
 
 The aggregate review traced how the daemon, transport and writer interfaces
