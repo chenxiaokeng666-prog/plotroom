@@ -45,3 +45,5 @@ The independent review found no remaining sweep regression. Opening review corre
 ## Verification
 
 The named regressions passed 11 cases each in the locked CPython 3.14.10 and 3.15.2 environments. The released baseline passed [main CI](https://github.com/mgd43b/plotroom/actions/runs/46186264879). Verify exact merge CI before recording native completion.
+
+- [Built in PR #249](https://github.com/mgd43b/plotroom/pull/249)

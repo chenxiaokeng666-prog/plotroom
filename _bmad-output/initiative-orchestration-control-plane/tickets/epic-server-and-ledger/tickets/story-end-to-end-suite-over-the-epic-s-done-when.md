@@ -5,11 +5,12 @@ title: "End-to-end suite over the epic's Done when"
 parent: epic-server-and-ledger
 covers: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11]
 after: [12, 10, 11]
+refined: true
 hitl: false
 risk: low
 tracker_id: "27"
 remote: "https://github.com/mgd43b/plotroom/issues/27"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # End-to-end suite over the epic's Done when
