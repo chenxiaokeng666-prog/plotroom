@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx2
 from mcp.client.client import Client
+from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +40,25 @@ with closing(sqlite3.connect("file:/data/bridge-fixture.db?mode=ro", uri=True)) 
         row = db.execute("SELECT state FROM actions WHERE action_key = ?",
                          (sys.argv[2],)).fetchone()
         print(json.dumps(row[0] if row else None))
+"""
+WATCH_PROBE = """
+import sys
+
+from mcp.client.client import Client
+from plotroom.app.cli import main
+
+call_tool = Client.call_tool
+
+async def report_wait(*args):
+    print("fixture watch is waiting", file=sys.stderr, flush=True)
+
+async def observed_call(self, name, *args, **kwargs):
+    if name == "wait":
+        kwargs["progress_callback"] = report_wait
+    return await call_tool(self, name, *args, **kwargs)
+
+Client.call_tool = observed_call
+sys.exit(main())
 """
 
 
@@ -76,15 +96,17 @@ async def verify_worker(url, operator, worker, database, *, stage_timer=None) ->
     assert urlsplit(url).hostname == "127.0.0.1"
     async with (
         connect(url, operator) as client,
-        connect(url, operator) as observer,
         connect(url, worker) as ingress,
     ):
         cursor = (await tool(client, "snapshot", {}))["cursor"]
+        # Observe progress on the CLI's own wait before sending the item. Its first timer
+        # recheck is after 10 seconds, so require the CLI's answer before then.
+        immediate_deadline = asyncio.get_running_loop().time() + 8
         watcher = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
-            "-m",
-            "plotroom",
+            "-c",
+            WATCH_PROBE,
             "watch",
             "--url",
             url,
@@ -95,16 +117,6 @@ async def verify_worker(url, operator, worker, database, *, stage_timer=None) ->
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        armed = asyncio.Event()
-
-        async def progress(_elapsed, _cap, _message=None):
-            armed.set()
-
-        # A 20-second wait first rechecks at 10 seconds. Require the result earlier.
-        immediate_deadline = asyncio.get_running_loop().time() + 8
-        wait = asyncio.create_task(
-            tool(observer, "wait", {"cursor": cursor, "timeout": 20}, progress_callback=progress)
-        )
         try:
             async with asyncio.timeout(15):
                 payload = {
@@ -114,18 +126,18 @@ async def verify_worker(url, operator, worker, database, *, stage_timer=None) ->
                     "turn_index": 1,
                 }
                 async with asyncio.timeout_at(immediate_deadline):
-                    await armed.wait()
-                    assert not wait.done()
-                    assert watcher.returncode is None
+                    assert watcher.stderr is not None
+                    ready = b"fixture watch is waiting\n"
+                    while (line := await watcher.stderr.readline()) != ready:
+                        assert line, "CLI exited before its wait was armed"
                     report = await tool(ingress, "ingest", payload)
-                    observed = await wait
+                    stdout, stderr = await watcher.communicate()
+                assert watcher.returncode == 0, stderr.decode()
+                observed = json.loads(stdout)
                 event = report["event"]
                 assert report["created"] is True
                 assert await tool(ingress, "ingest", payload) == {"event": event, "created": False}
 
-                stdout, stderr = await watcher.communicate()
-                assert watcher.returncode == 0, stderr.decode()
-                assert json.loads(stdout) == observed
                 assert observed["cursor"] > cursor
                 item = observed["item"]
                 assert item["kind"] == "inbound_message"
@@ -154,17 +166,87 @@ async def verify_worker(url, operator, worker, database, *, stage_timer=None) ->
         finally:
             if stage_timer is not None:
                 stage_timer(False)
-            wait.cancel()
             if watcher.returncode is None:
                 with suppress(ProcessLookupError):
                     os.killpg(watcher.pid, signal.SIGKILL)
                 async with asyncio.timeout(5):
                     await watcher.communicate()
-            await asyncio.gather(wait, return_exceptions=True)
+
+
+async def verify_lane_transports(url, operator, worker):
+    def stdio(token):
+        return Client(
+            StdioServerParameters(
+                command=sys.executable,
+                args=["-I", "-m", "plotroom", "connect", "--stdio", "--url", url],
+                env={"PLOTROOM_TOKEN": token},
+            ),
+            mode="auto",
+        )
+
+    async with asyncio.timeout(12):
+        for connection, suffix in ((lambda token: connect(url, token), "http"), (stdio, "stdio")):
+            lane = {"lane": suffix, "worker": suffix, "branch": suffix, "work_items": []}
+            async with connection(worker) as client:
+                denied = await client.call_tool(
+                    "lane_start", {**lane, "request_id": f"denied-{suffix}"}
+                )
+                assert json.loads(denied.content[0].text)["error"]["code"] == "forbidden"
+            async with connection(operator) as client:
+                started = await tool(
+                    client, "lane_start", {**lane, "request_id": f"start-{suffix}"}
+                )
+                assert (started["id"], started["worker"]) == (suffix, suffix)
+
+
+async def restart_board(url, operator):
+    async with connect(url, operator) as client:
+        return [await tool(client, name, {}) for name in ("snapshot", "next")]
+
+
+async def leave_failed_action_open(url, operator, bridge, board):
+    async with (
+        asyncio.timeout(12),
+        connect(url, operator) as client,
+        connect(url, bridge) as ingress,
+    ):
+        cursor = (await tool(client, "snapshot", {}))["cursor"]
+        # The configured worker has a lane, but no PR. Applying ready must fail.
+        await tool(
+            client,
+            "trigger",
+            {
+                "predicate": {"message_from": {"worker": "http"}},
+                "action": {"mark": {"lane": "http", "state": "ready"}},
+                "request_id": "fail-ready-without-pr",
+            },
+        )
+        await tool(
+            ingress,
+            "bridge_receive",
+            {"board": board, "message_id": 1, "sender": "acceptance-peer", "body": "Fail ready"},
+        )
+        while True:
+            update = await tool(client, "wait", {"cursor": cursor, "timeout": 10})
+            cursor = update["cursor"]
+            item = update["item"]
+            if item is not None and item["kind"] == "failed_action":
+                return item
+
+
+async def close_failed_action(url, operator, failed):
+    async with connect(url, operator) as client:
+        closed = await tool(
+            client, "ack", {"item": failed["id"], "request_id": "close-failed-ready"}
+        )
+        assert closed["state"] == "closed"
+        assert failed["id"] not in {
+            item["id"] for item in (await tool(client, "next", {}))["items"]
+        }
 
 
 async def check_project(url, operator, decision_id=None):
-    ready_url = url.removesuffix("/mcp") + "/readyz/bridge-fixture"
+    ready_url = url.removesuffix("/mcp") + "/readyz"
     async with httpx2.AsyncClient(trust_env=False) as http:
         ready = await http.get(ready_url)
         ready.raise_for_status()
@@ -237,12 +319,15 @@ def smoke(root: Path, name: str, tag: str, *, stage_timer=None) -> None:
     board = name + "-board"
     config = root / "plotroom.toml"
     config.write_text(
-        "wait_cap = 20\n[projects.bridge-fixture]\nwatchers = []\n"
+        "wait_cap = 20\naction_attempts = 1\ntick_seconds = 600\n"
+        "[projects.bridge-fixture]\nwatchers = []\n"
         f'[projects.bridge-fixture.switchboard]\nboard = "{board}"\nvia_bridge = true\n'
         "[projects.bridge-fixture.session_reader]\n"
         'claude_home = "/fixture/unused-claude"\napp_support = "/fixture/unused-desktop"\n'
         '[projects.bridge-fixture.workers.fixture]\nswitchboard_address = "fixture-peer"\n'
         'claude_session = "compose-fixture-session"\n'
+        '[projects.bridge-fixture.workers.http]\nswitchboard_address = "acceptance-peer"\n'
+        "[projects.bridge-fixture.workers.stdio]\n"
     )
     config.chmod(0o644)
     overlay = root / "compose.json"
@@ -317,14 +402,46 @@ def smoke(root: Path, name: str, tag: str, *, stage_timer=None) -> None:
         print(f"Compose fixture is running local image {image_id}.", flush=True)
         url = "http://" + command("port", "plotroom", "8765").strip() + "/mcp"
         operator, bridge_token = token("orchestrator"), token("bridge")
+        # Run a second service on the same volume, without publishing any ports.
+        second = subprocess.run(  # noqa: S603 - fixed fixture service, no shell
+            [*compose, "run", "--rm", "--no-deps", "--pull", "never", "-T", "plotroom", "serve"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert second.returncode == 4, second.stderr
+        assert "data directory is locked" in second.stderr, second.stderr
+        print("Compose lock passed: the second serve refused the owned volume.")
+
         decision_id = asyncio.run(check_project(url, operator))
+        asyncio.run(verify_lane_transports(url, operator, token("worker:fixture")))
+        print("Compose role checks passed over HTTP and connect --stdio.")
+        failed = asyncio.run(leave_failed_action_open(url, operator, bridge_token, board))
+        before = asyncio.run(restart_board(url, operator))
+        assert before[0]["lanes"] == {"active": 2}
+        assert failed in before[1]["items"]
+
         command("restart", "plotroom")
         command("up", "--detach", "--wait", "--no-build", "--no-recreate", "--pull", "never")
         assert command("ps", "-q", "plotroom").strip() == container
         url = "http://" + command("port", "plotroom", "8765").strip() + "/mcp"
         asyncio.run(check_project(url, operator, decision_id))
+        project_files = command(
+            "exec",
+            "-T",
+            "plotroom",
+            "python",
+            "-c",
+            "from pathlib import Path; print(*sorted(p.name for p in Path('/data').glob('*.db')))",
+        )
+        assert project_files.strip() == "bridge-fixture.db"
         assert database("decision", "orchestrator:compose-fixture-one") == "1"
-        print("Compose restart passed: readiness, original bearer, and one durable event.")
+        assert asyncio.run(restart_board(url, operator)) == before
+        print("Compose restart passed: readiness, original bearer, and the same nonempty board.")
+        asyncio.run(close_failed_action(url, operator, failed))
+        print("Compose failed action passed: the production next item closed through ack.")
 
         verify_bridge(root, board, url, operator, bridge_token, database, stage_timer=stage_timer)
         if stage_timer is not None:
@@ -336,7 +453,7 @@ def smoke(root: Path, name: str, tag: str, *, stage_timer=None) -> None:
             stage_timer(True)
         print(
             "Compose worker passed: one durable report on replay, session message, "
-            "armed MCP wake, CLI cursor observation, and acknowledgment."
+            "armed CLI watch wake, and acknowledgment."
         )
     finally:
         if stage_timer is not None:
