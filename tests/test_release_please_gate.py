@@ -295,6 +295,16 @@ def test_separate_modes_and_receipt_handoff() -> None:
         "pull-requests": "read",
         "issues": "write",
     }
+    assert "inputs.reviewed_sha == github.sha" in data["concurrency"]["group"]
+    for name, prerequisites in (
+        ("publish_ghcr", ("publish_candidate",)),
+        ("publish_pypi", ("publish_candidate", "publish_ghcr")),
+    ):
+        condition = jobs[name]["if"]
+        assert "!cancelled()" in condition
+        assert "finalize_release" not in condition
+        for prerequisite in prerequisites:
+            assert f"needs.{prerequisite}.result == 'success'" in condition
     assert jobs["publish_candidate"]["needs"] == "finalize_release"
     assert "needs.finalize_release.result == 'skipped'" in jobs["publish_candidate"]["if"]
     assert "needs.finalize_release.result == 'success'" in jobs["publish_candidate"]["if"]

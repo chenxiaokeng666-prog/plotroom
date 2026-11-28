@@ -43,6 +43,7 @@ concurrency:
          (inputs.propose_release && !inputs.publish && !inputs.finalize_release)) &&
         github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        inputs.reviewed_sha == github.sha &&
         'plotroom-manual-release' || format('release-preview-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -315,6 +316,7 @@ jobs:
 
   publish_ghcr:
     needs: publish_candidate
+    if: ${{ !cancelled() && needs.publish_candidate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -348,6 +350,9 @@ jobs:
 
   publish_pypi:
     needs: [publish_candidate, publish_ghcr]
+    if: >-
+      ${{ !cancelled() && needs.publish_candidate.result == 'success' &&
+          needs.publish_ghcr.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
