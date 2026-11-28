@@ -29,7 +29,7 @@ Reconcile deferred Epic 1 findings and verify each contract using the existing t
 | --- | --- |
 | Port discovery during paused HTTP shutdown | [#190](https://github.com/mgd43b/plotroom/pull/190) adds the assertion to `test_cancelling_during_uvicorns_own_shutdown_waits_for_it_and_keeps_the_lock`. It verifies the file is removed while the original owner still holds the lock. |
 | Existing token ID with a wrong digest | `test_rejected_bearers_skip_whole_snapshot_validation` rejects the wrong secret and still authenticates the original token. |
-| Concurrent local token updates | #190 adds `test_concurrent_local_tokens_stay_scoped_to_their_instances`, using lock contention between actual processes and verifying both entries. |
+| Concurrent local token updates | #190 adds `test_concurrent_local_tokens_stay_scoped_to_their_instances`. Two threads issue tokens for different daemon instances, contend for the shared registry, and verify both entries. A separately opened file descriptor verifies kernel lock exclusion during each registry read and write. |
 | Receipt replay after writer-rule withdrawal | #190 adds `test_withdrawn_writer_rule_refuses_receipt_replay`, which verifies refusal and no extra write. |
 | HTTP snapshot called by a drain token | `test_every_registered_tool` checks refusal when using the drain bearer over both HTTP and stdio. |
 | Closed stdout and silent open stdin | [#198](https://github.com/mgd43b/plotroom/pull/198) covers the pipe and terminal cases in `test_closing_stdout_ends_the_proxy_while_stdin_is_still_open` and `test_closing_stdout_ends_the_proxy_while_terminal_stdin_is_open`. |
@@ -40,7 +40,7 @@ Reconcile deferred Epic 1 findings and verify each contract using the existing t
 
 ## Review Triage Log
 
-The independent review found no remaining sweep regression or unsupported disposition.
+The independent review found no remaining sweep regression. Opening review corrected the token witness to describe thread-based issuance and kernel lock verification.
 
 ## Verification
 
