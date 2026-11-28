@@ -42,6 +42,9 @@ jobs:
         run: uv run python tests/depcheck.py
       - name: Tests
         run: uv run pytest
+      - name: Test the Release Please adapter
+        if: matrix.python == '3.14'
+        run: node --test tests/test_release_please_finalize.cjs
 
   image:
     runs-on: ubuntu-latest

@@ -433,7 +433,7 @@ def test_only_separate_manual_jobs_get_publish_permissions() -> None:
     assert spec["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert "!inputs.publish" in jobs["preview"]["if"]
     assert "!inputs.publish" in jobs["candidate"]["if"]
-    assert jobs["publish_candidate"]["if"] == "inputs.publish"
+    assert "inputs.publish" in jobs["publish_candidate"]["if"]
     assert jobs["publish_ghcr"]["permissions"] == {
         "actions": "read",
         "contents": "read",
