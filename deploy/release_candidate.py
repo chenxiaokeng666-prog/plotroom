@@ -416,7 +416,14 @@ def installed_smoke(version: str) -> None:
     print("Installed wheel passed loopback readiness and authenticated stdio snapshot.")
 
 
-def image_artifact(source: Path, output: Path, sha: str, version: str) -> dict[str, str]:
+def image_artifact(
+    source: Path,
+    output: Path,
+    sha: str,
+    version: str,
+    *,
+    preserve_reference: bool = False,
+) -> dict[str, str]:
     tag = f"plotroom:release-candidate-{uuid.uuid4().hex}"
     container = f"plotroom-rc-{uuid.uuid4().hex}"
     labels = {
@@ -504,13 +511,17 @@ raise SystemExit(0 if ready else 1)
             run("docker", "logs", container, cwd=source)
             raise RuntimeError("candidate image did not become ready")
         name = f"plotroom-{version}-image.tar"
-        run("docker", "image", "save", "--output", str(output / name), image_id, cwd=source)
+        reference = tag if preserve_reference else image_id
+        run("docker", "image", "save", "--output", str(output / name), reference, cwd=source)
         print("Local candidate image passed loopback readiness.")
-        return {
+        proof = {
             "artifact": name,
             "id": info["Id"],
             "platform": f"{info['Os']}/{info['Architecture']}",
         }
+        if preserve_reference:
+            proof["reference"] = reference
+        return proof
     finally:
         original_error = sys.exception()
         cleanup_failed = False
@@ -561,7 +572,13 @@ def build(args: argparse.Namespace) -> None:
         archive(source, args.sha, reviewed)
         check_version(reviewed, args.version)
         python_artifacts(reviewed, work, output, args.version, verifier)
-        image = image_artifact(reviewed, output, args.sha, args.version)
+        image = image_artifact(
+            reviewed,
+            output,
+            args.sha,
+            args.version,
+            preserve_reference=getattr(args, "preserve_image_reference", False),
+        )
         files = {
             artifact(output, "*.whl"),
             artifact(output, "*.tar.gz"),

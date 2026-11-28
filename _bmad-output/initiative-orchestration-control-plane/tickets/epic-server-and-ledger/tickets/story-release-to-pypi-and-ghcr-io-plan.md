@@ -17,7 +17,7 @@ context: []
 
 ## Intent
 
-Produce a verified release candidate for an explicitly reviewed main commit. Retain the read-only Release Please preview. Publishing remains a separate, authorized step.
+Produce a verified release candidate for an explicitly reviewed main commit. Retain the read-only Release Please preview. The manual publishing path takes a separately approved tag and promotes verified artifacts.
 
 ## Boundaries & Constraints
 
@@ -27,7 +27,7 @@ The candidate check can read GitHub build evidence and fetch public dependencies
 
 ## Code Map
 
-- `.github/workflows/release.yml` selects the default preview or opt-in candidate check.
+- `.github/workflows/release.yml` selects the default preview, opt-in candidate check, or separately requested publishing.
 - `deploy/release_candidate.py` validates the run and required jobs by attempt, archives tracked objects in an isolated Git directory, builds the artifacts, and exercises their runtime entry points.
 - `.github/workflows/ci.yml` supplies push CI evidence. `Dockerfile` is the image build input. `uv.lock` supplies hashed Python runtime dependencies.
 
@@ -42,13 +42,15 @@ The candidate check can read GitHub build evidence and fetch public dependencies
 
 The runner writes the candidate directory to temporary storage and prints the provenance. For a local run, set `--output` to a new directory outside the checkout to retain the files. The workflow uses read permissions and has no artifact upload step.
 
-## Future publish handoff
+## Manual publishing
 
-Keep publishing separately authorized. Recheck successful push CI for the reviewed release SHA and verify that the approved tag resolves to it. Build and verify the final artifacts once for that SHA, then carry those exact files and their digest manifest into promotion. The image tar checksum and Docker image ID describe the local build. Record the registry manifest digest after an authorized push.
+The repository owner dispatches `release.yml` on main with `publish=true`, `candidate=false`, the exact reviewed SHA, stable non-seed version, existing matching v-tag, and successful main push CI run. The gate resolves the tag to the commit and rechecks the same current CI attempt before the verified bundle moves to either publish job. The build publishes its Actions artifact ID and provenance checksum as job outputs. Both consumers verify the same immutable artifact, file set, provenance, and digests.
 
-The pending PyPI Trusted Publisher targets `mgd43b/plotroom`, workflow `release.yml`, and environment Any. A future PyPI job must match that identity and have job-scoped `id-token: write`. A future GHCR job must have job-scoped `packages: write`, repository access to `ghcr.io/mgd43b/plotroom`, and source and revision labels. Release Please write operations need separately authorized PR and release permissions. Repository Actions defaults are read-only and Actions PR approval is disabled.
+GHCR runs first with job-scoped `packages: write`. It checks the saved config digest, root filesystem, platform, source, revision, and version and records the registry manifest digest after pulling that digest and checking image identity and labels. An existing version must match the verified image. PyPI uses the pending Trusted Publisher for `mgd43b/plotroom` and `release.yml` with environment Any. Its separate job has `id-token: write` and invokes the pinned official publishing action. Existing files must match verified hashes, and only missing files are staged.
 
-After promotion, verify `uvx plotroom serve` and a GHCR pull by the published digest. Those observations complete the release acceptance.
+After a partial failure with the reviewed SHA still current and the same CI attempt, rerun the failed publishing job within the same workflow run to reuse the successful build job's artifact ID and provenance. If the artifact expired, compare independently verified bytes and existing registry state before attempting a new build. A conflicting immutable file or a different image fails closed. Publishing runs in this workflow share one concurrency group. The registry version must be managed through this path to avoid an out-of-band tag race.
+
+The actual release requires separate authorization. PyPI environment Any trusts eligible workflow identities across repository refs. Restrict who can modify and run `release.yml` as part of the repository trust boundary. GHCR first publishes packages with private visibility. Public digest-pull acceptance requires an authorized visibility decision. After promotion, verify `uvx plotroom serve` and pull the GHCR image by the recorded digest before completing #25. Release and tag creation remain separate operations.
 
 ## Verification
 
@@ -68,3 +70,8 @@ After promotion, verify `uvx plotroom serve` and a GHCR pull by the published di
 The check reads main after verifying all required jobs for the exact CI attempt. An isolated Git directory excludes local replacement refs and archive attributes. The installed-wheel smoke runs a copy of the committed verifier. The container check binds readiness to the installed version and saves the verified image ID. Output accepts exactly three regular artifacts and is staged beside the destination for atomic placement.
 
 Build, install, smoke, and Docker commands use disposable credential and home paths. After reading the historical job results, the check confirms the CI attempt is still current before reading main again. The nine review regressions cover local archive overrides, skipped jobs, a moving CI attempt or main ref, atomic output placement, symlink artifacts, and failure during container cleanup.
+
+## Publishing verification
+
+- The focused suites exercise owner and ref eligibility, annotated and lightweight tag resolution, stale CI evidence, manifest and file tampering, PyPI partial publication, and GHCR first-write and retry behavior.
+- The promotion checks bind the approved bundle to the saved image configuration and root filesystem independently of Docker’s storage-specific image ID. The reviewed workflow uses distinct scoped publishing jobs and the default preview still performs its read-only dry run.
