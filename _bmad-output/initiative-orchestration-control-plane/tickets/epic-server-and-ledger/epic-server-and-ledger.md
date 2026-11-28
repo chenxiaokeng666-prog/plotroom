@@ -82,3 +82,13 @@ An orchestrator can be restarted or compacted mid-run and rebuild the board from
   - Claude Code 2.1.325 marked the server failed in `/mcp`, retried with the legacy protocol, and logged `Dynamic Client Registration rejected (HTTP 401)`.
   - Both clients remained usable after the connection failed. Neither displayed a sign-in prompt during the check.
 - Native acceptance dependency: #25 supplies the CI-gated first PyPI wheel and GHCR image publication required by R10 and the final Done-when criterion.
+
+### First public release (2026-11-28)
+
+[Plotroom v0.1.0](https://github.com/mgd43b/plotroom/releases/tag/v0.1.0) published the first PyPI wheel and GHCR image from
+`c5033a8d84662954237b68d0394eef45e235dee4` after [green main CI](https://github.com/mgd43b/plotroom/actions/runs/46186264879). The
+[promotion run](https://github.com/mgd43b/plotroom/actions/runs/46187484289) and the public wheel `uvx` and anonymous image-pull
+checks are recorded in the [release verification notes](tickets/story-release-to-pypi-and-ghcr-io.md#first-public-release-2026-11-28).
+This supplies R10 and the release Done-when witness. #26 and #27 remain open
+for the refactor sweep and the full Epic 1 suite. The separate chart release
+remains under #125.
