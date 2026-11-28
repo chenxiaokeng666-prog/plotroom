@@ -291,7 +291,9 @@ async def test_branch_updated_logs_successful_receipt_once(tmp_path: Path) -> No
                 TIP,
             )
             assert not recovery_only
-            return BranchUpdateReceipt("updated", TIP)
+            return BranchUpdateReceipt(
+                "updated", TIP, repository, number, expected_head_sha, action_key
+            )
 
     store, ledger, _ = await runtime_for(tmp_path, FixedClock(), None, on=False)
     runtime = ProjectRuntime(

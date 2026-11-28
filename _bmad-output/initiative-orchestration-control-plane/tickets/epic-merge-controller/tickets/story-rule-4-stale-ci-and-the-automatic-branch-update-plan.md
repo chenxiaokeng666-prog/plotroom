@@ -80,3 +80,11 @@ Given two overlapping-file observations for the same head, including across rest
 - All 27 scoped tests passed after those corrections. The deterministic transport verifies SHA-pinned comparisons, the 300-file cap, ref movement, temporary refusals, restart-safe conflict reporting, and progress of unrelated queued actions during a freeze.
 - Owner verification of real write acceptance remains pending.
 - Built: https://github.com/mgd43b/plotroom/pull/152
+
+## 2026-11-28 follow-up on fixture authorization and receipts
+
+- The history above records the #152 implementation. The current dispatcher commits the operation and evaluated head and base before submission, then rechecks eligibility in the effect turn. An uncertain outcome permits receipt lookup only. A definite no-effect response can permit fresh evaluation at a different base. Previously authorized pairs stay consumed. A gate change before any request leaves the provider-call budget intact. Receipt recovery finds the durable pin by exact action and attempt identity.
+- Completion requires a receipt that matches the operation, repository, PR, head, base, and action key. Contradictory or unavailable receipts leave the action pending. Legacy queued updates without bound authorization fail closed.
+- Both locked Python versions passed 90 focused tests, including ref movement, response loss, restart, caller cancellation between commits, mismatched receipts, and API injection refusal. Independent BMad review confirmed the cancellation probe.
+- The [earlier native fixture observation](https://github.com/mgd43b/plotroom/actions/runs/46011166846) exercised GitHub's expected-head guard. The native endpoint still lacks an atomic expected-base guard and caller-keyed receipt lookup. Normal CLI serving stays read-only and #67 remains open.
+- Follow-up build and review evidence are recorded in [#244](https://github.com/mgd43b/plotroom/pull/244).
