@@ -88,7 +88,7 @@ An orchestrator can be restarted or compacted mid-run and rebuild the board from
 [Plotroom v0.1.0](https://github.com/mgd43b/plotroom/releases/tag/v0.1.0) published the first PyPI wheel and GHCR image from
 `c5033a8d84662954237b68d0394eef45e235dee4` after [green main CI](https://github.com/mgd43b/plotroom/actions/runs/46186264879). The
 [promotion run](https://github.com/mgd43b/plotroom/actions/runs/46187484289) and the public wheel `uvx` and anonymous image-pull
-checks are recorded in [#25](https://github.com/mgd43b/plotroom/issues/25).
+checks are recorded in the [release verification notes](tickets/story-release-to-pypi-and-ghcr-io.md#first-public-release-2026-11-28).
 This supplies R10 and the release Done-when witness. #26 and #27 remain open
 for the refactor sweep and the full Epic 1 suite. The separate chart release
 remains under #125.

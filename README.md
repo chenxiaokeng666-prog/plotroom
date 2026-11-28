@@ -142,10 +142,12 @@ port = 0
 
 ### Run the PyPI release
 
-With uv installed, start the daemon in the directory containing `plotroom.toml`.
+Use uv 0.13.8 or later. Run `uv python install 3.14` to install a uv-managed
+Python with the SQLite version Plotroom requires. Start the daemon in the
+directory containing `plotroom.toml`.
 
 ```sh
-uvx --python 3.14 --from plotroom==0.1.0 plotroom serve --config ./plotroom.toml
+uvx --python 3.14 --from plotroom==0.1.0 --managed-python plotroom serve --config ./plotroom.toml
 ```
 
 In a second terminal, issue an orchestrator token using the same config. Configure
@@ -153,9 +155,9 @@ your MCP client to run the proxy below with the returned `token_id` and an absol
 config path.
 
 ```sh
-uvx --python 3.14 --from plotroom==0.1.0 plotroom token issue \
+uvx --python 3.14 --from plotroom==0.1.0 --managed-python plotroom token issue \
   --config ./plotroom.toml --project example --role orchestrator
-uvx --python 3.14 --from plotroom==0.1.0 plotroom connect --stdio \
+uvx --python 3.14 --from plotroom==0.1.0 --managed-python plotroom connect --stdio \
   --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
 ```
 
