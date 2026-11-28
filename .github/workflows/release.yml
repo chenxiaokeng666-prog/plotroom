@@ -7,6 +7,13 @@ on:
         description: Build and smoke-test a nonpublishing candidate
         type: boolean
         default: false
+      publish:
+        description: Publish the approved version to GHCR and PyPI
+        type: boolean
+        default: false
+      release_tag:
+        description: Existing approved v-tag for publishing mode
+        type: string
       reviewed_sha:
         description: Full reviewed main SHA for candidate mode
         type: string
@@ -17,13 +24,21 @@ on:
         description: Successful main push CI run ID for candidate mode
         type: string
 
+concurrency:
+  group: >-
+    ${{ inputs.publish && !inputs.candidate &&
+        github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        'plotroom-manual-publish' || format('release-preview-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   pull-requests: read
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/main' && !inputs.candidate
+    if: github.ref == 'refs/heads/main' && !inputs.candidate && !inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -92,7 +107,7 @@ jobs:
           exit "$preview_status"
 
   candidate:
-    if: inputs.candidate
+    if: inputs.candidate && !inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -118,3 +133,139 @@ jobs:
           uv run --no-project --python 3.14 python deploy/release_candidate.py \
             --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" \
             --ci-run "$CI_RUN" --output "$RUNNER_TEMP/plotroom-candidate"
+
+  publish_candidate:
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      distribution_id: ${{ steps.distributions.outputs.artifact-id }}
+      provenance_sha: ${{ steps.build.outputs.provenance_sha }}
+      ci_attempt: ${{ steps.build.outputs.ci_attempt }}
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CI_RUN: ${{ inputs.ci_run }}
+    steps:
+      - name: Check dispatch context
+        if: inputs.candidate || github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.8"
+      - name: Verify and build the approved release
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run --no-project --python 3.14 python deploy/release_publish.py build \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
+            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: plotroom-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plotroom-publish-bundle/
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: distributions
+        with:
+          name: plotroom-distributions-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/plotroom-publish-bundle/*.whl
+            ${{ runner.temp }}/plotroom-publish-bundle/*.tar.gz
+            ${{ runner.temp }}/plotroom-publish-bundle/provenance.json
+            ${{ runner.temp }}/plotroom-publish-bundle/SHA256SUMS
+          if-no-files-found: error
+
+  publish_ghcr:
+    needs: publish_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CI_RUN: ${{ inputs.ci_run }}
+      PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish_candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/plotroom-publish-bundle
+          digest-mismatch: error
+      - name: Publish the verified image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          python3 -Es deploy/release_publish.py ghcr \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
+            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
+            --provenance-sha "$PROVENANCE_SHA"
+
+  publish_pypi:
+    needs: [publish_candidate, publish_ghcr]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CI_RUN: ${{ inputs.ci_run }}
+      PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish_candidate.outputs.distribution_id }}
+          path: ${{ runner.temp }}/plotroom-publish-bundle
+          digest-mismatch: error
+      - name: Stage missing verified distributions
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -Es deploy/release_publish.py prepare-pypi \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
+            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
+            --provenance-sha "$PROVENANCE_SHA" \
+            --pending "$GITHUB_WORKSPACE/.plotroom-pypi"
+      - name: Publish through PyPI Trusted Publishing
+        if: steps.prepare.outputs.pending == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: .plotroom-pypi/
+          skip-existing: false
+          verbose: false
+      - name: Verify published PyPI hashes
+        env:
+          CI_ATTEMPT: ${{ needs.publish_candidate.outputs.ci_attempt }}
+        run: |
+          python3 -Es deploy/release_publish.py verify-pypi \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
+            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
+            --provenance-sha "$PROVENANCE_SHA" --ci-attempt "$CI_ATTEMPT"
