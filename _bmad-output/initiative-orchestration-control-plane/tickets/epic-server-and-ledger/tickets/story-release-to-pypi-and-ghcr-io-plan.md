@@ -1,0 +1,70 @@
+---
+title: Prepare and publish the first Plotroom release
+type: feature
+ticket: 11
+created: '2026-11-28'
+status: in-progress
+baseline_revision: 'ecbdc394ce93cbd22cd9d4346eb4049898efba6d'
+route: full
+route_source: auto
+risk: medium
+lenses_ran: []
+review_loop_iteration: 0
+context: []
+---
+
+<frozen-after-approval>
+
+## Intent
+
+Produce a verified release candidate for an explicitly reviewed main commit. Retain the read-only Release Please preview. Publishing remains a separate, authorized step.
+
+## Boundaries & Constraints
+
+The candidate check can read GitHub build evidence and fetch public dependencies. It can build and run private disposable fixtures. Repository writes, registry credentials, release creation, tags, and deployments are outside candidate mode.
+
+</frozen-after-approval>
+
+## Code Map
+
+- `.github/workflows/release.yml` selects the default preview or opt-in candidate check.
+- `deploy/release_candidate.py` validates the run and required jobs by attempt, archives tracked objects in an isolated Git directory, builds the artifacts, and exercises their runtime entry points.
+- `.github/workflows/ci.yml` supplies push CI evidence. `Dockerfile` is the image build input. `uv.lock` supplies hashed Python runtime dependencies.
+
+## Tasks & Acceptance
+
+- Given the current main SHA and a matching successful push run of CI, when a candidate is requested, then it builds from archived tracked source and checks the Python metadata against the reviewed version, lockfile, and release manifest.
+- Given incomplete, stale, or unsuccessful CI proof, when candidate mode starts, then it fails before building and emits no candidate directory.
+- Given valid proof and a version agreement, when the candidate builds, then the wheel and sdist agree, the clean wheel install answers loopback readiness and authenticated MCP, and the local image answers readiness on its isolated network.
+- Given successful checks and stable CI proof, when the candidate finishes, then provenance identifies the repository, full SHA, version, CI run and attempt, image ID and platform, committed verifier SHA, and the sorted SHA-256 artifact checksums.
+
+## Implementation Notes
+
+The runner writes the candidate directory to temporary storage and prints the provenance. For a local run, set `--output` to a new directory outside the checkout to retain the files. The workflow uses read permissions and has no artifact upload step.
+
+## Future publish handoff
+
+Keep publishing separately authorized. Recheck successful push CI for the reviewed release SHA and verify that the approved tag resolves to it. Build and verify the final artifacts once for that SHA, then carry those exact files and their digest manifest into promotion. The image tar checksum and Docker image ID describe the local build. Record the registry manifest digest after an authorized push.
+
+The pending PyPI Trusted Publisher targets `mgd43b/plotroom`, workflow `release.yml`, and environment Any. A future PyPI job must match that identity and have job-scoped `id-token: write`. A future GHCR job must have job-scoped `packages: write`, repository access to `ghcr.io/mgd43b/plotroom`, and source and revision labels. Release Please write operations need separately authorized PR and release permissions. Repository Actions defaults are read-only and Actions PR approval is disabled.
+
+After promotion, verify `uvx plotroom serve` and a GHCR pull by the published digest. Those observations complete the release acceptance.
+
+## Verification
+
+- Run the candidate entry point against the current reviewed main SHA with successful push CI.
+- Pass an unrelated CI run and a mismatched version. Both must fail without a candidate directory.
+- Run `actionlint .github/workflows/release.yml` and Ruff on `deploy/release_candidate.py`.
+
+## Local evidence
+
+- The complete candidate command passed at `ad13e7c72683463fc89d841497aa93647d6b2b74` with version `0.0.0` and successful main push CI run `46158892557`, attempt 1.
+- Python 3.14.10 installed the wheel with the locked runtime dependencies. The installed CLI answered loopback readiness and an authenticated stdio snapshot. The Linux arm64 image built from the same revision and passed container-local readiness.
+- SHA-256 verification passed for the wheel, sdist, and saved image. The saved image labels identify the reviewed source SHA and version.
+- Wrong run, version, and checkout SHA each failed without emitting an output directory. Ruff and actionlint passed.
+
+## Review follow-up
+
+The check reads main after verifying all required jobs for the exact CI attempt. An isolated Git directory excludes local replacement refs and archive attributes. The installed-wheel smoke runs a copy of the committed verifier. The container check binds readiness to the installed version and saves the verified image ID. Output accepts exactly three regular artifacts and is staged beside the destination for atomic placement.
+
+Build, install, smoke, and Docker commands use disposable credential and home paths. After reading the historical job results, the check confirms the CI attempt is still current before reading main again. The nine review regressions cover local archive overrides, skipped jobs, a moving CI attempt or main ref, atomic output placement, symlink artifacts, and failure during container cleanup.
