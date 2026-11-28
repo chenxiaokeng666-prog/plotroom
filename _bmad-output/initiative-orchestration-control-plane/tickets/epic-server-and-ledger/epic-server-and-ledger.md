@@ -11,6 +11,7 @@ companions:
 after: []
 refined: true
 risk: high
+status: done
 ---
 
 # Server and ledger
@@ -92,3 +93,12 @@ checks are recorded in the [release verification notes](tickets/story-release-to
 This supplies R10 and the release Done-when witness. #26 and #27 remain open
 for the refactor sweep and the full Epic 1 suite. The separate chart release
 remains under #125.
+
+### Epic acceptance (2026-11-28)
+
+The [headless retrospective](epic-server-and-ledger-retrospective.md) records
+an accepted-with-open-items verdict. All 25 children and all seven Done-when
+criteria were verified, including the [exact main CI and Compose witness](https://github.com/mgd43b/plotroom/actions/runs/46192468674)
+and the [first public release](https://github.com/mgd43b/plotroom/releases/tag/v0.1.0).
+Repeat-release maintenance and stronger Compose resume-cursor verification
+remain nonblocking follow-ups.

@@ -38,7 +38,7 @@ Use the existing tests and Compose fixture. Scope any synthetic input to disposa
 
 - [x] Add a local real-CLI restart comparison over a nonempty board.
 - [x] Add missing Compose witnesses and keep the existing worker and bridge delivery assertions.
-- [ ] Verify the seven checks below, including actual CI on exact merge.
+- [x] Verify the seven checks below. All four [exact-main jobs](https://github.com/mgd43b/plotroom/actions/runs/46192468674) passed on 1802b4ec, including the [Compose image witness](https://github.com/mgd43b/plotroom/actions/runs/46192468674/job/141126165074).
 
 | Done-when | Witness |
 | --- | --- |
@@ -67,5 +67,5 @@ Use the existing tests and Compose fixture. Scope any synthetic input to disposa
 - The focused daemon, action, watch, intake, transport, and Epic 2 harness suites passed 122 tests per locked interpreter. The restart test also passed on both interpreters after the tick interval change.
 - After rebasing onto the release-evidence merge, the combined #26 and #27 selection passed 129 tests per locked interpreter at `5d85909f5366600170b0e97e6be2dd0b44d625e7`. Fresh disposable Compose passed at the same revision.
 - The CI Compose command passed on a locally built image and a disposable project. It witnessed lock refusal, both role checks, the same nonempty board across restart, a failed item closed by `ack`, project readiness and its single database, a live CLI watch wake, and the existing bridge and intake checks.
-- Ruff, Pyright, the dependency check, and actionlint passed. Exact-main CI and post-merge verification remain required.
+- Ruff, Pyright, the dependency check, and actionlint passed. The exact merge passed 129 focused tests per locked Python, disposable Compose, and all four main CI jobs. The suite reuses the verified public v0.1.0 release evidence.
 - [Built in PR #249](https://github.com/mgd43b/plotroom/pull/249)
