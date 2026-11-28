@@ -200,6 +200,58 @@ def test_sigterm_does_not_interrupt_project_teardown(config_path: Path, phase: s
         child.stop()
 
 
+async def test_a_restarted_serve_returns_the_same_nonempty_board(
+    config_path: Path, server_token: IssuedToken
+) -> None:
+    with config_path.open("r+", encoding="utf-8") as config:
+        settings = config.read()
+        config.seek(0)
+        config.write(f"tick_seconds = 600\n{settings}\n[projects.demo.workers.fixture]\n")
+
+    async def read_board(client: Client) -> list[dict[str, Any]]:
+        return [
+            tool_json(await client.call_tool(name, {}))["data"] for name in ("snapshot", "next")
+        ]
+
+    first = start_plotroom("serve", "--config", str(config_path))
+    try:
+        port = first.wait_for_log("serving")["port"]
+        async with authenticated_client(
+            f"http://127.0.0.1:{port}/mcp", server_token.bearer
+        ) as client:
+            started = await client.call_tool(
+                "lane_start",
+                {
+                    "lane": "fixture",
+                    "worker": "fixture",
+                    "branch": "fixture",
+                    "work_items": [],
+                    "request_id": "start-fixture",
+                },
+            )
+            assert tool_json(started)["ok"]
+            waiting = await client.call_tool(
+                "lane_update",
+                {"lane": "fixture", "waiting_on": "orchestrator", "request_id": "wait-fixture"},
+            )
+            assert tool_json(waiting)["ok"]
+            before = await read_board(client)
+            assert before[0]["lanes"] == {"active": 1}
+            assert [item["kind"] for item in before[1]["items"]] == ["lane_waiting"]
+    finally:
+        first.stop()
+
+    restarted = start_plotroom("serve", "--config", str(config_path))
+    try:
+        port = restarted.wait_for_log("serving")["port"]
+        async with authenticated_client(
+            f"http://127.0.0.1:{port}/mcp", server_token.bearer
+        ) as client:
+            assert await read_board(client) == before
+    finally:
+        restarted.stop()
+
+
 def test_a_second_serve_on_the_same_directory_exits_with_the_lock_error(
     server: tuple[Child, str], config_path: Path
 ) -> None:
