@@ -97,9 +97,13 @@ decisions, and track follow-up work. Start with the credential-free tour below, 
   [Epic #2](https://github.com/mgd43b/plotroom/issues/2). The live pilot for
   coordinating Plotroom's own development is deferred
   ([#110](https://github.com/mgd43b/plotroom/issues/110)).
-- **Publishing still open.** The first public release to PyPI and GHCR
-  ([#25](https://github.com/mgd43b/plotroom/issues/25)) and the published Helm chart
-  ([#125](https://github.com/mgd43b/plotroom/issues/125)) are pending.
+- **Public release.** Plotroom 0.1.0 is available as a [GitHub release],
+  a [PyPI package], and a [GHCR image] for `linux/amd64`. Publishing a Helm chart remains
+  tracked separately ([#125](https://github.com/mgd43b/plotroom/issues/125)).
+
+[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.0
+[PyPI package]: https://pypi.org/project/plotroom/0.1.0/
+[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1655484067
 
 ## Try it in a minute
 
@@ -126,16 +130,38 @@ You should see **7 passed**:
 
 ## Run your own
 
-Save this two-worker config next to the checkout as `plotroom.toml`:
+Save this two-worker config as `plotroom.toml`:
 
 ```toml
 data_dir = "plotroom-data"
+port = 0
 
 [projects.example.workers.agent]
 [projects.example.workers.tester]
 ```
 
-Start the daemon from the checkout. It runs in the foreground:
+### Run the PyPI release
+
+With uv installed, start the daemon in the directory containing `plotroom.toml`.
+
+```sh
+uvx --python 3.14 --from plotroom==0.1.0 plotroom serve --config ./plotroom.toml
+```
+
+In a second terminal, issue an orchestrator token using the same config. Configure
+your MCP client to run the proxy below with the returned `token_id` and an absolute
+config path.
+
+```sh
+uvx --python 3.14 --from plotroom==0.1.0 plotroom token issue \
+  --config ./plotroom.toml --project example --role orchestrator
+uvx --python 3.14 --from plotroom==0.1.0 plotroom connect --stdio \
+  --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
+```
+
+### Run from a checkout
+
+Put `plotroom.toml` next to the checkout, then start the daemon from the checkout directory.
 
 ```sh
 uv run --locked plotroom serve --config ../plotroom.toml
