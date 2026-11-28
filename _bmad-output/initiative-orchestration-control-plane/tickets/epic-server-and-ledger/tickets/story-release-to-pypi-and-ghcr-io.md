@@ -11,7 +11,7 @@ risk: low
 tracker_id: "25"
 assignee: "mgd43b"
 remote: "https://github.com/mgd43b/plotroom/issues/25"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Release to PyPI and ghcr.io
