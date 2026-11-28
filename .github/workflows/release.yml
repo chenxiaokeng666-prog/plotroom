@@ -25,7 +25,11 @@ on:
         type: string
 
 concurrency:
-  group: ${{ inputs.publish && 'plotroom-manual-publish' || format('release-preview-{0}', github.run_id) }}
+  group: >-
+    ${{ inputs.publish && !inputs.candidate &&
+        github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        'plotroom-manual-publish' || format('release-preview-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -139,7 +143,9 @@ jobs:
       contents: read
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      distribution_id: ${{ steps.distributions.outputs.artifact-id }}
       provenance_sha: ${{ steps.build.outputs.provenance_sha }}
+      ci_attempt: ${{ steps.build.outputs.ci_attempt }}
     env:
       REVIEWED_SHA: ${{ inputs.reviewed_sha }}
       REVIEWED_VERSION: ${{ inputs.reviewed_version }}
@@ -170,6 +176,17 @@ jobs:
           path: ${{ runner.temp }}/plotroom-publish-bundle/
           if-no-files-found: error
           compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: distributions
+        with:
+          name: plotroom-distributions-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/plotroom-publish-bundle/*.whl
+            ${{ runner.temp }}/plotroom-publish-bundle/*.tar.gz
+            ${{ runner.temp }}/plotroom-publish-bundle/provenance.json
+            ${{ runner.temp }}/plotroom-publish-bundle/SHA256SUMS
+          if-no-files-found: error
 
   publish_ghcr:
     needs: publish_candidate
@@ -224,7 +241,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.publish_candidate.outputs.artifact_id }}
+          artifact-ids: ${{ needs.publish_candidate.outputs.distribution_id }}
           path: ${{ runner.temp }}/plotroom-publish-bundle
           digest-mismatch: error
       - name: Stage missing verified distributions
@@ -246,9 +263,9 @@ jobs:
           verbose: false
       - name: Verify published PyPI hashes
         env:
-          GH_TOKEN: ${{ github.token }}
+          CI_ATTEMPT: ${{ needs.publish_candidate.outputs.ci_attempt }}
         run: |
           python3 -Es deploy/release_publish.py verify-pypi \
             --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
             --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
-            --provenance-sha "$PROVENANCE_SHA"
+            --provenance-sha "$PROVENANCE_SHA" --ci-attempt "$CI_ATTEMPT"

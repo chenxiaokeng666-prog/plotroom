@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import io
 import json
+import sys
 import tarfile
 from email.message import Message
 from pathlib import Path
@@ -206,6 +207,64 @@ def test_only_original_bundle_promotes(
         publisher.verify_bundle(args.bundle, args, 2 if damage == "attempt" else 1)
 
 
+def test_pypi_receipt_uses_pinned_provenance_after_main_moves(
+    publisher: ModuleType,
+    args: argparse.Namespace,
+    proof: dict[str, Any],
+    dispatch: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (args.bundle / proof["image"]["artifact"]).unlink()
+    assert publisher.verify_bundle(args.bundle, args, 1, packages_only=True) == proof
+    with pytest.raises(ValueError, match="reviewed release evidence"):
+        publisher.verify_bundle(args.bundle, args, 2, packages_only=True)
+    with pytest.raises(ValueError, match="missing or unexpected files"):
+        publisher.verify_bundle(args.bundle, args, 1)
+
+    receipts: list[dict[str, Any]] = []
+
+    def verify_pypi(receipt: dict[str, Any]) -> None:
+        receipts.append(receipt)
+
+    def stale(*_args: Any) -> None:
+        pytest.fail("receipt must not consult changing approval evidence")
+
+    for name, value in dispatch.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    def ignore_signal(_signum: int, _handler: object) -> None:
+        pass
+
+    monkeypatch.setattr(publisher.signal, "signal", ignore_signal)
+    monkeypatch.setattr(publisher, "approved", stale)
+    monkeypatch.setattr(publisher, "verify_pypi", verify_pypi)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "release_publish.py",
+            "verify-pypi",
+            "--sha",
+            SHA,
+            "--version",
+            args.version,
+            "--tag",
+            args.tag,
+            "--ci-run",
+            args.ci_run,
+            "--ci-attempt",
+            "1",
+            "--bundle",
+            str(args.bundle),
+            "--provenance-sha",
+            args.provenance_sha,
+        ],
+    )
+    publisher.main()
+    assert receipts == [proof]
+
+
 def test_pypi_partial_resume_and_conflict(
     publisher: ModuleType,
     args: argparse.Namespace,
@@ -386,6 +445,20 @@ def test_only_separate_manual_jobs_get_publish_permissions() -> None:
         "id-token": "write",
     }
     assert jobs["publish_pypi"]["needs"] == ["publish_candidate", "publish_ghcr"]
+    pypi_steps = jobs["publish_pypi"]["steps"]
+    assert (
+        pypi_steps[1]["with"]["artifact-ids"]
+        == "${{ needs.publish_candidate.outputs.distribution_id }}"
+    )
+    assert set(pypi_steps[-1]["env"]) == {"CI_ATTEMPT"}
+    for gate in (
+        "!inputs.candidate",
+        "github.repository ==",
+        "github.ref ==",
+        "github.actor ==",
+        "github.triggering_actor ==",
+    ):
+        assert gate in spec["concurrency"]["group"]
     for name in ("publish_candidate", "publish_ghcr", "publish_pypi"):
         assert "environment" not in jobs[name]
         for step in jobs[name]["steps"]:

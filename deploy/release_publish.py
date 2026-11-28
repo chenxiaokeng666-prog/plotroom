@@ -44,7 +44,7 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(ProxyHandler({}), NoRedirect())
 
 
-def approved(source: Path, args: argparse.Namespace, env: Mapping[str, str]) -> int:
+def dispatch_context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
     expected = {
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REPOSITORY": REPOSITORY,
@@ -65,6 +65,10 @@ def approved(source: Path, args: argparse.Namespace, env: Mapping[str, str]) -> 
         or args.tag != f"v{args.version}"
     ):
         raise ValueError("require a full SHA, CI run, non-seed stable version, and matching v-tag")
+
+
+def approved(source: Path, args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    dispatch_context(args, env)
     if candidate.committed_verifier()[0] != args.sha:
         raise ValueError("the committed verifier differs from the reviewed source")
     candidate.check_version(source, args.version)
@@ -93,8 +97,16 @@ def package_names(version: str) -> tuple[str, str]:
     return f"plotroom-{version}-py3-none-any.whl", f"plotroom-{version}.tar.gz"
 
 
-def verify_bundle(folder: Path, args: argparse.Namespace, attempt: int) -> dict[str, Any]:
-    names = {*package_names(args.version), f"plotroom-{args.version}-image.tar"}
+def verify_bundle(
+    folder: Path,
+    args: argparse.Namespace,
+    attempt: int,
+    *,
+    packages_only: bool = False,
+) -> dict[str, Any]:
+    packages = set(package_names(args.version))
+    expected = packages | {f"plotroom-{args.version}-image.tar"}
+    names = packages if packages_only else expected
     if folder.is_symlink() or {entry.name for entry in folder.iterdir()} != names | {
         "provenance.json",
         "SHA256SUMS",
@@ -104,7 +116,7 @@ def verify_bundle(folder: Path, args: argparse.Namespace, attempt: int) -> dict[
     if digest(provenance) != args.provenance_sha:
         raise ValueError("candidate provenance checksum differs from the build output")
     proof = json.loads(provenance.read_text())
-    expected = {
+    metadata = {
         "repository": REPOSITORY,
         "source_sha": args.sha,
         "verifier_sha": args.sha,
@@ -112,14 +124,20 @@ def verify_bundle(folder: Path, args: argparse.Namespace, attempt: int) -> dict[
         "ci_run": int(args.ci_run),
         "ci_run_attempt": attempt,
     }
-    if any(proof.get(key) != value for key, value in expected.items()):
+    if any(proof.get(key) != value for key, value in metadata.items()):
         raise ValueError("candidate provenance differs from the reviewed release evidence")
-    actual = {name: digest(folder / name) for name in sorted(names)}
+    checksums = proof["artifacts"]
+    if set(checksums) != expected or any(
+        not re.fullmatch(HEX, value) for value in checksums.values()
+    ):
+        raise ValueError("candidate provenance must bind exactly the wheel, sdist, and image")
     sums = folder / "SHA256SUMS"
     digest(sums)
-    if proof["artifacts"] != actual or sums.read_text() != "".join(
-        f"{value}  {name}\n" for name, value in actual.items()
+    if sums.read_text() != "".join(
+        f"{value}  {name}\n" for name, value in sorted(checksums.items())
     ):
+        raise ValueError("candidate checksum list does not match provenance")
+    if any(digest(folder / name) != checksums[name] for name in sorted(names)):
         raise ValueError("candidate artifact checksums do not match")
     image = proof["image"]
     if (
@@ -379,10 +397,17 @@ def main() -> None:
     parser.add_argument("--ci-run", required=True)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--provenance-sha")
+    parser.add_argument("--ci-attempt", type=int)
     parser.add_argument("--pending", type=Path)
     args = parser.parse_args()
     source = Path.cwd()
     try:
+        if args.command == "verify-pypi":
+            dispatch_context(args, os.environ)
+            if args.ci_attempt is None or args.ci_attempt < 1:
+                raise ValueError("the build CI attempt is required for receipt verification")
+            verify_pypi(verify_bundle(args.bundle, args, args.ci_attempt, packages_only=True))
+            return
         attempt = approved(source, args, os.environ)
         if args.command == "build":
             candidate.build(
@@ -401,12 +426,15 @@ def main() -> None:
             if approved(source, args, os.environ) != attempt:
                 raise ValueError("the reviewed CI attempt changed during the build")
             logged_output("provenance_sha", args.provenance_sha)
+            logged_output("ci_attempt", str(attempt))
         else:
             if not args.provenance_sha or not re.fullmatch(HEX, args.provenance_sha):
                 raise ValueError("a build provenance checksum is required for promotion")
             if args.command == "prepare-pypi" and args.pending is None:
                 raise ValueError("a staging directory is required for PyPI")
-            proof = verify_bundle(args.bundle, args, attempt)
+            proof = verify_bundle(
+                args.bundle, args, attempt, packages_only=args.command == "prepare-pypi"
+            )
 
             def recheck() -> None:
                 if approved(source, args, os.environ) != attempt:
@@ -416,8 +444,6 @@ def main() -> None:
                 pending = stage_packages(args.bundle, args.pending, proof, pypi_files(args.version))
                 recheck()
                 logged_output("pending", str(pending).lower())
-            elif args.command == "verify-pypi":
-                verify_pypi(proof)
             else:
                 missing_packages(proof, pypi_files(args.version))
                 publish_ghcr(args.bundle, proof, recheck)
