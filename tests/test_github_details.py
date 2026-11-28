@@ -455,7 +455,9 @@ async def test_details_stage_and_dispatch_pinned_fixture_update(tmp_path: Path) 
     ledger.start()
     credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
     port = create_autospec(FixtureGitHubWrite, instance=True)
-    port.update_branch.return_value = BranchUpdateReceipt("updated", MAIN_SHA)
+    port.update_branch.return_value = BranchUpdateReceipt(
+        "updated", MAIN_SHA, REPO, 4, FIRST, f"branch_update:4:{FIRST}"
+    )
     runtime = ProjectRuntime(
         ledger, clock, tick_seconds=5, action_attempts=3, fixture_github_write=port
     )

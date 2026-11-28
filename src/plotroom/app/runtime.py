@@ -15,13 +15,17 @@ from plotroom.core.actions import (
     record_attempt,
 )
 from plotroom.core.branch_updates import (
+    BRANCH_UPDATE_AUTHORIZED,
+    BRANCH_UPDATE_DECLINED,
     BranchUpdate,
+    authorize_branch_update,
     complete_branch_update,
     eligible_branch_update,
+    receipt_matches,
     stage_branch_update,
 )
 from plotroom.core.budgets import BUDGET_ITEM, record_budget_observations
-from plotroom.core.events import NewEvent, format_time
+from plotroom.core.events import Event, NewEvent, format_time
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_READY
 from plotroom.core.merge_gate import (
@@ -183,6 +187,9 @@ class ProjectRuntime:
         except _BranchUpdateDeferred, _FixtureMergeDeferred, _SendRouteDeferred:
             return False
         except Exception:
+            if action.kind == BRANCH_UPDATE:
+                log.warning("fixture branch update dispatch was deferred")
+                return False
             # Action payloads and exception text may be sensitive. The item points to the key.
             log.warning("action attempt failed", extra={"kind": action.kind})
             failed = True
@@ -222,22 +229,82 @@ class ProjectRuntime:
         repository = action.payload["repository"]
         number = action.payload["number"]
         head_sha = action.payload["head_sha"]
-        if port is None or repository != self.ledger.github_repository:
+        branch = action.payload.get("branch")
+        if (
+            port is None
+            or repository != self.ledger.github_repository
+            or action.key != f"{BRANCH_UPDATE}:{number}:{head_sha}"
+        ):
             raise _BranchUpdateDeferred
 
-        async def dispatch(uow: UnitOfWork) -> None:
+        def allowed(update: BranchUpdate | None) -> bool:
+            return update is not None and update.key == action.key and update.branch == branch
+
+        async def prepare(uow: UnitOfWork) -> tuple[Action, Event] | None:
             snapshot = await load_gate_snapshot(uow, repository, number)
-            pull = snapshot.pull
             if snapshot.freeze_reason is not None:
                 raise _BranchUpdateDeferred
+            if action.payload.get("bound_receipt") is not True:
+                await finish_action(
+                    uow, action, "failed", failure_reason="legacy unbound branch update"
+                )
+                return None
+            prior = await uow.latest_event(
+                BRANCH_UPDATE_AUTHORIZED, fields={"action_key": action.key}
+            )
+            outstanding = (
+                prior is not None
+                and await uow.find_event("core", BRANCH_UPDATE_DECLINED, prior.upstream_id) is None
+            )
             update = self._eligible_update(uow, snapshot)
-            eligible = update is not None and update.key == action.key
-            exhausted = action.attempts >= self.action_attempts
-            # A crash may leave a fixture receipt before any local attempt is committed.
-            recovery_only = not eligible or exhausted
-            main_sha = update.main_sha if update is not None and not recovery_only else None
-            # The fixture call and final guard share the writer turn. A freeze or
-            # projection change cannot commit between the guard and this effect.
+            if not outstanding and update is not None and allowed(update):
+                if action.attempts >= self.action_attempts:
+                    await finish_action(uow, action, "failed")
+                    return None
+                result = await authorize_branch_update(uow, action, update)
+                if result is not None:
+                    return result
+                raise _BranchUpdateDeferred
+
+            try:
+                receipt = await port.update_branch(
+                    repository=repository,
+                    number=number,
+                    action_key=action.key,
+                    expected_head_sha=head_sha,
+                    expected_main_sha=None,
+                    recovery_only=True,
+                )
+            except Exception as exc:
+                log.warning("fixture branch update receipt lookup failed")
+                raise _BranchUpdateDeferred from exc
+            if receipt is not None:
+                if not outstanding or prior is None or not receipt_matches(receipt, prior):
+                    log.warning("fixture branch update receipt did not match its authorization")
+                    raise _BranchUpdateDeferred
+                await complete_branch_update(uow, action, receipt, branch)
+                return None
+            pull = snapshot.pull
+            if not outstanding and pull is not None and pull.complete and pull.state == "merged":
+                await finish_action(uow, action, "done")
+                return None
+            raise _BranchUpdateDeferred
+
+        prepared = await self.ledger.run("system", prepare)
+        if prepared is None:
+            return
+        attempted, authorization = prepared
+
+        async def submit(uow: UnitOfWork) -> None:
+            snapshot = await load_gate_snapshot(uow, repository, number)
+            update = self._eligible_update(uow, snapshot)
+            main_sha = authorization.fields["main_sha"]
+            if update is None or not allowed(update) or update.main_sha != main_sha:
+                # The gate moved between commits. This turn has sent nothing.
+                await uow.append(
+                    NewEvent("core", BRANCH_UPDATE_DECLINED, authorization.upstream_id)
+                )
+                return
             try:
                 receipt = await port.update_branch(
                     repository=repository,
@@ -245,27 +312,21 @@ class ProjectRuntime:
                     action_key=action.key,
                     expected_head_sha=head_sha,
                     expected_main_sha=main_sha,
-                    recovery_only=recovery_only,
+                    recovery_only=False,
                 )
-            except Exception as exc:
-                if not recovery_only:
-                    raise
-                log.warning("fixture branch update receipt lookup failed")
-                raise _BranchUpdateDeferred from exc
+            except Exception:
+                log.warning("fixture branch update outcome is unknown; receipt required")
+                return
             if receipt is None:
-                if pull is not None and pull.complete and pull.state == "merged":
-                    await finish_action(uow, action, "done")
-                    return
-                if exhausted and eligible:
-                    await finish_action(uow, action, "failed")
-                    return
-                raise _BranchUpdateDeferred
-            branch = action.payload.get("branch")
-            if branch is None and pull is not None and pull.head_sha == head_sha:
-                branch = pull.branch
-            await complete_branch_update(uow, action, receipt, branch, recovery_only=recovery_only)
+                await uow.append(
+                    NewEvent("core", BRANCH_UPDATE_DECLINED, authorization.upstream_id)
+                )
+            elif receipt_matches(receipt, authorization):
+                await complete_branch_update(uow, attempted, receipt, branch)
+            else:
+                log.warning("fixture branch update receipt did not match its authorization")
 
-        await self.ledger.run("system", dispatch)
+        await self.ledger.run("system", submit)
 
     async def _dispatch_fixture_merge(self, action: Action) -> None:
         port = self._fixture_github_merge

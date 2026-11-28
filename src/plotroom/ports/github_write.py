@@ -12,6 +12,11 @@ type BranchUpdateOutcome = Literal["updated", "conflict"]
 class BranchUpdateReceipt:
     outcome: BranchUpdateOutcome
     main_sha: str
+    repository: str
+    number: int
+    head_sha: str
+    action_key: str
+    operation: str = "branch_update"
 
 
 class FixtureGitHubWrite(Protocol):
@@ -27,9 +32,13 @@ class FixtureGitHubWrite(Protocol):
     ) -> BranchUpdateReceipt | None:
         """Apply once per action key and return the recorded outcome on retry.
 
-        Return the recorded receipt before testing current SHAs. Recovery-only
+        Scope the key to the repository and PR. Return the recorded receipt
+        before testing current SHAs. Recovery-only
         calls can only return a receipt. New effects require both exact SHAs.
-        A missing receipt in recovery mode or a ref mismatch returns None.
+        A recovery-only None means no receipt is available. A write-capable
+        None confirms that the request had no effect, such as a ref mismatch.
+        An uncertain write raises instead. Receipts bind the operation and exact
+        applied pins to the caller's action identity.
         """
         ...
 

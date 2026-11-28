@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 from plotroom.core.actions import BRANCH_UPDATE, Action, finish_action, record_attempt
-from plotroom.core.events import FieldSpec, NewEvent
+from plotroom.core.events import Event, FieldSpec, NewEvent
 from plotroom.core.lanes import Lane
 from plotroom.core.merge_gate import (
     STALE_CI,
@@ -20,6 +20,8 @@ from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.github_write import BranchUpdateReceipt
 
 BRANCH_UPDATE_STAGED = "core.branch_update_staged"
+BRANCH_UPDATE_AUTHORIZED = "core.branch_update_authorized"
+BRANCH_UPDATE_DECLINED = "core.branch_update_declined"
 BRANCH_UPDATED = "core.branch_updated"
 BRANCH_UPDATE_CONFLICT = "branch_update_conflict"
 BRANCH_UPDATE_FIELDS = (
@@ -29,6 +31,7 @@ BRANCH_UPDATE_FIELDS = (
 )
 
 BRANCH_UPDATED_FIELDS = (*BRANCH_UPDATE_FIELDS, FieldSpec("main_sha", "str"))
+BRANCH_UPDATE_AUTHORIZED_FIELDS = (*BRANCH_UPDATED_FIELDS, FieldSpec("action_key", "str"))
 
 
 @dataclass(frozen=True)
@@ -82,9 +85,44 @@ async def stage_branch_update(uow: UnitOfWork, update: BranchUpdate) -> bool:
     if not cause.created:
         return False
     await uow.enqueue_action(
-        cause.event, BRANCH_UPDATE, {**payload, "branch": update.branch}, stable_key=update.key
+        cause.event,
+        BRANCH_UPDATE,
+        {**payload, "branch": update.branch, "bound_receipt": True},
+        stable_key=update.key,
     )
     return True
+
+
+async def authorize_branch_update(
+    uow: UnitOfWork, action: Action, update: BranchUpdate
+) -> tuple[Action, Event] | None:
+    key = f"{action.key}:{update.main_sha}"
+    fields = {
+        "action_key": action.key,
+        "repository": update.repository,
+        "number": update.number,
+        "head_sha": update.head_sha,
+        "main_sha": update.main_sha,
+    }
+    result = await uow.append(NewEvent("core", BRANCH_UPDATE_AUTHORIZED, key, fields))
+    if not result.created:
+        return None
+    return await record_attempt(uow, action), result.event
+
+
+def receipt_matches(receipt: object, authorization: Event) -> bool:
+    fields = authorization.fields
+    return (
+        isinstance(receipt, BranchUpdateReceipt)
+        and receipt.operation == BRANCH_UPDATE
+        and receipt.outcome in ("updated", "conflict")
+        and receipt.action_key == fields["action_key"]
+        and receipt.repository == fields["repository"]
+        and type(receipt.number) is int
+        and receipt.number == fields["number"]
+        and receipt.head_sha == fields["head_sha"]
+        and receipt.main_sha == fields["main_sha"]
+    )
 
 
 async def _conflict_lane(uow: UnitOfWork, action: Action, branch: str | None) -> Lane | None:
@@ -113,11 +151,7 @@ async def complete_branch_update(
     action: Action,
     receipt: BranchUpdateReceipt,
     branch: str | None,
-    *,
-    recovery_only: bool,
 ) -> None:
-    # After a crash, a fixture receipt can be the first durable indication of a write.
-    attempted = action if recovery_only and action.attempts else await record_attempt(uow, action)
     if receipt.outcome == "conflict":
         lane = await _conflict_lane(uow, action, branch)
         role = f"worker:{lane.worker}" if lane is not None else "orchestrator"
@@ -126,7 +160,9 @@ async def complete_branch_update(
             action.key,
             role,
             {
-                **action.payload,
+                **{
+                    name: value for name, value in action.payload.items() if name != "bound_receipt"
+                },
                 "main_sha": receipt.main_sha,
                 "lane": lane.id if lane is not None else None,
             },
@@ -142,4 +178,4 @@ async def complete_branch_update(
                 f"BRANCH UPDATED #{fields['number']}",
             )
         )
-    await finish_action(uow, attempted, "done")
+    await finish_action(uow, action, "done")

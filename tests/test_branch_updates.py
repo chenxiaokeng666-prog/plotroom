@@ -1,7 +1,10 @@
 """Deterministic Rule 4 observations and fixture-only effects."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
@@ -10,9 +13,12 @@ from fakes import FixedClock, commit_status_evidence
 from plotroom.adapters.github.pull_comparison import fetch_pull_comparison
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
+from plotroom.app.config import Config, ConfigError, GitHubConfig
 from plotroom.app.runtime import ProjectRuntime
+from plotroom.app.serve import Daemon
 from plotroom.core.actions import ACTION_PAGE_SIZE, Action
 from plotroom.core.branch_updates import (
+    BRANCH_UPDATE_AUTHORIZED,
     BRANCH_UPDATE_CONFLICT,
     BRANCH_UPDATE_STAGED,
     BranchUpdate,
@@ -37,7 +43,12 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.merge_overlap import PULL_COMPARISON, bind_overlap_labels
 from plotroom.core.unit_of_work import UnitOfWork
-from plotroom.ports.github_write import BranchUpdateReceipt, FixtureGitHubWrite
+from plotroom.ports.github_write import (
+    BranchUpdateOutcome,
+    BranchUpdateReceipt,
+    FixtureGitHubMerge,
+    FixtureGitHubWrite,
+)
 
 REPO = "example/demo"
 API = "https://api.github.test"
@@ -49,10 +60,16 @@ POLICY = GatePolicy(
 )
 
 
+def receipt(outcome: BranchUpdateOutcome, main_sha: str) -> BranchUpdateReceipt:
+    return BranchUpdateReceipt(outcome, main_sha, REPO, 7, HEAD, KEY)
+
+
 class FixtureWrite(FixtureGitHubWrite):
     def __init__(self, *, lose_response: bool = False, fail_lookup: bool = False) -> None:
         self.lose_response = lose_response
         self.fail_lookup = fail_lookup
+        self.crash_after_effect = False
+        self.receipt_available = True
         self.current_head = HEAD
         self.current_main = TIP
         self.calls: list[str] = []
@@ -76,13 +93,17 @@ class FixtureWrite(FixtureGitHubWrite):
             if self.fail_lookup:
                 self.fail_lookup = False
                 raise TimeoutError("temporary receipt lookup failure")
-            return self.effects.get(action_key)
+            return self.effects.get(action_key) if self.receipt_available else None
         self.calls.append(action_key)
         if action_key in self.effects:
             return self.effects[action_key]
         if (expected_head_sha, expected_main_sha) != (self.current_head, self.current_main):
             return None
-        self.effects[action_key] = BranchUpdateReceipt("conflict", self.current_main)
+        self.effects[action_key] = BranchUpdateReceipt(
+            "conflict", self.current_main, repository, number, expected_head_sha, action_key
+        )
+        if self.crash_after_effect:
+            raise asyncio.CancelledError
         if self.lose_response:
             self.lose_response = False
             raise TimeoutError("response lost after fixture effect")
@@ -354,20 +375,20 @@ async def test_conflict_survives_lost_response_and_restart(tmp_path: Path, after
         assert action.key == KEY
         assert action.attempts == 0
         if after == "main_moved_after_crash":
-            # Process death preempted the local receipt after the fixture effect.
-            with pytest.raises(TimeoutError, match="response lost"):
-                await port.update_branch(
-                    repository=REPO,
-                    number=7,
-                    action_key=KEY,
-                    expected_head_sha=HEAD,
-                    expected_main_sha=TIP,
-                )
+            port.crash_after_effect = True
+            assert not await runtime.run_one_action()  # writer rolls back the canceled effect turn
             assert (pending := await ledger.pending_action()) is not None
-            assert pending.attempts == 0
+            assert pending.attempts == 1
+            authorization = [
+                event
+                for event in await ledger.events_after(0)
+                if event.kind == BRANCH_UPDATE_AUTHORIZED
+            ]
+            assert len(authorization) == 1
+            assert authorization[0].fields["main_sha"] == TIP
         else:
             assert await runtime.run_one_action()
-        assert port.effects == {KEY: BranchUpdateReceipt("conflict", TIP)}
+        assert port.effects == {KEY: receipt("conflict", TIP)}
         assert not (await ledger.read_board("worker:worker1"))[1]
     finally:
         await ledger.stop()
@@ -389,16 +410,16 @@ async def test_conflict_survives_lost_response_and_restart(tmp_path: Path, after
             assert not await runtime.stage_branch_update(7)
         assert await runtime.run_one_action()
         assert not await runtime.run_one_action()
-        assert port.calls == ([KEY, KEY] if after == "unchanged" else [KEY])
-        assert port.lookups == ([] if after == "unchanged" else [KEY])
-        assert port.effects == {KEY: BranchUpdateReceipt("conflict", TIP)}
+        assert port.calls == [KEY]
+        assert port.lookups == [KEY]
+        assert port.effects == {KEY: receipt("conflict", TIP)}
         items = (await ledger.read_board("worker:worker1"))[1]
         assert [(item.kind, item.subject_ref) for item in items] == [(BRANCH_UPDATE_CONFLICT, KEY)]
         assert items[0].context["lane"] == "lane1"
         assert items[0].context["main_sha"] == TIP
         events = await ledger.events_after(0)
         [completed] = [event for event in events if event.kind == "core.action_done"]
-        assert completed.fields["attempt"] == (2 if after == "unchanged" else 1)
+        assert completed.fields["attempt"] == 1
         assert [event.upstream_id for event in events if event.kind == BRANCH_UPDATE_STAGED] == [
             KEY
         ]
@@ -648,7 +669,8 @@ async def test_defer_until_refs_return_to_eligibility(tmp_path: Path, movement: 
         clock.advance(1)
         await observe(ledger)
         port.current_main = NEXT
-        assert not await runtime.run_one_action()
+        assert await runtime.run_one_action()
+        assert not await runtime.run_one_action()  # identical declined pins stay consumed
         assert port.calls == [KEY]
         assert not port.effects
         if movement == "base":
@@ -669,7 +691,7 @@ async def test_defer_until_refs_return_to_eligibility(tmp_path: Path, movement: 
         assert await runtime.run_one_action()
         assert await ledger.pending_action() is None
         assert port.calls == [KEY, KEY]
-        assert port.effects == {KEY: BranchUpdateReceipt("conflict", NEXT)}
+        assert port.effects == {KEY: receipt("conflict", NEXT)}
     finally:
         await ledger.stop()
         await store.close()
@@ -785,3 +807,227 @@ def test_fixture_write_surface() -> None:
         "update_branch",
         "merge",
     }
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"main_sha": NEXT},
+        {"repository": "example/foreign"},
+        {"head_sha": NEXT},
+        {"number": 8},
+        {"action_key": "another-action"},
+        {"operation": "merge"},
+        {"outcome": "other"},
+    ],
+)
+async def test_contradictory_receipt_cannot_complete_action(
+    tmp_path: Path, wrong: dict[str, str | int]
+) -> None:
+    port = FixtureWrite()
+    store, ledger, runtime = await setup(tmp_path, FixedClock(), port)
+    try:
+        await observe(ledger)
+        assert await runtime.stage_branch_update(7)
+        port.effects[KEY] = replace(receipt("conflict", TIP), **wrong)
+        assert await runtime.run_one_action()
+        assert not await runtime.run_one_action()
+        assert port.calls == [KEY]
+        assert port.lookups == [KEY]
+        assert (pending := await ledger.pending_action()) is not None
+        assert pending.attempts == 1
+        assert not [
+            item
+            for item in (await ledger.read_board("orchestrator"))[1]
+            if item.kind == BRANCH_UPDATE_CONFLICT
+        ]
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_unavailable_receipt_after_restart_cannot_retry_update(tmp_path: Path) -> None:
+    clock = FixedClock()
+    port = FixtureWrite(lose_response=True)
+    store, ledger, runtime = await setup(tmp_path, clock, port)
+    try:
+        await observe(ledger)
+        assert await runtime.stage_branch_update(7)
+        assert await runtime.run_one_action()
+        assert port.effects == {KEY: receipt("conflict", TIP)}
+    finally:
+        await ledger.stop()
+        await store.close()
+
+    port.receipt_available = False
+    store, ledger, runtime = await setup(tmp_path, clock, port, lane=False)
+    try:
+        await observe(ledger)
+        assert not await runtime.stage_branch_update(7)
+        assert not await runtime.run_one_action()
+        await observe(ledger, main=NEXT)
+        assert not await runtime.run_one_action()
+        assert (pending := await ledger.pending_action()) is not None
+        assert pending.attempts == 1
+        assert port.calls == [KEY]
+        assert port.lookups == [KEY, KEY]
+
+        port.receipt_available = True
+        assert await runtime.run_one_action()
+        assert not await runtime.run_one_action()
+        assert await ledger.pending_action() is None
+        assert port.calls == [KEY]
+        [item] = (await ledger.read_board("worker:worker1"))[1]
+        assert item.context["main_sha"] == TIP
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+@pytest.mark.parametrize("moved", ["head", "main"])
+async def test_provider_ref_race_cannot_apply_the_evaluated_pins(
+    tmp_path: Path, moved: str
+) -> None:
+    port = FixtureWrite()
+    store, ledger, runtime = await setup(tmp_path, FixedClock(), port)
+    try:
+        await observe(ledger)
+        assert await runtime.stage_branch_update(7)
+        if moved == "head":
+            port.current_head = NEXT
+        else:
+            port.current_main = NEXT
+        assert await runtime.run_one_action()
+        assert not await runtime.run_one_action()
+        assert port.calls == [KEY]
+        assert port.effects == {}
+        assert not (await ledger.read_board("worker:worker1"))[1]
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+@pytest.mark.parametrize("moved", ["head", "main", "freeze"])
+async def test_gate_movement_between_authorization_and_call_defers_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    port = FixtureWrite()
+    store, ledger, runtime = await setup(tmp_path, FixedClock(), port)
+    original = ledger.run
+    changed = False
+
+    async def after_authorization[T](role: str, work: Callable[[UnitOfWork], Awaitable[T]]) -> T:
+        nonlocal changed
+        result = await original(role, work)
+        result_type = type(result)
+        if not changed and result_type is tuple:
+            changed = True
+            if moved == "head":
+                await observe(ledger, head=NEXT, version=2)
+            elif moved == "main":
+                await observe(ledger, main=NEXT, overlap=False)
+            else:
+                await ledger.execute("orchestrator", "freeze", "freeze", {"reason": "fixture"})
+        return result
+
+    try:
+        await observe(ledger)
+        assert await runtime.stage_branch_update(7)
+        monkeypatch.setattr(ledger, "run", after_authorization)
+        assert await runtime.run_one_action()
+        assert changed
+        assert port.calls == []
+        assert port.effects == {}
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_legacy_pending_action_requires_bound_receipt_before_dispatch(tmp_path: Path) -> None:
+    port = FixtureWrite()
+    store, ledger, runtime = await setup(tmp_path, FixedClock(), port, lane=False)
+
+    async def legacy(uow: UnitOfWork) -> None:
+        cause = (await uow.append(NewEvent("core", "core.tick", "old-fixture"))).event
+        await uow.enqueue_action(
+            cause,
+            "branch_update",
+            {"repository": REPO, "number": 7, "head_sha": HEAD, "branch": "work"},
+            stable_key=KEY,
+        )
+
+    try:
+        await observe(ledger)
+        await ledger.run("system", legacy)
+        assert await runtime.run_one_action()
+        assert await ledger.pending_action() is None
+        assert port.calls == []
+        assert port.lookups == []
+        [item] = (await ledger.read_board("orchestrator"))[1]
+        assert item.context["reason"] == "legacy unbound branch update"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def test_daemon_rejects_fixture_writer_for_real_github(tmp_path: Path) -> None:
+    config = Config(
+        tmp_path,
+        "127.0.0.1",
+        0,
+        ("127.0.0.1:*",),
+        ("demo",),
+        github={"demo": GitHubConfig(REPO, None, "https://api.github.com", 60)},
+    )
+    with pytest.raises(ConfigError, match="loopback fixture project"):
+        Daemon(config, fixture_github_writes={"demo": cast("FixtureGitHubMerge", FixtureWrite())})
+
+
+async def test_abandoned_authorization_is_receipt_only_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, port = FixedClock(), FixtureWrite()
+    store, ledger, runtime = await setup(tmp_path, clock, port)
+    committed = asyncio.Event()
+    original = ledger.run
+
+    async def pause_before_submission[T](
+        role: str, work: Callable[[UnitOfWork], Awaitable[T]]
+    ) -> T:
+        result = await original(role, work)
+        result_type = type(result)
+        if result_type is tuple:
+            committed.set()
+            await asyncio.Future[None]()
+        return result
+
+    try:
+        await observe(ledger)
+        assert await runtime.stage_branch_update(7)
+        monkeypatch.setattr(ledger, "run", pause_before_submission)
+        task = asyncio.create_task(runtime.run_one_action())
+        try:
+            await asyncio.wait_for(committed.wait(), timeout=5)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert port.calls == []
+        assert (pending := await ledger.pending_action()) is not None
+        assert pending.attempts == 1
+    finally:
+        await ledger.stop()
+        await store.close()
+
+    store, ledger, runtime = await setup(tmp_path, clock, port, lane=False)
+    try:
+        await observe(ledger)
+        assert not await runtime.run_one_action()
+        await observe(ledger, main=NEXT)
+        assert not await runtime.run_one_action()
+        assert await ledger.pending_action() is not None
+        assert port.calls == []
+        assert port.lookups == [KEY, KEY]
+    finally:
+        await ledger.stop()
+        await store.close()
