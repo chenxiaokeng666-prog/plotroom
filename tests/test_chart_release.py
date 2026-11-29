@@ -7,9 +7,10 @@ import importlib
 import io
 import json
 import sys
+from contextlib import nullcontext
 from email.message import Message
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -567,3 +568,38 @@ def test_ambiguous_or_conflicting_registry_tag_never_pushes(
             unexpected,
         )
     assert calls == (["manifest"] if registry_result == "index" else ["manifest", "tags"])
+
+
+@pytest.mark.usefixtures("release")
+@pytest.mark.parametrize("scenario", ["reset-then-ready", "never-ready", "unexpected-error"])
+def test_loopback_registry_startup_retry(monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    smoke = importlib.import_module("chart_oci_smoke")
+    requests = 0
+    waits: list[float] = []
+
+    def probe(url: str, *, timeout: float) -> nullcontext[SimpleNamespace]:
+        nonlocal requests
+        assert (url, timeout) == ("http://127.0.0.1:5000/v2/", 1)
+        requests += 1
+        if scenario == "unexpected-error":
+            raise PermissionError("fixture denial")
+        if requests == 1 or scenario == "never-ready":
+            raise ConnectionResetError("registry is starting")
+        return nullcontext(SimpleNamespace(status=200))
+
+    monkeypatch.setattr(smoke.HTTP, "open", probe)
+    monkeypatch.setattr(smoke.time, "sleep", waits.append)
+    if scenario == "reset-then-ready":
+        smoke.wait_for_registry(5000)
+        assert requests == 2
+        assert waits == [0.2]
+    elif scenario == "never-ready":
+        with pytest.raises(ValueError, match="local registry never became ready"):
+            smoke.wait_for_registry(5000)
+        assert requests == 50
+        assert waits == [0.2] * 50
+    else:
+        with pytest.raises(PermissionError, match="fixture denial"):
+            smoke.wait_for_registry(5000)
+        assert requests == 1
+        assert not waits

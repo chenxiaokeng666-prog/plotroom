@@ -12,15 +12,28 @@ from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
-from urllib.request import urlopen
 
 from chart_release import IMAGE, PACKAGE, VERSION, Registry, chart_manifest, digest, helm, receipt
 from release_candidate import BUILD_ENV, artifact, terminate
+from release_publish import HTTP
 
 READY = {
     "status": "ready",
     "projects": {"helm-fixture": "ready"},
 }
+
+
+def wait_for_registry(port: int) -> None:
+    endpoint = f"http://127.0.0.1:{port}/v2/"
+    for _ in range(50):
+        with (
+            suppress(ConnectionResetError, URLError, TimeoutError),
+            HTTP.open(endpoint, timeout=1) as response,
+        ):
+            if response.status == 200:
+                return
+        time.sleep(0.2)
+    raise ValueError("local registry never became ready")
 
 
 def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
@@ -71,15 +84,7 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
         host, port = address.split(":")
         if host != "127.0.0.1" or not port.isascii() or not port.isdecimal():
             raise ValueError("registry is not bound only to a loopback port")
-        endpoint = f"http://127.0.0.1:{int(port)}/v2/"
-        for _ in range(50):
-            # This address comes from our loopback-only registry port mapping.
-            with suppress(URLError, TimeoutError), urlopen(endpoint, timeout=1) as response:
-                if response.status == 200:
-                    break
-            time.sleep(0.2)
-        else:
-            raise ValueError("local registry never became ready")
+        wait_for_registry(int(port))
         repository = "charts/plotroom"
         chart = f"{address}/{repository}"
         pushed = receipt(
