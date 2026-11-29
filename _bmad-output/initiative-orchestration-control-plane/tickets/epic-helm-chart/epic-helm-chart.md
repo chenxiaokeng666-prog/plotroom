@@ -11,6 +11,7 @@ companions:
 after: []
 refined: true
 risk: low
+status: done
 ---
 
 # Helm chart
@@ -54,3 +55,11 @@ Anyone can run plotroom on Kubernetes from a chart, which closes the initiative'
 - Decision: 2026-11-22, build order 1 (helm install on kind, the tracer), 2, 3, 4, 5 (publishing, which needs the owner), with a refactor sweep (6) and an end-to-end suite (7); this epic closes the initiative's Kubernetes check. Prerequisites are story by story, with no whole-epic gate.
 - Decision: 2026-11-22, from the set check: the instance token file lives on the data volume and the first token comes from a one-off Job in the tracer; per-project secrets are mounted Secrets; backups go through a server command to their own volume; a person checks real clients against the chart (entry 3).
 - Native acceptance dependency: #125 supplies the published OCI chart required by R1 and the credential-free install evidence for that artifact.
+
+### Epic acceptance (2026-11-29)
+
+The [headless retrospective](epic-helm-chart-retrospective.md) records an
+accepted-with-open-items verdict. All seven children and both Done-when
+criteria were verified. The exact public chart passed the dedicated local
+block-volume check, and Matt accepted the recorded [#123 client checks](https://github.com/mgd43b/plotroom/issues/123).
+Deployment and the live pilot remain deferred.
