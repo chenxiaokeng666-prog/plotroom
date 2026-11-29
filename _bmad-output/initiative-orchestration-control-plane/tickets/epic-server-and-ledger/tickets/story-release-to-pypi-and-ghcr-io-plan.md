@@ -87,7 +87,9 @@ Build, install, smoke, and Docker commands use disposable credential and home pa
 ## Release Please verification
 
 - Run the focused Python candidate, publish, and Release Please guard suites on locked Python 3.14 and 3.15.
-- Run `node --test tests/test_release_please_finalize.cjs` and `actionlint` on both workflows.
+- For local Node tests, run `(cd deploy/release-please && npm ci --ignore-scripts --no-audit --no-fund)`
+  from the repository root. Then run `node --test tests/test_release_please_finalize.cjs`
+  and `actionlint` on both workflows.
 - Exercise the pinned Release Please package with fake GitHub calls and verify its Python package configuration updates the editable lock entry and plans the bare v-tag from the component PR.
 
 The locked Release Please package was exercised locally with a fake GitHub API. It produced the component PR, bumped project, lock and manifest versions, and finalized the requested bare v-tag. The before-write tests exercise stale base SHAs, wrong or extra proposals, draft conflicts, and interrupted label repair. The first-release registry smoke is recorded below.

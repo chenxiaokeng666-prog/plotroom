@@ -139,6 +139,13 @@ or preceding action list.
    for preview, protect reviewed metadata, make the post-write receipt state
    clear in sanitized diagnostics, and cover label repair and registry
    recovery against fake providers. Keep all immutable provenance checks.
+   The release-maintenance follow-up switched preview to the committed lock
+   and verified finalization locally with Release Please 17.6.0 and a fake
+   GitHub API. The truncated v0.1.0 PR-body fixture recovered immutable
+   changelog notes. An injected post-creation response failure recovered
+   only after verifying the exact release ID, tag target, and CI attempt.
+   Label writes preserve unrelated labels and must verify before handoff.
+   The GHCR timeout and transient PyPI receipt issues remain open follow-ups.
 2. Route a focused Compose regression follow-up if the coordinator approves.
    Keep the actual armed wake witness and check its resume cursor against
    the delivered sequence. Preserve the pre-recheck timing guarantee.

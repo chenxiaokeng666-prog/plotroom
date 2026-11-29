@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 from pathlib import Path
 from types import ModuleType
@@ -68,6 +69,10 @@ def authorized(monkeypatch: pytest.MonkeyPatch) -> None:
         (None, "stable", "without its reviewed tag"),
         (OTHER, None, "different commit"),
         (SHA, "draft", "reviewed stable release"),
+        (SHA, "prerelease", "reviewed stable release"),
+        (SHA, "boolean-id", "reviewed stable release"),
+        (SHA, "missing-body", "reviewed stable release"),
+        (SHA, "duplicate", "multiple GitHub releases"),
     ],
 )
 def test_exact_tag_and_release_receipt(
@@ -79,6 +84,8 @@ def test_exact_tag_and_release_receipt(
     release: str | None,
     outcome: str,
 ) -> None:
+    notes = "## Fixture\n\nExact UTF-8 notes — unchanged."
+
     def resource(name: str, _token: str) -> Any:
         if name == f"git/ref/tags/{TAG}":
             return (
@@ -87,15 +94,24 @@ def test_exact_tag_and_release_receipt(
                 else None
             )
         assert name == "releases?per_page=100&page=1"
-        return (
-            [{"tag_name": TAG, "draft": release == "draft", "prerelease": False, "id": 9}]
-            if release
-            else []
-        )
+        if not release:
+            return []
+        record = {
+            "tag_name": TAG,
+            "draft": release == "draft",
+            "prerelease": release == "prerelease",
+            "id": True if release == "boolean-id" else 9,
+            "body": None if release == "missing-body" else notes,
+        }
+        return [record, record] if release == "duplicate" else [record]
 
     monkeypatch.setattr(release_gate, "optional_resource", resource)
     if outcome in {"missing", "tag-only", "released"}:
-        assert release_gate.release_state(tmp_path, options, "fixture") == outcome
+        assert release_gate.release_state(tmp_path, options, "fixture") == (
+            outcome,
+            9 if outcome == "released" else None,
+            hashlib.sha256(notes.encode("utf-8")).hexdigest() if outcome == "released" else None,
+        )
     else:
         with pytest.raises(ValueError, match=outcome):
             release_gate.release_state(tmp_path, options, "fixture")
@@ -103,7 +119,17 @@ def test_exact_tag_and_release_receipt(
 
 @pytest.mark.parametrize(
     "mutation",
-    ["none", "wrong-pr", "wrong-merge", "wrong-head", "wrong-base", "not-merged", "unlabeled"],
+    [
+        "none",
+        "wrong-pr",
+        "wrong-merge",
+        "wrong-head",
+        "wrong-base",
+        "fork-head",
+        "foreign-base",
+        "not-merged",
+        "unlabeled",
+    ],
 )
 def test_exact_release_please_merge_is_required(
     release_gate: ModuleType,
@@ -121,6 +147,10 @@ def test_exact_release_please_merge_is_required(
         merged_pull["head"]["ref"] = "regular-feature"
     elif mutation == "wrong-base":
         merged_pull["base"]["ref"] = "test"
+    elif mutation == "fork-head":
+        merged_pull["head"]["repo"]["full_name"] = "fork/plotroom"
+    elif mutation == "foreign-base":
+        merged_pull["base"]["repo"]["full_name"] = "other/plotroom"
     elif mutation == "not-merged":
         merged_pull["merged"] = False
     elif mutation == "unlabeled":
@@ -174,8 +204,10 @@ def test_unlabeled_merge_can_recover_verified_release_only(
 
     published = False
 
-    def state(_source: Path, _args: argparse.Namespace, _token: str) -> str:
-        return "released" if published else "tag-only"
+    def state(
+        _source: Path, _args: argparse.Namespace, _token: str
+    ) -> tuple[str, int | None, str | None]:
+        return ("released", 9, "b" * 64) if published else ("tag-only", None, None)
 
     def ci(_source: Path, _sha: str, _run: str) -> int:
         return 1
@@ -190,6 +222,8 @@ def test_unlabeled_merge_can_recover_verified_release_only(
     assert release_gate.gate(options, "fixture") == {
         "attempt": 1,
         "state": "released",
+        "release_id": 9,
+        "release_body_sha256": "b" * 64,
         "pending": False,
         "tagged": False,
     }
@@ -277,6 +311,13 @@ def test_separate_modes_and_receipt_handoff() -> None:
         for key in ("candidate", "publish", "propose_release", "finalize_release")
     )
     jobs = data["jobs"]
+    assert data["permissions"] == {"contents": "read", "pull-requests": "read"}
+    preview = [step.get("run", "") for step in jobs["preview"]["steps"]]
+    assert any(
+        "cp deploy/release-please/package*.json" in script and "npm ci --ignore-scripts" in script
+        for script in preview
+    )
+    assert sum("release-pr --dry-run" in script for script in preview) == 1
     for name in ("preview", "candidate"):
         assert "!inputs.propose_release" in jobs[name]["if"]
         assert "!inputs.finalize_release" in jobs[name]["if"]

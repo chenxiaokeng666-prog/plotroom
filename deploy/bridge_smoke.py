@@ -144,6 +144,9 @@ async def verify_worker(url, operator, worker, database, *, stage_timer=None) ->
                 assert item["context"]["kind"] == payload["kind"]
                 assert item["context"]["body"] == payload["body"]
                 assert item["context"]["lane_id"] == "fixture-lane"
+                persisted = await tool(client, "next", {"item": item["id"]})
+                assert observed["cursor"] == item["seq"] == persisted["seq"]
+                assert item["subject_ref"] == persisted["subject_ref"] == event
             assert (
                 await tool(client, "ack", {"item": item["id"], "request_id": "ack-worker-report"})
             )["state"] == "closed"
