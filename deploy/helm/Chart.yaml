@@ -3,3 +3,7 @@ name: plotroom
 description: Single-replica Plotroom for a local Kubernetes test cluster
 type: application
 version: 0.1.0
+appVersion: "0.1.0"
+maintainers:
+  - name: mgd43b
+    url: https://github.com/mgd43b
