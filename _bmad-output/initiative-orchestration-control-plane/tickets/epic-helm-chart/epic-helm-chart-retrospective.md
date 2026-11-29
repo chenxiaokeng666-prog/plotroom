@@ -60,7 +60,7 @@ to these attributed paths.
 | --- | --- |
 | The README release overview still describes chart publication as separately tracked while its Helm section records the public chart. | README at d6a4b055, lines 100–102 and 224–228. The README overview now links to the verified public chart. |
 | The kind smoke established a bound ReadWriteOnce claim and persistence after replacement. The claim inherits the cluster storage class when left unset. That witness does not establish actual block backing. | deploy/helm/templates/data.yaml and [#127 evidence](tickets/story-end-to-end-suite-over-the-epic-s-done-when.md). Retain the earlier limit on #127. The separate local block-backed witness below establishes the required backing. |
-| The real client/bridge evidence is complete as an agent-run test. The acceptance audit records Matt's separate accept-or-repeat decision explicitly. | [#188](https://github.com/mgd43b/plotroom/pull/188), [#193](https://github.com/mgd43b/plotroom/pull/193), [#123](https://github.com/mgd43b/plotroom/issues/123). Hold for explicit disposition. The historical #194 decision resolved #60. |
+| The real client/bridge evidence is complete as an agent-run test. The acceptance audit records Matt’s separate accept-or-repeat decision as pending. | [#188](https://github.com/mgd43b/plotroom/pull/188), [#193](https://github.com/mgd43b/plotroom/pull/193), [#123](https://github.com/mgd43b/plotroom/issues/123). Hold for explicit disposition. The historical #194 decision resolved #60. |
 | Promotion verifies the remote manifest and config against the approved bundle. A later public pull verified this release's actual layer bytes. Checking the digest-pinned layer in promotion and refreshing volatile proof immediately before a first write would improve future receipt reliability. | deploy/chart_release.py lines 437–473 and 533–559. Proposed future promotion tests and bounded readback, preserving visibility and permission boundaries. No mismatch was observed in the verified publication. |
 | The published chart's default install proves its pinned runtime and readiness. Source fixtures prove persistence, backup, and Secrets separately. Bundle tests stub the rendered verifier, leaving room for negative cases on optional and init workloads. | deploy/chart_release.py lines 298–338, tests/test_chart_release.py lines 241–244, deploy/chart_oci_smoke.py lines 103–164. Record a nonblocking packaged-render regression follow-up with no broader public claim. |
 | The primary claim lacks the backup claim's retain annotation. The backup documentation covers its own lifecycle, while primary-data removal depends on Helm ownership and underlying reclaim policy. | deploy/helm/templates/data.yaml, deploy/helm/templates/backup.yaml lines 3–7, docs/running.md lines 189–195. Future documentation follow-up only. No retention policy change or observed data-loss event. |
@@ -84,15 +84,20 @@ Linux VM attached a dedicated virtual block disk separate from the root disk.
 A single-node kind cluster installed the exact public chart 0.1.0 by its
 OCI manifest digest. It ran the same published amd64 application image.
 The fixture selected a static ReadWriteOnce Filesystem PV backed by an
-ext4 partition on the dedicated disk. The worker matched the device
-number at the VM partition, kind node mount, pod's /data mount and the
-project's SQLite file. The bound claim matched the selected PV and node affinity.
+ext4 partition on the dedicated disk. The bound claim matched the selected PV
+and node affinity. The worker captured these observations from the local
+fixture. The CI and chart receipt links establish the reviewed base and
+artifact identity.
 
-One Recreate replica reached HTTP 200 at /readyz. After replacement, a
-different pod UID used the same backing device, returned HTTP 200 again,
-and recovered the same authenticated decision. An initial guest emulator
-fault cleared after updating the emulator inside the disposable VM.
-The chart and image bytes remained unchanged. The worker verified removal
+| Observation | Before replacement | After replacement |
+| --- | --- | --- |
+| VM partition and kind node mount backing the Bound RWO PV | Dedicated ext4 block device 253:17 | Same bound PV |
+| Pod /data mount and project SQLite file | Both on device 253:17 | Same device on a different pod UID |
+| Recreate deployment and /readyz | One ready replica, HTTP 200 | One ready replica, HTTP 200 |
+| Authenticated decision | Recorded and read back | Same decision recovered |
+
+An initial guest emulator fault cleared after an update inside the
+disposable VM. The chart and image bytes remained unchanged. The worker verified removal
 of the kind cluster, VM, dedicated disk and scratch. This proves backing
 on a disposable local block device. Hosted provider backing remains
 outside this witness. [Reviewed main CI](https://github.com/mgd43b/plotroom/actions/runs/46276023306) · [Exact public chart receipt](https://github.com/mgd43b/plotroom/issues/125)
