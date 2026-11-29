@@ -190,6 +190,65 @@ Call `snapshot()` in each connected MCP client. The response should show
 `data.project` as `example`. The token commands generate the credentials locally. Use
 the returned `token_id` in the client command and keep the bearer `token` private.
 
+### Prepare and publish the Helm chart
+
+The chart release workflow prepares version `0.1.0` for
+`oci://ghcr.io/mgd43b/charts/plotroom`. The packaged chart defaults to the public
+Plotroom `linux/amd64` image pinned by digest. The chart under `deploy/helm`
+uses the local fixture image by default.
+
+1. On the latest reviewed `main`, manually run **Chart release** in
+   `candidate` mode with `reviewed_sha`, `reviewed_version` (`0.1.0`), and
+   `ci_run` (the successful push CI run ID for that SHA). The read-only job
+   verifies the release image and tag, packages the chart once, compares the
+   bytes after a local OCI push and pull, and installs that OCI digest in a
+   fresh Ubuntu amd64 kind cluster to check anonymous image pull and `/readyz`.
+   It uploads the chart archive, `SHA256SUMS`, and `provenance.json` after
+   those checks pass.
+2. Download and review the candidate artifact. Independently compute the
+   SHA-256 of `plotroom-0.1.0.tgz` and compare it with `SHA256SUMS` and the
+   provenance. With explicit owner authorization, the repository owner
+   can run **Chart release** in `promote` mode on the same current `main`.
+   Reuse the three reviewed inputs and supply `candidate_run`,
+   `candidate_attempt`, `candidate_artifact` (the artifact ID), and
+   `package_sha256` (the lowercase archive checksum). Promotion verifies
+   the candidate and current CI again. An existing version is accepted only
+   if its chart layer matches the reviewed archive. Use this workflow as the
+   sole publisher for this chart coordinate so another publisher cannot
+   race the registry check and push.
+3. After publication, the owner sets the chart package visibility to
+   **Public**. Then verify the published OCI manifest digest matches the
+   promotion receipt and install anonymously on a fresh, disposable
+   `linux/amd64` kind cluster using Helm 4.3.2, kind 0.33.0, and kubectl 1.37.0.
+
+The publication and public acceptance steps remain pending until the owner runs
+them. For anonymous acceptance, use the manifest digest reported by promotion
+and an empty registry configuration.
+
+```bash
+set -euo pipefail
+fixture=$(mktemp -d)
+cluster="plotroom-oci-$(basename "$fixture" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')"
+export KUBECONFIG="$fixture/kubeconfig"
+export DOCKER_CONFIG="$fixture/docker"
+export HELM_CONFIG_HOME="$fixture/helm"
+mkdir "$DOCKER_CONFIG" "$HELM_CONFIG_HOME"
+printf '{}\n' > "$DOCKER_CONFIG/config.json"
+trap 'kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; rm -rf -- "$fixture"' EXIT
+
+# Set this to the reviewed promotion receipt.
+manifest_digest='sha256:REPLACE_WITH_PROMOTION_MANIFEST_DIGEST'
+kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
+helm install plotroom "oci://ghcr.io/mgd43b/charts/plotroom@$manifest_digest" \
+  --kubeconfig "$KUBECONFIG" --kube-context "kind-$cluster" \
+  --namespace plotroom-oci --create-namespace --wait --timeout 4m
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n plotroom-oci \
+  exec deployment/plotroom -- python -c \
+  "from urllib.request import urlopen; print(urlopen('http://localhost:8765/readyz').read().decode())"
+```
+
+The response should show `status: ready` and `projects.helm-fixture: ready`.
+
 ### Track OpenRouter spend
 
 Add a binding for the exact run ID you will pass to `budget_open`. Use a dedicated inference
