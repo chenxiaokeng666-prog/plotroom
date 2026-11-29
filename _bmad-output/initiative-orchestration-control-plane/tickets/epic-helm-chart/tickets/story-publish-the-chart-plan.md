@@ -50,7 +50,7 @@ Prepare Plotroom 0.1.0 for Helm OCI publication and credential-free kind accepta
 ## Implementation Notes
 
 - The packaged image uses the released tag and digest together. Explicit source-chart fixture overrides retain their existing behavior.
-- Verified the public tag and released image in read-only requests. The ARM64 host verified the archive round trip through a fresh local registry. The native amd64 kind path is wired into the read-only candidate workflow and remains pending.
+- Verified the public tag and released image in read-only requests. The ARM64 host verified the archive round trip through a fresh local registry. The native amd64 kind path was wired into the read-only candidate workflow. Its verified result is recorded below.
 - The registry tag-list and last main-tip regression cases passed alongside the existing Python release proof tests.
 
 ## Plan Change Log
@@ -64,3 +64,13 @@ Prepare Plotroom 0.1.0 for Helm OCI publication and credential-free kind accepta
 
 - `uv run --locked --python 3.14 python -m pytest tests/test_chart_release.py tests/test_release_candidate.py tests/test_release_publish.py` and the same with 3.15.
 - `actionlint .github/workflows/chart-release.yml`, Helm lint/template/package and local OCI round trip. Credentials, cluster and registry config must stay in the temporary fixture. An Ubuntu amd64 candidate can execute the installed public image. Do not dispatch it from this lane.
+
+### Public OCI chart acceptance (2026-11-29)
+
+Built: [PR #251](https://github.com/mgd43b/plotroom/pull/251) for guarded chart
+promotion and [PR #252](https://github.com/mgd43b/plotroom/pull/252) for candidate
+registry readiness. Candidate 46224429347 attempt 1 passed local OCI packaging,
+pull and amd64 kind readiness on the exact green chart source. Promotion
+46273989735 attempt 1 and the subsequent credential-free public digest install
+passed. See the [story acceptance Notes](story-publish-the-chart.md#public-oci-chart-acceptance-2026-11-29)
+for exact pins, public receipt, readiness and both fixture dispositions.
