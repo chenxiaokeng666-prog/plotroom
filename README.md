@@ -221,8 +221,9 @@ uses the local fixture image by default.
    promotion receipt and install anonymously on a fresh, disposable
    `linux/amd64` kind cluster using Helm 4.3.2, kind 0.33.0, and kubectl 1.37.0.
 
-The publication and public acceptance steps remain pending until the owner runs
-them. For anonymous acceptance, use the manifest digest reported by promotion
+Chart `0.1.0` is public, and the anonymous kind install passed readiness. See the
+[verified publication and install evidence](_bmad-output/initiative-orchestration-control-plane/tickets/epic-helm-chart/tickets/story-publish-the-chart.md#public-oci-chart-acceptance-2026-11-29).
+To repeat anonymous verification, use the manifest digest reported by promotion
 and an empty registry configuration.
 
 ```bash
