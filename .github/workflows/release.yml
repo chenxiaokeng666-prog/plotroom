@@ -85,10 +85,12 @@ jobs:
           if not manifest["."] == project["version"] == package["version"]:
               raise SystemExit("Release manifest, pyproject.toml, and editable uv.lock versions differ")
           PY
-      - name: Install pinned Release Please CLI
+      - name: Install the locked Release Please CLI
         run: |
-          npm install --prefix "$RUNNER_TEMP/release-please" \
-            --no-save --no-package-lock --ignore-scripts --no-audit --no-fund release-please@17.6.0
+          mkdir "$RUNNER_TEMP/release-please"
+          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
+          cd "$RUNNER_TEMP/release-please"
+          npm ci --ignore-scripts --no-audit --no-fund
       - name: Preview the candidate release pull request
         shell: bash
         env:
