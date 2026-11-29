@@ -117,12 +117,6 @@ jobs:
       CANDIDATE_ARTIFACT: ${{ inputs.candidate_artifact }}
       PACKAGE_SHA256: ${{ inputs.package_sha256 }}
     steps:
-      - name: Validate artifact selectors
-        run: |
-          [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ "$CANDIDATE_ATTEMPT" =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ "$CANDIDATE_ARTIFACT" =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -132,6 +126,15 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: v4.3.2
+      - name: Verify candidate run and artifact before download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run --locked --no-dev --python 3.14 python deploy/chart_release.py promote \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --ci-run "$CI_RUN" \
+            --run "$CANDIDATE_RUN" --attempt "$CANDIDATE_ATTEMPT" \
+            --artifact "$CANDIDATE_ARTIFACT" --checksum "$PACKAGE_SHA256" \
+            --bundle "$RUNNER_TEMP/plotroom-chart" --preflight
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ inputs.candidate_artifact }}

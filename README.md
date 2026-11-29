@@ -238,8 +238,15 @@ trap 'kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; rm -rf -
 
 # Set this to the reviewed promotion receipt.
 manifest_digest='sha256:REPLACE_WITH_PROMOTION_MANIFEST_DIGEST'
+chart='oci://ghcr.io/mgd43b/charts/plotroom'
+receipt=$(helm pull "$chart" --version 0.1.0 --destination "$fixture" 2>&1)
+tag_digest=$(sed -n 's/^Digest: //p' <<< "$receipt")
+if [[ "$tag_digest" != "$manifest_digest" ]]; then
+  printf 'Public chart tag resolves to %s, expected %s\n' "$tag_digest" "$manifest_digest" >&2
+  exit 1
+fi
 kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
-helm install plotroom "oci://ghcr.io/mgd43b/charts/plotroom@$manifest_digest" \
+helm install plotroom "$chart@$manifest_digest" \
   --kubeconfig "$KUBECONFIG" --kube-context "kind-$cluster" \
   --namespace plotroom-oci --create-namespace --wait --timeout 4m
 kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n plotroom-oci \

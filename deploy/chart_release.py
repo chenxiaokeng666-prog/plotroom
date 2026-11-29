@@ -496,9 +496,15 @@ def main() -> None:
             command.add_argument("--attempt", type=numeric, required=True)
             command.add_argument("--artifact", type=numeric, required=True)
             command.add_argument("--checksum", required=True)
+            command.add_argument(
+                "--preflight", action="store_true", help="verify Actions metadata before download"
+            )
     args = parser.parse_args()
     context(args, os.environ)
     source = candidate.CHECKOUT
+    if args.mode == "promote" and args.preflight:
+        artifact_proof(source, args)
+        return
     bundle = args.bundle.resolve()
     attempt = verify_main(source, args)
     image_proof(source)

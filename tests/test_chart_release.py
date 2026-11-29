@@ -6,6 +6,7 @@ import argparse
 import importlib
 import io
 import json
+import sys
 from email.message import Message
 from pathlib import Path
 from types import ModuleType
@@ -160,6 +161,59 @@ def test_proves_exact_candidate_artifact(
             release.artifact_proof(tmp_path, args)
     else:
         release.artifact_proof(tmp_path, args)
+
+
+def test_promotion_preflight_checks_metadata_without_bundle_or_registry(
+    release: ModuleType, dispatch: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in dispatch.items():
+        monkeypatch.setenv(name, value)
+    bundle = tmp_path / "missing"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "chart_release.py",
+            "promote",
+            "--preflight",
+            "--sha",
+            SHA,
+            "--version",
+            "0.1.0",
+            "--ci-run",
+            "51",
+            "--run",
+            "31",
+            "--attempt",
+            "2",
+            "--artifact",
+            "41",
+            "--checksum",
+            "3" * 64,
+            "--bundle",
+            str(bundle),
+        ],
+    )
+
+    def ignore_signal(*_args: object) -> None:
+        pass
+
+    monkeypatch.setattr(release.signal, "signal", ignore_signal)
+    validated: list[tuple[str, str, str, str]] = []
+
+    def proof(_source: Path, args: argparse.Namespace) -> None:
+        validated.append((args.sha, args.run, args.attempt, args.artifact))
+
+    def unexpected(*_args: object) -> None:
+        pytest.fail("metadata preflight entered the promotion path")
+
+    monkeypatch.setattr(release, "artifact_proof", proof)
+    monkeypatch.setattr(release, "verify_main", unexpected)
+    monkeypatch.setattr(release, "image_proof", unexpected)
+    monkeypatch.setattr(release, "Registry", unexpected)
+    release.main()
+    assert validated == [(SHA, "31", "2", "41")]
+    assert not bundle.exists()
 
 
 @pytest.mark.parametrize("failure", [None, "bytes", "sha256sums", "provenance", "extra"])
