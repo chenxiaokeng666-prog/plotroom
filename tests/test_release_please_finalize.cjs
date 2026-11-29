@@ -8,7 +8,10 @@ const test = require("node:test");
 const {finalizationOperations, finalize, propose, pinProposalBase} =
   require("../deploy/release_please_ops.cjs");
 
-const install = path.join(process.env.RUNNER_TEMP, "release-please", "node_modules", "release-please");
+const dependencyRoot = process.env.RUNNER_TEMP
+  ? path.join(process.env.RUNNER_TEMP, "release-please")
+  : path.join(__dirname, "../deploy/release-please");
+const install = path.join(dependencyRoot, "node_modules", "release-please");
 const {GitHub, Manifest, VERSION, setLogger} = require(install);
 const {DefaultChangelogNotes} = require(path.join(install, "build/src/changelog-notes/default"));
 assert.equal(VERSION, "17.6.0");
@@ -217,8 +220,9 @@ for (const [label, options, error] of [
 
 test("after an ambiguous writer error, the exact remote receipt permits bookkeeping once", async () => {
   const proof = await fixture({createError: true});
-  assert.equal((await proof.run()).release_created, "false");
-  assert.equal((await proof.run()).release_verified, "true");
+  const result = await proof.run();
+  assert.equal(result.release_created, "false");
+  assert.equal(result.release_verified, "true");
   assert.equal(proof.effects.filter((item) => item === "create").length, 1);
   assert.deepEqual([...proof.labels], ["maintainer-reviewed", tagged]);
 });
@@ -253,6 +257,15 @@ test("an already verified release with exact notes completes label repair withou
   assert.equal((await proof.run()).release_created, "false");
   assert.deepEqual(proof.effects, ["gate", "gate", "remove pending", "gate"]);
   assert.deepEqual([...proof.labels], [tagged, "maintainer-reviewed"]);
+});
+
+test("an existing release repairs a PR with neither release label without recreating it", async () => {
+  const proof = await fixture({start: "released", labels: ["maintainer-reviewed"]});
+  const result = await proof.run();
+  assert.equal(result.release_created, "false");
+  assert.equal(result.release_verified, "true");
+  assert.deepEqual(proof.effects, ["gate", "gate", "add tagged", "gate"]);
+  assert.deepEqual([...proof.labels], ["maintainer-reviewed", tagged]);
 });
 
 test("an existing release with unrelated notes stops before planning or any write", async () => {
