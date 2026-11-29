@@ -3,7 +3,7 @@ title: 'Reconcile deferred Helm chart findings'
 type: chore
 ticket: '6'
 created: '2026-11-29'
-status: in-progress
+status: built
 baseline_revision: '6549f1c580ec07e9bdf2e6196a8402d150eca726'
 route: oneshot
 route_source: auto
@@ -36,7 +36,7 @@ The five prerequisites are #121–#125. #121–#124 are closed. The local Helm c
 | OCI release preparation | The merged workflow verifies exact candidate run and artifact metadata before download, then checks the archive. The anonymous procedure compares the public version tag with the promotion receipt before digest-pinned install. The build review also addressed occupied tags and main-tip verification immediately before push. [#251](https://github.com/mgd43b/plotroom/pull/251) · [Publication plan](story-publish-the-chart-plan.md) |
 | Release follow-through | The loopback OCI smoke now retries transient registry connection resets with a bounded probe and surfaces other errors. The Release Please review settled standalone test setup, the first recovery result's verification flag, and verified-release label repair. [#252](https://github.com/mgd43b/plotroom/pull/252) |
 
-No additional local code change or refile was identified. The remaining native prerequisite is #125. Keep #126 open until the published version, promotion digest, and credential-free kind readiness receipt are recorded and the coordinator routes the combined handoff.
+The sweep required an evidence update. All reviewed findings were addressed in the implementation PRs above. The public publication and anonymous kind install required by #125 are recorded in the [publication story](story-publish-the-chart.md). Native closeout follows the exact merged CI check, with #125 first.
 
 ## Plan Change Log
 
@@ -48,3 +48,4 @@ No additional local code change or refile was identified. The remaining native p
 
 - The audited main passed both locked Python jobs, image, and the Helm job including lint, render, kind install/restart, backups, and the bridge. [Exact-main CI](https://github.com/mgd43b/plotroom/actions/runs/46223819340)
 - The chart release, project Secret, backup, candidate, and publication suites passed 116 tests each on locked CPython 3.14.10 and 3.15.2. Helm lint and rendering with the token Job enabled passed with Helm 4.3.2. Actionlint passed for CI, chart release, and release workflows.
+- [Promotion attempt 1](https://github.com/mgd43b/plotroom/actions/runs/46273989735) published chart `0.1.0` with manifest `sha256:18214af6c7b9b8b47bdd5235c9f437bec9ca38bc0ffa11d024f3a41f1b46a00e`. A fresh kind install used the public digest-pinned chart without registry credentials and passed `/readyz`. The archive SHA-256 was `798cab753927ac799e9522b9b2b75c1668c614dd9abc7e0b683a11b6303d3c0f`.
