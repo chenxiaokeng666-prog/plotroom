@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
@@ -123,7 +123,7 @@ class Registry:
             return
         scope = "pull,push" if password else "pull"
         query = urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:{scope}"})
-        auth = {}
+        auth: dict[str, str] = {}
         if password:
             encoded = base64.b64encode(f"{OWNER}:{password}".encode()).decode("ascii")
             auth["Authorization"] = f"Basic {encoded}"
@@ -190,7 +190,7 @@ class Registry:
         if (
             body.get("name") != self.repository
             or not isinstance(tags, list)
-            or any(not isinstance(tag, str) for tag in tags)
+            or any(not isinstance(tag, str) for tag in cast(list[object], tags))
         ):
             raise ValueError("the registry did not return a complete tag list for this repository")
         if version in tags:
@@ -404,8 +404,9 @@ def artifact_proof(source: Path, args: argparse.Namespace) -> None:
     run = github(source, run_path)
     artifact = github(source, f"actions/artifacts/{args.artifact}")
     jobs = github(source, f"{run_path}/attempts/{args.attempt}/jobs?per_page=100")["jobs"]
-    associated = artifact.get("workflow_run") or {}
-    repository_id = (run.get("head_repository") or {}).get("id")
+    associated: dict[str, Any] = artifact.get("workflow_run") or {}
+    head_repository: dict[str, Any] = run.get("head_repository") or {}
+    repository_id = head_repository.get("id")
     if (
         run.get("id") != int(args.run)
         or run.get("workflow_id") != workflow_id
@@ -413,7 +414,7 @@ def artifact_proof(source: Path, args: argparse.Namespace) -> None:
         or run.get("event") != "workflow_dispatch"
         or run.get("head_branch") != "main"
         or run.get("head_sha") != args.sha
-        or (run.get("head_repository") or {}).get("full_name") != candidate.REPO
+        or head_repository.get("full_name") != candidate.REPO
         or run.get("run_attempt") != int(args.attempt)
         or run.get("status") != "completed"
         or run.get("conclusion") != "success"
