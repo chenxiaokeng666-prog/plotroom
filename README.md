@@ -98,8 +98,9 @@ decisions, and track follow-up work. Start with the credential-free tour below, 
   coordinating Plotroom's own development is deferred
   ([#110](https://github.com/mgd43b/plotroom/issues/110)).
 - **Public release.** Plotroom 0.1.0 is available as a [GitHub release],
-  a [PyPI package], and a [GHCR image] for `linux/amd64`. Publishing a Helm chart remains
-  tracked separately ([#125](https://github.com/mgd43b/plotroom/issues/125)).
+  a [PyPI package], a [GHCR image] for `linux/amd64`, and a public
+  [Helm OCI chart](https://github.com/users/mgd43b/packages/container/package/charts%2Fplotroom)
+  that pins that image.
 
 [GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.0
 [PyPI package]: https://pypi.org/project/plotroom/0.1.0/
