@@ -229,12 +229,18 @@ async def test_incomplete_reading_preserves_spend_and_allows_authoritative_corre
 
 
 async def test_usage_meter_timeout_preserves_budget_and_tick_progress(tmp_path: Path) -> None:
+    meter_cancelled = asyncio.Event()
+
     class StallingMeter(FixtureUsageMeter):
         stalled = False
 
         async def observations(self) -> tuple[UsageObservation, ...]:
             if self.stalled:
-                await asyncio.Event().wait()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    meter_cancelled.set()
+                    raise
             return await super().observations()
 
     clock = FixedClock()
@@ -255,8 +261,13 @@ async def test_usage_meter_timeout_preserves_budget_and_tick_progress(tmp_path: 
         meter.stalled = True
         head = await ledger.head_seq()
         clock.advance(1)
-        async with asyncio.timeout(5):
-            assert await runtime.tick_if_due()
+        # The runtime cancels the stalled meter before entering the ledger writer.
+        async with asyncio.TaskGroup() as tasks:
+            stalled_tick = tasks.create_task(runtime.tick_if_due())
+            async with asyncio.timeout(5):
+                await meter_cancelled.wait()
+            async with asyncio.timeout(10):
+                assert await stalled_tick
         [tick] = await ledger.events_after(head)
         assert tick.kind == "core.tick"
         assert tick.upstream_id == format_time(clock.now())
