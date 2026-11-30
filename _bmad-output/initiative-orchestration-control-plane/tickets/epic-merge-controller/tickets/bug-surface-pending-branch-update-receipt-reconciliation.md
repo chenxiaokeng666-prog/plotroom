@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "257"
 remote: "https://github.com/mgd43b/plotroom/issues/257"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Surface pending branch-update receipt reconciliation

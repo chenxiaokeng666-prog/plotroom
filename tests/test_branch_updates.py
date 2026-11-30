@@ -26,7 +26,7 @@ from plotroom.core.branch_updates import (
     stage_branch_update,
 )
 from plotroom.core.catalog import build_catalog
-from plotroom.core.events import NewEvent, format_time
+from plotroom.core.events import LedgerError, NewEvent, format_time
 from plotroom.core.github import ACTIVE_PULL_DETAIL_BUDGET, PULL_REQUESTS, FetchCursor, PullRequest
 from plotroom.core.github_projection import (
     CHECKS,
@@ -881,6 +881,11 @@ async def test_unavailable_receipt_after_restart_needs_reconciliation(
             "main_sha": TIP,
             "action_key": KEY,
         }
+        with pytest.raises(LedgerError, match="requires reconciliation") as refused:
+            await ledger.execute(
+                "orchestrator", "ack", "ack-unresolved-receipt", {"item": reconciliation.id}
+            )
+        assert refused.value.code == "conflict"
         assert await ledger.read_open_item("orchestrator", reconciliation.id) == reconciliation
         assert (await ledger.read_next("orchestrator", 0, 5))[1] == [reconciliation]
         for role in ("clerk", "worker:worker1", "worker:unrelated", "bridge", "drain"):

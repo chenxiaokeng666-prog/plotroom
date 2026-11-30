@@ -179,6 +179,7 @@ def build_catalog(
             10,
             True,
             ("Reconcile the fixture branch update receipt",),
+            acknowledgeable=False,
         )
     )
     events.register(EventKind(BRANCH_UPDATE_STAGED, BRANCH_UPDATE_FIELDS, frozenset({"system"})))

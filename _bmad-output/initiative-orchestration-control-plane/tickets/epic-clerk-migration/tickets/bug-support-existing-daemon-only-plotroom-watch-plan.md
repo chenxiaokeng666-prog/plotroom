@@ -44,3 +44,5 @@ Use the opt-in in the pilot runbook and goal. Prove failure without a listener o
 - `uv run --locked python -m pytest -q tests/test_watch.py tests/test_clerk_import.py tests/test_clerk_pilot.py tests/test_daemon_start.py`
 - Ruff, Pyright, core dependency check and independent worker review.
 - The broader watch and daemon-start run passed 131 tests. The final combined fixture run passed 116 tests on each locked Python version.
+
+Built: [PR #258](https://github.com/mgd43b/plotroom/pull/258).
