@@ -61,6 +61,9 @@ jobs:
           inputs.candidate_artifact == '' && inputs.package_sha256 == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      checksum: ${{ steps.build.outputs.checksum }}
     permissions:
       actions: read
       contents: read
@@ -80,18 +83,66 @@ jobs:
           kubectl_version: v1.37.0
           install_only: true
       - name: Build and exercise the exact package in local OCI and kind
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           uv run --locked --no-dev --python 3.14 python deploy/chart_release.py candidate \
             --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --ci-run "$CI_RUN" \
             --bundle "$RUNNER_TEMP/plotroom-chart"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          read -r checksum _ < "$RUNNER_TEMP/plotroom-chart/SHA256SUMS"
+          printf 'checksum=%s\n' "$checksum" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plotroom-chart-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plotroom-chart/
           if-no-files-found: error
           compression-level: 0
+
+  candidate_arm64:
+    name: Verify chart candidate (arm64)
+    needs: candidate
+    # The successful builder has already matched reviewed_version to the committed target.
+    if: ${{ inputs.reviewed_version != '0.1.0' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.8'
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.2
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          version: v0.33.0
+          kubectl_version: v1.37.0
+          install_only: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/plotroom-chart
+          digest-mismatch: error
+      - name: Verify the exact candidate archive on native arm64
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_ARTIFACT: ${{ needs.candidate.outputs.artifact }}
+          PACKAGE_SHA256: ${{ needs.candidate.outputs.checksum }}
+        run: |
+          uv run --locked --no-dev --python 3.14 python deploy/chart_release.py verify-candidate \
+            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --ci-run "$CI_RUN" \
+            --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --artifact "$CANDIDATE_ARTIFACT" --checksum "$PACKAGE_SHA256" \
+            --bundle "$RUNNER_TEMP/plotroom-chart"
 
   promote:
     name: Promote reviewed chart package

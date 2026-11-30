@@ -13,6 +13,7 @@ import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
@@ -21,27 +22,25 @@ from urllib.request import Request
 
 import release_candidate as candidate
 import yaml
-from release_publish import HTTP, IMAGE_ID, IMAGE_MEDIA, OWNER, PLATFORM, digest
+from release_publish import HTTP, IMAGE_ID, OWNER, digest
 
 WORKFLOW = ".github/workflows/chart-release.yml"
 CHART_REPOSITORY = f"{OWNER}/charts/plotroom"
 PUSH_PREFIX = f"oci://ghcr.io/{OWNER}/charts"
 COORDINATE = f"{PUSH_PREFIX}/plotroom"
-VERSION = "0.1.0"
-TAG = f"v{VERSION}"
-IMAGE_REVISION = "c5033a8d84662954237b68d0394eef45e235dee4"
-IMAGE_DIGEST = "sha256:04b98397d15586fa37e7f77d5b15f35ad937282ec4cdb9fa090c4e3aa86540f3"
-IMAGE = f"ghcr.io/{candidate.REPO}:{VERSION}@{IMAGE_DIGEST}"
-IMAGE_VALUES = {
-    "repository": f"ghcr.io/{candidate.REPO}",
-    "tag": f"{VERSION}@{IMAGE_DIGEST}",
-    "pullPolicy": "IfNotPresent",
-}
-PACKAGE = f"plotroom-{VERSION}.tgz"
-OCI_MANIFEST = IMAGE_MEDIA[0]
+PLATFORM = "linux/amd64"
+ARM_PLATFORM = "linux/arm64"
+ARM_JOB = "Verify chart candidate (arm64)"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+IMAGE_MEDIA = (
+    OCI_MANIFEST,
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+MAX_DESCRIPTOR_SIZE = 1024 * 1024
 CHART_LOOKUP_MEDIA = (
     *IMAGE_MEDIA,
-    "application/vnd.oci.image.index.v1+json",
+    OCI_INDEX,
     "application/vnd.oci.artifact.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
     "application/vnd.docker.distribution.manifest.v1+prettyjws",
@@ -49,14 +48,115 @@ CHART_LOOKUP_MEDIA = (
 )
 HELM_CONFIG = "application/vnd.cncf.helm.config.v1+json"
 HELM_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
-METADATA = {
-    "apiVersion": "v2",
-    "name": "plotroom",
-    "type": "application",
-    "version": VERSION,
-    "appVersion": VERSION,
-    "maintainers": [{"name": OWNER, "url": f"https://github.com/{OWNER}"}],
-}
+IMAGE_CONFIG_MEDIA = (
+    "application/vnd.oci.image.config.v1+json",
+    "application/vnd.docker.container.image.v1+json",
+)
+
+
+@dataclass(frozen=True)
+class Target:
+    version: str
+    image_revision: str
+    image_digest: str
+    platforms: tuple[str, ...]
+
+    @property
+    def multiarch(self) -> bool:
+        return self.platforms == (PLATFORM, ARM_PLATFORM)
+
+    @property
+    def image_values(self) -> dict[str, str]:
+        return {
+            "repository": f"ghcr.io/{candidate.REPO}",
+            "tag": f"{self.version}@{self.image_digest}",
+            "pullPolicy": "IfNotPresent",
+        }
+
+    @property
+    def image(self) -> str:
+        return f"ghcr.io/{candidate.REPO}:{self.version}@{self.image_digest}"
+
+    @property
+    def package(self) -> str:
+        return f"plotroom-{self.version}.tgz"
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "apiVersion": "v2",
+            "name": "plotroom",
+            "type": "application",
+            "version": self.version,
+            "appVersion": self.version,
+            "maintainers": [{"name": OWNER, "url": f"https://github.com/{OWNER}"}],
+        }
+
+
+HISTORICAL = Target(
+    "0.1.0",
+    "c5033a8d84662954237b68d0394eef45e235dee4",
+    "sha256:04b98397d15586fa37e7f77d5b15f35ad937282ec4cdb9fa090c4e3aa86540f3",
+    (PLATFORM,),
+)
+
+
+def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate chart release target fields")
+    return fields
+
+
+def parse_target(data: str) -> Target:
+    fields: Any = json.loads(data, object_pairs_hook=unique_fields)
+    if not isinstance(fields, dict) or set(cast("dict[str, Any]", fields)) != {
+        "version",
+        "image_revision",
+        "image_digest",
+        "platforms",
+    }:
+        raise ValueError("unexpected chart release target fields")
+    values = cast("dict[str, Any]", fields)
+    version, revision, digest_value, platforms = (
+        values["version"],
+        values["image_revision"],
+        values["image_digest"],
+        values["platforms"],
+    )
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version)
+        or not isinstance(revision, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", revision)
+        or not isinstance(digest_value, str)
+        or not re.fullmatch(IMAGE_ID, digest_value)
+        or not isinstance(platforms, list)
+    ):
+        raise ValueError("invalid chart release target values")
+    entries = cast("list[object]", platforms)
+    expected = HISTORICAL.platforms if version == HISTORICAL.version else (PLATFORM, ARM_PLATFORM)
+    if len(entries) != len(expected) or any(platform not in entries for platform in expected):
+        raise ValueError("unsupported chart release platform set")
+    target = Target(version, revision, digest_value, expected)
+    if version == HISTORICAL.version and target != HISTORICAL:
+        raise ValueError("chart 0.1.0 must use its exact historical image release")
+    return target
+
+
+def committed_target(source: Path, sha: str) -> Target:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("expected a full reviewed SHA for the committed chart release target")
+    return parse_target(
+        candidate.run(
+            "git",
+            "--no-replace-objects",
+            "show",
+            f"{sha}:deploy/chart_release_target.json",
+            cwd=source,
+            capture=True,
+        )
+    )
 
 
 def numeric(value: str) -> str:
@@ -65,7 +165,7 @@ def numeric(value: str) -> str:
     return value
 
 
-def context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
+def context(args: argparse.Namespace, env: Mapping[str, str], target: Target = HISTORICAL) -> None:
     expected = {
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REPOSITORY": candidate.REPO,
@@ -78,26 +178,27 @@ def context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
         expected |= {"GITHUB_ACTOR": OWNER, "GITHUB_TRIGGERING_ACTOR": OWNER}
     if (
         not re.fullmatch(r"[0-9a-f]{40}", args.sha)
-        or args.version != VERSION
+        or args.version != target.version
         or any(env.get(name) != value for name, value in expected.items())
     ):
         raise ValueError("expected the exact reviewed chart version and eligible main dispatch")
 
 
-def tag_proof(source: Path) -> None:
-    ref = candidate.github(source, f"git/ref/tags/{TAG}")
-    target = ref["object"]
-    if target["type"] == "tag" and re.fullmatch(r"[0-9a-f]{40}", target["sha"]):
-        annotation = candidate.github(source, f"git/tags/{target['sha']}")
-        if annotation.get("sha") != target["sha"] or annotation.get("tag") != TAG:
+def tag_proof(source: Path, target: Target = HISTORICAL) -> None:
+    tag = f"v{target.version}"
+    ref = candidate.github(source, f"git/ref/tags/{tag}")
+    commit = ref["object"]
+    if commit["type"] == "tag" and re.fullmatch(r"[0-9a-f]{40}", commit["sha"]):
+        annotation = candidate.github(source, f"git/tags/{commit['sha']}")
+        if annotation.get("sha") != commit["sha"] or annotation.get("tag") != tag:
             raise ValueError("the annotated release tag differs from the expected tag")
-        target = annotation["object"]
-    release = candidate.github(source, f"releases/tags/{TAG}")
+        commit = annotation["object"]
+    release = candidate.github(source, f"releases/tags/{tag}")
     if (
-        ref.get("ref") != f"refs/tags/{TAG}"
-        or target.get("type") != "commit"
-        or target.get("sha") != IMAGE_REVISION
-        or release.get("tag_name") != TAG
+        ref.get("ref") != f"refs/tags/{tag}"
+        or commit.get("type") != "commit"
+        or commit.get("sha") != target.image_revision
+        or release.get("tag_name") != tag
         or release.get("draft") is not False
         or release.get("prerelease") is not False
         or not release.get("published_at")
@@ -136,7 +237,12 @@ class Registry:
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def manifest(
-        self, version: str, media: tuple[str, ...], *, allow_missing: bool = False
+        self,
+        version: str,
+        media: tuple[str, ...],
+        *,
+        allow_missing: bool = False,
+        expected_size: int | None = None,
     ) -> tuple[str, dict[str, Any]] | None:
         request = Request(  # noqa: S310 - registry base is GHCR or validated loopback
             f"{self.base}/v2/{self.repository}/manifests/{version}",
@@ -144,7 +250,7 @@ class Registry:
         )
         try:
             with HTTP.open(request, timeout=15) as response:
-                raw = response.read(1024 * 1024)
+                raw = response.read(MAX_DESCRIPTOR_SIZE + 1)
                 expected = response.headers["Docker-Content-Digest"]
                 content_type = response.headers.get_content_type()
         except HTTPError as exc:
@@ -157,7 +263,14 @@ class Registry:
             raise ValueError(
                 f"could not establish the registry manifest (HTTP {exc.code})"
             ) from None
-        body = json.loads(raw)
+        if len(raw) > MAX_DESCRIPTOR_SIZE or (
+            expected_size is not None and len(raw) != expected_size
+        ):
+            raise ValueError("OCI manifest does not match its expected byte size")
+        parsed: object = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("the registry did not return an OCI manifest object")
+        body = cast("dict[str, Any]", parsed)
         if (
             expected != hash_bytes(raw)
             or content_type not in media
@@ -199,12 +312,13 @@ class Registry:
             )
 
     def config(self, descriptor: dict[str, Any], media: tuple[str, ...]) -> dict[str, Any]:
-        value, size = descriptor["digest"], descriptor["size"]
+        value, size = descriptor.get("digest"), descriptor.get("size")
         if (
             descriptor.get("mediaType") not in media
+            or not isinstance(value, str)
             or not re.fullmatch(IMAGE_ID, value)
             or type(size) is not int
-            or not 0 < size <= 1024 * 1024
+            or not 0 < size <= MAX_DESCRIPTOR_SIZE
         ):
             raise ValueError("unsupported OCI config descriptor")
         request = Request(  # noqa: S310 - registry base is GHCR or validated loopback
@@ -233,29 +347,80 @@ class Registry:
         return json.loads(raw)
 
 
-def image_proof(source: Path) -> None:
-    tag_proof(source)
-    registry = Registry(candidate.REPO)
-    remote = registry.manifest(VERSION, IMAGE_MEDIA)
-    if not remote or remote[0] != IMAGE_DIGEST:
-        raise ValueError("the public image version differs from the pinned manifest")
-    config = registry.config(
-        remote[1]["config"],
-        (
-            "application/vnd.oci.image.config.v1+json",
-            "application/vnd.docker.container.image.v1+json",
-        ),
-    )
+def image_config_proof(
+    registry: Registry, manifest: dict[str, Any], platform: str, target: Target
+) -> None:
+    config = registry.config(manifest["config"], IMAGE_CONFIG_MEDIA)
     expected = {
         "org.opencontainers.image.source": f"https://github.com/{candidate.REPO}",
-        "org.opencontainers.image.revision": IMAGE_REVISION,
-        "org.opencontainers.image.version": VERSION,
+        "org.opencontainers.image.revision": target.image_revision,
+        "org.opencontainers.image.version": target.version,
     }
     labels = config["config"]["Labels"]
-    if f"{config['os']}/{config['architecture']}" != PLATFORM or any(
+    if f"{config['os']}/{config['architecture']}" != platform or any(
         labels.get(key) != value for key, value in expected.items()
     ):
         raise ValueError("public image config differs from the released platform or identity")
+
+
+def image_proof(source: Path, target: Target = HISTORICAL) -> None:
+    tag_proof(source, target)
+    registry = Registry(candidate.REPO)
+    remote = registry.manifest(target.version, (OCI_INDEX,) if target.multiarch else IMAGE_MEDIA)
+    if not remote or remote[0] != target.image_digest:
+        raise ValueError("the public image version differs from the pinned manifest or index")
+    if not target.multiarch:
+        image_config_proof(registry, remote[1], PLATFORM, target)
+        return
+
+    entries: Any = remote[1].get("manifests")
+    if not isinstance(entries, list) or len(cast("list[object]", entries)) != len(target.platforms):
+        raise ValueError("the public image index must contain exactly the native image manifests")
+    platforms: set[str] = set()
+    digests: set[str] = set()
+    for entry in cast("list[Any]", entries):
+        if not isinstance(entry, dict):
+            raise ValueError("the public image index contains an unsupported native descriptor")
+        descriptor = cast("dict[str, Any]", entry)
+        platform_data: Any = descriptor.get("platform")
+        if not isinstance(platform_data, dict):
+            raise ValueError("the public image index descriptor has no platform")
+        platform_data = cast("dict[str, Any]", platform_data)
+        platform = f"{platform_data.get('os')}/{platform_data.get('architecture')}"
+        media, value, size = (
+            descriptor.get("mediaType"),
+            descriptor.get("digest"),
+            descriptor.get("size"),
+        )
+        valid_variant = "variant" not in platform_data or (
+            platform == ARM_PLATFORM and platform_data["variant"] == "v8"
+        )
+        if (
+            platform not in target.platforms
+            or platform in platforms
+            or set(platform_data) - {"os", "architecture", "variant"}
+            or not valid_variant
+            or media not in IMAGE_MEDIA
+            or not isinstance(value, str)
+            or not re.fullmatch(IMAGE_ID, value)
+            or value in digests
+            or type(size) is not int
+            or not 0 < size <= MAX_DESCRIPTOR_SIZE
+            or "artifactType" in descriptor
+        ):
+            raise ValueError("the public image index contains an unsupported native descriptor")
+        platforms.add(platform)
+        digests.add(value)
+        child = registry.manifest(value, (media,), expected_size=size)
+        if (
+            not child
+            or child[0] != value
+            or not child[1].get("layers")
+            or "artifactType" in child[1]
+            or "subject" in child[1]
+        ):
+            raise ValueError("the indexed child does not match the runnable image descriptor")
+        image_config_proof(registry, child[1], platform, target)
 
 
 def verify_main(source: Path, args: argparse.Namespace, attempt: int | None = None) -> int:
@@ -295,12 +460,12 @@ def helm(work: Path, *command: str, data: str | None = None) -> str:
     return result.stdout + result.stderr if command[0] == "push" else result.stdout
 
 
-def verify_package(package: Path, work: Path) -> None:
+def verify_package(package: Path, work: Path, target: Target = HISTORICAL) -> None:
     metadata = yaml.safe_load(helm(work, "show", "chart", str(package)))
     values = yaml.safe_load(helm(work, "show", "values", str(package)))
     if (
-        any(metadata.get(key) != value for key, value in METADATA.items())
-        or values.get("image") != IMAGE_VALUES
+        any(metadata.get(key) != value for key, value in target.metadata.items())
+        or values.get("image") != target.image_values
     ):
         raise ValueError("chart metadata or packaged image defaults differ from the release")
     rendered = yaml.safe_load_all(
@@ -326,8 +491,8 @@ def verify_package(package: Path, work: Path) -> None:
         pod.get("imagePullSecrets")
         or not pod.get("containers")
         or any(
-            container["image"] != IMAGE
-            or container["imagePullPolicy"] != IMAGE_VALUES["pullPolicy"]
+            container["image"] != target.image
+            or container["imagePullPolicy"] != target.image_values["pullPolicy"]
             for container in pod["containers"] + pod.get("initContainers", [])
         )
         for pod in pods.values()
@@ -338,64 +503,78 @@ def verify_package(package: Path, work: Path) -> None:
         raise ValueError("the chart does not probe the daemon /readyz endpoint")
 
 
-def package_chart(source: Path, sha: str, bundle: Path, work: Path) -> Path:
+def package_chart(
+    source: Path, sha: str, bundle: Path, work: Path, target: Target = HISTORICAL
+) -> Path:
     archived = work / "source"
     candidate.archive(source, sha, archived)
     chart = archived / "deploy" / "helm"
     values_file = chart / "values.yaml"
     values = yaml.safe_load(values_file.read_text())
-    values["image"] = IMAGE_VALUES
+    values["image"] = target.image_values
     values_file.write_text(yaml.safe_dump(values, sort_keys=False))
     helm(work, "lint", str(chart), "--strict")
     bundle.mkdir()
     helm(work, "package", str(chart), "--destination", str(bundle))
-    package = bundle / PACKAGE
-    verify_package(package, work)
+    package = bundle / target.package
+    verify_package(package, work, target)
     return package
 
 
 def record(
-    args: argparse.Namespace, attempt: int, run: str, run_attempt: str, checksum: str
+    args: argparse.Namespace,
+    attempt: int,
+    run: str,
+    run_attempt: str,
+    checksum: str,
+    target: Target = HISTORICAL,
 ) -> dict[str, Any]:
-    return {
+    proof: dict[str, Any] = {
         "chart_sha": args.sha,
-        "source_sha": IMAGE_REVISION,
+        "source_sha": target.image_revision,
         "ci_run": args.ci_run,
         "ci_attempt": attempt,
         "candidate_run": run,
         "candidate_attempt": run_attempt,
-        "image": IMAGE,
-        "image_digest": IMAGE_DIGEST,
-        "version": VERSION,
+        "image": target.image,
+        "image_digest": target.image_digest,
+        "version": target.version,
         "coordinate": COORDINATE,
-        "package": PACKAGE,
+        "package": target.package,
         "package_sha256": checksum,
     }
+    if target.multiarch:
+        proof["platforms"] = list(target.platforms)
+    return proof
 
 
 def write_bundle(package: Path, proof: dict[str, Any]) -> None:
     (package.parent / "provenance.json").write_text(json.dumps(proof, indent=2) + "\n")
-    (package.parent / "SHA256SUMS").write_text(f"{proof['package_sha256']}  {PACKAGE}\n")
+    (package.parent / "SHA256SUMS").write_text(f"{proof['package_sha256']}  {package.name}\n")
 
 
-def bundle_proof(bundle: Path, proof: dict[str, Any], work: Path) -> Path:
-    package = bundle / PACKAGE
-    if {p.name for p in bundle.iterdir()} != {PACKAGE, "provenance.json", "SHA256SUMS"} or any(
-        not p.is_file() or p.is_symlink() for p in bundle.iterdir()
-    ):
+def bundle_proof(
+    bundle: Path, proof: dict[str, Any], work: Path, target: Target = HISTORICAL
+) -> Path:
+    package = bundle / target.package
+    if {p.name for p in bundle.iterdir()} != {
+        target.package,
+        "provenance.json",
+        "SHA256SUMS",
+    } or any(not p.is_file() or p.is_symlink() for p in bundle.iterdir()):
         raise ValueError("unexpected candidate bundle files")
     checksum = proof["package_sha256"]
     if (
         digest(package) != checksum
-        or (bundle / "SHA256SUMS").read_text() != f"{checksum}  {PACKAGE}\n"
+        or (bundle / "SHA256SUMS").read_text() != f"{checksum}  {target.package}\n"
         or json.loads((bundle / "provenance.json").read_text()) != proof
     ):
         raise ValueError("candidate checksum or provenance differs from the reviewed inputs")
-    verify_package(package, work)
+    verify_package(package, work, target)
     return package
 
 
-def artifact_proof(source: Path, args: argparse.Namespace) -> None:
+def artifact_proof(source: Path, args: argparse.Namespace, target: Target = HISTORICAL) -> None:
     if not re.fullmatch(r"[0-9a-f]{64}", args.checksum):
         raise ValueError("expected the reviewed candidate package SHA-256")
     github = candidate.github
@@ -407,8 +586,22 @@ def artifact_proof(source: Path, args: argparse.Namespace) -> None:
     associated: dict[str, Any] = artifact.get("workflow_run") or {}
     head_repository: dict[str, Any] = run.get("head_repository") or {}
     repository_id = head_repository.get("id")
+    verifying = getattr(args, "mode", None) == "verify-candidate"
+    expected_status = "in_progress" if verifying else "completed"
+    expected_conclusion = None if verifying else "success"
+    native_jobs = [
+        (job.get("status"), job.get("conclusion"), job.get("head_sha"))
+        for job in jobs
+        if job.get("name") == ARM_JOB
+    ]
     if (
-        run.get("id") != int(args.run)
+        (verifying and not target.multiarch)
+        or (
+            target.multiarch
+            and not verifying
+            and native_jobs != [("completed", "success", args.sha)]
+        )
+        or run.get("id") != int(args.run)
         or run.get("workflow_id") != workflow_id
         or run.get("path") != WORKFLOW
         or run.get("event") != "workflow_dispatch"
@@ -416,8 +609,8 @@ def artifact_proof(source: Path, args: argparse.Namespace) -> None:
         or run.get("head_sha") != args.sha
         or head_repository.get("full_name") != candidate.REPO
         or run.get("run_attempt") != int(args.attempt)
-        or run.get("status") != "completed"
-        or run.get("conclusion") != "success"
+        or run.get("status") != expected_status
+        or run.get("conclusion") != expected_conclusion
         or [job.get("conclusion") for job in jobs if job.get("name") == "Build chart candidate"]
         != ["success"]
         or artifact.get("id") != int(args.artifact)
@@ -434,8 +627,10 @@ def artifact_proof(source: Path, args: argparse.Namespace) -> None:
         raise ValueError("artifact is not from the exact successful candidate workflow attempt")
 
 
-def chart_manifest(registry: Registry, package: Path, checksum: str) -> str | None:
-    remote = registry.manifest(VERSION, CHART_LOOKUP_MEDIA, allow_missing=True)
+def chart_manifest(
+    registry: Registry, package: Path, checksum: str, target: Target = HISTORICAL
+) -> str | None:
+    remote = registry.manifest(target.version, CHART_LOOKUP_MEDIA, allow_missing=True)
     if remote is None:
         return None
     value, manifest = remote
@@ -447,7 +642,7 @@ def chart_manifest(registry: Registry, package: Path, checksum: str) -> str | No
     if manifest.get("mediaType") != OCI_MANIFEST or manifest.get("layers") != [expected_layer]:
         raise ValueError("existing registry chart differs from the reviewed package")
     config = registry.config(manifest["config"], (HELM_CONFIG,))
-    if any(config.get(key) != item for key, item in METADATA.items()):
+    if any(config.get(key) != item for key, item in target.metadata.items()):
         raise ValueError("existing registry chart config differs from the reviewed metadata")
     return value
 
@@ -473,10 +668,10 @@ def promote(
     return receipt
 
 
-def receipt(output: str, reference: str) -> str:
+def receipt(output: str, reference: str, target: Target = HISTORICAL) -> str:
     pushed = re.findall(r"(?m)^Pushed: (\S+)\s*$", output)
     digests = re.findall(rf"(?m)^Digest: ({IMAGE_ID})\s*$", output)
-    if pushed != [f"{reference}:{VERSION}"] or len(digests) != 1:
+    if pushed != [f"{reference}:{target.version}"] or len(digests) != 1:
         raise ValueError("Helm returned no unique receipt for the expected chart version")
     return digests[0]
 
@@ -485,29 +680,38 @@ def main() -> None:
     signal.signal(signal.SIGTERM, candidate.terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    for name in ("candidate", "promote"):
+    for name in ("candidate", "verify-candidate", "promote"):
         command = commands.add_parser(name)
         command.add_argument("--sha", required=True)
         command.add_argument("--version", required=True)
         command.add_argument("--ci-run", type=numeric, required=True)
         command.add_argument("--bundle", type=Path, required=True)
-        if name == "promote":
+        if name != "candidate":
             command.add_argument("--run", type=numeric, required=True)
             command.add_argument("--attempt", type=numeric, required=True)
             command.add_argument("--artifact", type=numeric, required=True)
             command.add_argument("--checksum", required=True)
+        if name == "promote":
             command.add_argument(
                 "--preflight", action="store_true", help="verify Actions metadata before download"
             )
     args = parser.parse_args()
-    context(args, os.environ)
     source = candidate.CHECKOUT
-    if args.mode == "promote" and args.preflight:
-        artifact_proof(source, args)
-        return
+    target = committed_target(source, args.sha)
+    context(args, os.environ, target)
+    if args.mode == "verify-candidate" and (
+        not target.multiarch
+        or args.run != os.environ.get("GITHUB_RUN_ID")
+        or args.attempt != os.environ.get("GITHUB_RUN_ATTEMPT")
+    ):
+        raise ValueError("native verification requires the current multiarch candidate attempt")
+    if args.mode != "candidate":
+        artifact_proof(source, args, target)
+        if args.mode == "promote" and args.preflight:
+            return
     bundle = args.bundle.resolve()
     attempt = verify_main(source, args)
-    image_proof(source)
+    image_proof(source, target)
     with tempfile.TemporaryDirectory(prefix="plotroom-chart-") as scratch:
         work = Path(scratch)
         if args.mode == "candidate":
@@ -515,24 +719,30 @@ def main() -> None:
 
             run = numeric(os.environ["GITHUB_RUN_ID"])
             run_attempt = numeric(os.environ["GITHUB_RUN_ATTEMPT"])
-            package = package_chart(source, args.sha, bundle, work)
+            package = package_chart(source, args.sha, bundle, work, target)
             checksum = digest(package)
-            smoke(package, checksum, work, install=True)
+            smoke(package, checksum, work, install=True, target=target)
             verify_main(source, args, attempt)
-            write_bundle(package, record(args, attempt, run, run_attempt, checksum))
-            print(f"{PACKAGE} SHA-256 {checksum}")
+            write_bundle(package, record(args, attempt, run, run_attempt, checksum, target))
+            print(f"{target.package} SHA-256 {checksum}")
             return
-        artifact_proof(source, args)
-        proof = record(args, attempt, args.run, args.attempt, args.checksum)
-        package = bundle_proof(bundle, proof, work)
+        proof = record(args, attempt, args.run, args.attempt, args.checksum, target)
+        package = bundle_proof(bundle, proof, work, target)
+        if args.mode == "verify-candidate":
+            from chart_oci_smoke import smoke
+
+            smoke(package, args.checksum, work, install=True, target=target, platform=ARM_PLATFORM)
+            verify_main(source, args, attempt)
+            artifact_proof(source, args, target)
+            return
         password = os.environ.pop("GHCR_TOKEN")
         if not password:
             raise ValueError("promotion requires the job's scoped GHCR token")
         registry = Registry(CHART_REPOSITORY, password)
 
         def prepare() -> None:
-            image_proof(source)
-            artifact_proof(source, args)
+            image_proof(source, target)
+            artifact_proof(source, args, target)
             verify_main(source, args, attempt)
             helm(
                 work,
@@ -547,16 +757,18 @@ def main() -> None:
 
         def push() -> str:
             return receipt(
-                helm(work, "push", str(package), PUSH_PREFIX), COORDINATE.removeprefix("oci://")
+                helm(work, "push", str(package), PUSH_PREFIX),
+                COORDINATE.removeprefix("oci://"),
+                target,
             )
 
         result = promote(
-            lambda: chart_manifest(registry, package, args.checksum),
+            lambda: chart_manifest(registry, package, args.checksum, target),
             prepare,
             lambda: verify_main_tip(source, args.sha),
             push,
         )
-        print(f"{COORDINATE}:{VERSION}@{result}")
+        print(f"{COORDINATE}:{target.version}@{result}")
 
 
 if __name__ == "__main__":

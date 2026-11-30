@@ -1,0 +1,6 @@
+{
+  "version": "0.1.0",
+  "image_revision": "c5033a8d84662954237b68d0394eef45e235dee4",
+  "image_digest": "sha256:04b98397d15586fa37e7f77d5b15f35ad937282ec4cdb9fa090c4e3aa86540f3",
+  "platforms": ["linux/amd64"]
+}

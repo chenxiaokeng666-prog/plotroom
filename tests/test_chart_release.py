@@ -101,14 +101,40 @@ def test_ci_attempt_must_match_candidate(
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [None, "path", "head_sha", "run_attempt", "conclusion", "job", "name", "digest", "association"],
+    ("scenario", "failure"),
+    [
+        ("historical", failure)
+        for failure in (
+            None,
+            "path",
+            "head_sha",
+            "run_attempt",
+            "conclusion",
+            "job",
+            "name",
+            "digest",
+            "association",
+        )
+    ]
+    + [
+        ("multiarch", failure)
+        for failure in (
+            None,
+            "missing-arm",
+            "wrong-arm",
+            "skipped-arm",
+            "duplicate-arm",
+            "stale-arm",
+        )
+    ]
+    + [("verify-candidate", None), ("verify-candidate", "run_attempt")],
 )
 def test_proves_exact_candidate_artifact(
     release: ModuleType,
     args: argparse.Namespace,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
     failure: str | None,
 ) -> None:
     run: dict[str, Any] = {
@@ -145,11 +171,35 @@ def test_proves_exact_candidate_artifact(
         artifact["workflow_run"]["id"] = 99
     if failure == "job":
         job["conclusion"] = "skipped"
+    target = release.HISTORICAL
+    jobs: list[dict[str, Any]] = [job]
+    if scenario != "historical":
+        target = synthetic_target(release)
+        if scenario == "verify-candidate":
+            args.mode = "verify-candidate"
+            run.update(status="in_progress", conclusion=None)
+        else:
+            native_job = {
+                "name": "Verify chart candidate (arm64)",
+                "status": "completed",
+                "conclusion": "success",
+                "head_sha": SHA,
+            }
+            if failure == "wrong-arm":
+                native_job["name"] = "Verify chart candidate (amd64)"
+            if failure == "stale-arm":
+                native_job["head_sha"] = "0" * 40
+            if failure == "skipped-arm":
+                native_job["conclusion"] = "skipped"
+            if failure != "missing-arm":
+                jobs.append(native_job)
+            if failure == "duplicate-arm":
+                jobs.append(native_job)
     responses = {
         "actions/workflows/chart-release.yml": {"id": 1},
         "actions/runs/31": run,
         "actions/artifacts/41": artifact,
-        "actions/runs/31/attempts/2/jobs?per_page=100": {"jobs": [job]},
+        "actions/runs/31/attempts/2/jobs?per_page=100": {"jobs": jobs},
     }
 
     def github(source: Path, resource: str) -> dict[str, Any]:
@@ -159,9 +209,9 @@ def test_proves_exact_candidate_artifact(
     monkeypatch.setattr(release.candidate, "github", github)
     if failure:
         with pytest.raises(ValueError, match="exact successful candidate"):
-            release.artifact_proof(tmp_path, args)
+            release.artifact_proof(tmp_path, args, target)
     else:
-        release.artifact_proof(tmp_path, args)
+        release.artifact_proof(tmp_path, args, target)
 
 
 def test_promotion_preflight_checks_metadata_without_bundle_or_registry(
@@ -202,12 +252,18 @@ def test_promotion_preflight_checks_metadata_without_bundle_or_registry(
     monkeypatch.setattr(release.signal, "signal", ignore_signal)
     validated: list[tuple[str, str, str, str]] = []
 
-    def proof(_source: Path, args: argparse.Namespace) -> None:
+    def proof(_source: Path, args: argparse.Namespace, target: Any) -> None:
+        assert target == release.HISTORICAL
         validated.append((args.sha, args.run, args.attempt, args.artifact))
 
     def unexpected(*_args: object) -> None:
         pytest.fail("metadata preflight entered the promotion path")
 
+    def committed_target(_source: Path, sha: str) -> Any:
+        assert sha == SHA
+        return release.HISTORICAL
+
+    monkeypatch.setattr(release, "committed_target", committed_target)
     monkeypatch.setattr(release, "artifact_proof", proof)
     monkeypatch.setattr(release, "verify_main", unexpected)
     monkeypatch.setattr(release, "image_proof", unexpected)
@@ -225,7 +281,7 @@ def test_candidate_bundle_binds_reviewed_bytes(
     monkeypatch: pytest.MonkeyPatch,
     failure: str | None,
 ) -> None:
-    package = tmp_path / release.PACKAGE
+    package = tmp_path / release.HISTORICAL.package
     package.write_bytes(b"packaged chart")
     proof = release.record(args, 1, args.run, args.attempt, release.digest(package))
     release.write_bundle(package, proof)
@@ -238,7 +294,8 @@ def test_candidate_bundle_binds_reviewed_bytes(
     if failure == "extra":
         (tmp_path / "unexpected").touch()
 
-    def verify_package(actual: Path, work: Path) -> None:
+    def verify_package(actual: Path, work: Path, target: Any) -> None:
+        assert target == release.HISTORICAL
         assert (actual, work) == (package, tmp_path)
 
     monkeypatch.setattr(release, "verify_package", verify_package)
@@ -299,7 +356,7 @@ def test_registry_requires_explicit_absence(
 def test_existing_manifest_must_match_package_and_helm_config(
     release: ModuleType, tmp_path: Path, failure: str | None
 ) -> None:
-    package = tmp_path / release.PACKAGE
+    package = tmp_path / release.HISTORICAL.package
     package.write_bytes(b"reviewed chart")
     checksum = release.digest(package)
     layer = {
@@ -329,7 +386,9 @@ def test_existing_manifest_must_match_package_and_helm_config(
             assert descriptor["mediaType"] == release.HELM_CONFIG
             assert media == (release.HELM_CONFIG,)
             return (
-                {**release.METADATA, "name": "other"} if failure == "config" else release.METADATA
+                {**release.HISTORICAL.metadata, "name": "other"}
+                if failure == "config"
+                else release.HISTORICAL.metadata
             )
 
     if failure:
@@ -413,9 +472,11 @@ def test_image_is_bound_to_published_digest_and_runtime_identity(
             calls.append("anonymous")
 
         def manifest(self, version: str, media: tuple[str, ...]) -> tuple[str, dict[str, Any]]:
-            assert version == release.VERSION
+            assert version == release.HISTORICAL.version
             assert media == release.IMAGE_MEDIA
-            return REMOTE if wrong == "manifest" else release.IMAGE_DIGEST, {"config": {}}
+            return REMOTE if wrong == "manifest" else release.HISTORICAL.image_digest, {
+                "config": {}
+            }
 
         def config(self, descriptor: dict[str, Any], media: tuple[str, ...]) -> dict[str, Any]:
             assert descriptor == {}
@@ -428,13 +489,14 @@ def test_image_is_bound_to_published_digest_and_runtime_identity(
                         "org.opencontainers.image.source": f"https://github.com/{release.candidate.REPO}",
                         "org.opencontainers.image.revision": SHA
                         if wrong == "revision"
-                        else release.IMAGE_REVISION,
-                        "org.opencontainers.image.version": release.VERSION,
+                        else release.HISTORICAL.image_revision,
+                        "org.opencontainers.image.version": release.HISTORICAL.version,
                     }
                 },
             }
 
-    def tag_proof(source: Path) -> None:
+    def tag_proof(source: Path, target: Any) -> None:
+        assert target == release.HISTORICAL
         assert source == tmp_path
         calls.append("tag")
 
@@ -511,7 +573,7 @@ def test_ambiguous_or_conflicting_registry_tag_never_pushes(
     registry.repository = release.CHART_REPOSITORY
     registry.base = "https://ghcr.io"
     registry.headers = {"Authorization": "Bearer fixture"}
-    package = tmp_path / release.PACKAGE
+    package = tmp_path / release.HISTORICAL.package
     package.write_bytes(b"reviewed chart")
     checksum = release.digest(package)
     calls: list[str] = []
@@ -547,7 +609,7 @@ def test_ambiguous_or_conflicting_registry_tag_never_pushes(
         calls.append("tags")
         if registry_result == "unavailable":
             raise HTTPError(request.full_url, 503, "fixture", Message(), None)
-        tags = [release.VERSION] if registry_result == "listed" else []
+        tags = [release.HISTORICAL.version] if registry_result == "listed" else []
         response = Response(
             json.dumps({"name": registry.repository, "tags": tags}).encode(),
             "application/json",
@@ -603,3 +665,325 @@ def test_loopback_registry_startup_retry(monkeypatch: pytest.MonkeyPatch, scenar
             smoke.wait_for_registry(5000)
         assert requests == 1
         assert not waits
+
+
+def synthetic_target(release: ModuleType) -> Any:
+    return release.parse_target(
+        json.dumps(
+            {
+                "version": "9.8.7",
+                "image_revision": SHA,
+                "image_digest": REMOTE,
+                "platforms": ["linux/arm64", "linux/amd64"],
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"image_revision": SHA}, "historical image release"),
+        ({"image_digest": REMOTE}, "historical image release"),
+        ({"platforms": ["linux/arm64"]}, "platform set"),
+        ({"version": "9.8.7"}, "platform set"),
+        ({"version": "9.8.7-rc.1"}, "target values"),
+        ({"unexpected": True}, "target fields"),
+    ],
+)
+def test_release_target_is_strict(release: ModuleType, change: dict[str, Any], reason: str) -> None:
+    data = (Path(__file__).resolve().parents[1] / "deploy/chart_release_target.json").read_text()
+    assert release.parse_target(data) == release.HISTORICAL
+    with pytest.raises(ValueError, match=reason):
+        release.parse_target(json.dumps(json.loads(data) | change))
+    with pytest.raises(ValueError, match="duplicate"):
+        release.parse_target(data.replace('"version":', '"version": "0.0.0", "version":', 1))
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "variant-absent",
+        "variant-v8",
+        "variant-null",
+        "variant-foreign",
+        "single-image",
+        "dropped-child",
+        "attestation",
+        "duplicate-platform",
+        "duplicate-digest",
+        "foreign",
+        "wrong-manifest-media",
+        "wrong-manifest-size",
+        "wrong-manifest-digest",
+        "artifact-child",
+        "wrong-config-size",
+        "wrong-config-digest",
+        "wrong-config-platform",
+        "wrong-config-label",
+    ],
+)
+def test_public_index_binds_both_native_images(
+    release: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    target = synthetic_target(release)
+    contents: dict[str, tuple[str, bytes]] = {}
+
+    def identifier(value: tuple[str, bytes]) -> str:
+        return release.hash_bytes(value[1])
+
+    descriptors: list[dict[str, Any]] = []
+    for architecture in ("amd64", "arm64"):
+        mutate = architecture == "arm64"
+        platform: dict[str, Any] = {"os": "linux", "architecture": architecture}
+        if mutate and scenario.startswith("variant-") and scenario != "variant-absent":
+            platform["variant"] = {
+                "variant-v8": "v8",
+                "variant-null": None,
+                "variant-foreign": "v7",
+            }[scenario]
+        config = (
+            release.IMAGE_CONFIG_MEDIA[0],
+            json.dumps(
+                {
+                    "os": "linux",
+                    "architecture": "amd64"
+                    if mutate and scenario == "wrong-config-platform"
+                    else architecture,
+                    "config": {
+                        "Labels": {
+                            "org.opencontainers.image.source": f"https://github.com/{release.candidate.REPO}",
+                            "org.opencontainers.image.revision": "0" * 40
+                            if mutate and scenario == "wrong-config-label"
+                            else SHA,
+                            "org.opencontainers.image.version": target.version,
+                        }
+                    },
+                }
+            ).encode(),
+        )
+        contents[f"blobs/{identifier(config)}"] = config
+        manifest = (
+            release.OCI_MANIFEST,
+            json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "mediaType": release.OCI_MANIFEST,
+                    "config": {
+                        "mediaType": config[0],
+                        "size": len(config[1]) + (mutate and scenario == "wrong-config-size"),
+                        "digest": identifier(config)
+                        if not (mutate and scenario == "wrong-config-digest")
+                        else REMOTE,
+                    },
+                    "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"}],
+                    **(
+                        {"artifactType": "fixture"}
+                        if mutate and scenario == "artifact-child"
+                        else {}
+                    ),
+                }
+            ).encode(),
+        )
+        value = identifier(manifest)
+        # Wrong content at the referenced digest still has a valid digest response header.
+        contents[f"manifests/{value}"] = (
+            (manifest[0], manifest[1] + b" ")
+            if mutate and scenario == "wrong-manifest-digest"
+            else (release.IMAGE_MEDIA[1], manifest[1])
+            if mutate and scenario == "wrong-manifest-media"
+            else manifest
+        )
+        if mutate and scenario == "wrong-config-digest":
+            contents[f"blobs/{REMOTE}"] = config
+        descriptors.append(
+            {
+                "mediaType": manifest[0],
+                "size": len(manifest[1])
+                + (mutate and scenario in {"wrong-manifest-size", "wrong-manifest-digest"}),
+                "digest": value,
+                "platform": platform,
+            }
+        )
+    if scenario == "dropped-child":
+        descriptors.pop()
+    elif scenario == "attestation":
+        descriptors.append({"platform": {"os": "unknown", "architecture": "unknown"}})
+    elif scenario == "duplicate-platform":
+        descriptors[1]["platform"]["architecture"] = "amd64"
+    elif scenario == "duplicate-digest":
+        descriptors[1]["digest"] = descriptors[0]["digest"]
+    elif scenario == "foreign":
+        descriptors[1]["platform"]["os"] = "windows"
+    single_image = contents[f"manifests/{descriptors[0]['digest']}"]
+    version = (
+        release.OCI_INDEX,
+        json.dumps({"schemaVersion": 2, "manifests": descriptors}).encode(),
+    )
+    if scenario == "single-image":
+        version = single_image
+    contents[f"manifests/{target.version}"] = version
+    target = release.Target(target.version, SHA, identifier(version), target.platforms)
+
+    class Response(io.BytesIO):
+        def __init__(self, media: str, payload: bytes) -> None:
+            super().__init__(payload)
+            self.headers = Message()
+            self.headers["Content-Type"] = media
+            self.headers["Docker-Content-Digest"] = release.hash_bytes(payload)
+
+    def open_request(request: Request, *, timeout: int) -> Response:
+        assert timeout == 15
+        if request.full_url.startswith("https://ghcr.io/token?"):
+            assert request.get_header("Authorization") is None
+            return Response("application/json", b'{"token":"fixture"}')
+        media, payload = contents[request.full_url.split(f"/{release.candidate.REPO}/", 1)[1]]
+        return Response(media, payload)
+
+    def tag_proof(source: Path, expected: Any) -> None:
+        assert source == tmp_path
+        assert target == expected
+
+    monkeypatch.setattr(release.HTTP, "open", open_request)
+    monkeypatch.setattr(release, "tag_proof", tag_proof)
+    if scenario in {"variant-absent", "variant-v8"}:
+        release.image_proof(tmp_path, target)
+    else:
+        with pytest.raises(ValueError, match=r"OCI |public image|indexed child|registry returned"):
+            release.image_proof(tmp_path, target)
+
+
+@pytest.mark.usefixtures("release")
+@pytest.mark.parametrize(
+    ("runner", "engine", "valid"),
+    [
+        ("linux/arm64", "linux/aarch64", True),
+        ("linux/arm64", "linux/amd64", False),
+        ("linux/amd64", "linux/aarch64", False),
+        ("darwin/arm64", "linux/aarch64", True),
+        ("linux/arm64", "malformed", False),
+    ],
+)
+def test_native_smoke_rejects_wrong_runner_or_engine(runner: str, engine: str, valid: bool) -> None:
+    smoke = importlib.import_module("chart_oci_smoke")
+    if valid:
+        smoke.verify_native("linux/arm64", runner, engine)
+    else:
+        with pytest.raises(ValueError, match="requires a native"):
+            smoke.verify_native("linux/arm64", runner, engine)
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_dual_native_jobs_use_the_builder_archive(
+    release: ModuleType,
+    args: argparse.Namespace,
+    dispatch: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: bool,
+) -> None:
+    target = synthetic_target(release)
+    package = tmp_path / target.package
+    package.write_bytes(b"archive produced on linux/amd64")
+    checksum = release.digest(package)
+    proof = release.record(args, 1, args.run, args.attempt, checksum, target)
+    release.write_bundle(package, proof)
+    assert proof["platforms"] == ["linux/amd64", "linux/arm64"]
+    assert set(proof) - set(release.record(args, 1, args.run, args.attempt, checksum)) == {
+        "platforms"
+    }
+    if tamper:
+        package.write_bytes(b"rebuilt on linux/arm64")
+
+    dispatch.update(
+        GITHUB_RUN_ID=args.run,
+        GITHUB_RUN_ATTEMPT=args.attempt,
+        GITHUB_ACTOR="ordinary-user",
+        GITHUB_TRIGGERING_ACTOR="ordinary-user",
+    )
+    for name, value in dispatch.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "chart_release.py",
+            "verify-candidate",
+            "--sha",
+            SHA,
+            "--version",
+            target.version,
+            "--ci-run",
+            args.ci_run,
+            "--run",
+            args.run,
+            "--attempt",
+            args.attempt,
+            "--artifact",
+            args.artifact,
+            "--checksum",
+            checksum,
+            "--bundle",
+            str(tmp_path),
+        ],
+    )
+    stage: list[str] = []
+
+    def committed_target(_source: Path, sha: str) -> Any:
+        assert sha == SHA
+        return target
+
+    def artifact_proof(_source: Path, config: argparse.Namespace, expected: Any) -> None:
+        assert config.artifact == args.artifact
+        assert config.run == args.run
+        assert config.attempt == args.attempt
+        assert config.checksum == checksum
+        assert expected == target
+        stage.append("artifact")
+
+    def verify_main(_source: Path, _args: argparse.Namespace, attempt: int | None = None) -> int:
+        assert attempt is None or attempt == 1
+        stage.append("main")
+        return 1
+
+    def image_proof(_source: Path, expected: Any) -> None:
+        assert expected == target
+        stage.append("image")
+
+    def verify_package(actual: Path, _work: Path, expected: Any) -> None:
+        assert (actual, expected) == (package, target)
+        stage.append("package")
+
+    def smoke(
+        actual: Path,
+        actual_checksum: str,
+        _work: Path,
+        *,
+        install: bool,
+        target: Any,
+        platform: str,
+    ) -> None:
+        assert (actual, actual_checksum, target.version) == (package, checksum, "9.8.7")
+        assert install
+        assert platform == "linux/arm64"
+        stage.append("arm64")
+
+    def unexpected(*_args: object) -> None:
+        pytest.fail("the read-only verifier entered a write path")
+
+    monkeypatch.setattr(release, "committed_target", committed_target)
+    monkeypatch.setattr(release, "artifact_proof", artifact_proof)
+    monkeypatch.setattr(release, "verify_main", verify_main)
+    monkeypatch.setattr(release, "image_proof", image_proof)
+    monkeypatch.setattr(release, "verify_package", verify_package)
+    monkeypatch.setattr(release, "package_chart", unexpected)
+    monkeypatch.setattr(release, "Registry", unexpected)
+    monkeypatch.setattr(importlib.import_module("chart_oci_smoke"), "smoke", smoke)
+
+    if tamper:
+        with pytest.raises(ValueError, match="checksum"):
+            release.main()
+        assert stage == ["artifact", "main", "image"]
+    else:
+        release.main()
+        assert stage == ["artifact", "main", "image", "package", "arm64", "main", "artifact"]
