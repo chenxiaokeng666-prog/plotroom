@@ -248,7 +248,8 @@ native ARM64 kind control plane with Docker emulating the pinned amd64 image.
 The earlier emulated amd64 control plane failed during bootstrap. See the
 [verified publication and install evidence](_bmad-output/initiative-orchestration-control-plane/tickets/epic-helm-chart/tickets/story-publish-the-chart.md#public-oci-chart-acceptance-2026-11-29).
 Use the promoted chart version and manifest digest with an empty registry
-configuration and a local Docker engine on a native host for the target architecture.
+configuration. Run this recipe on a standard native release runner with Docker
+available on its default local socket.
 
 ```bash
 (
