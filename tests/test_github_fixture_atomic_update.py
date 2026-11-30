@@ -103,9 +103,13 @@ class Provider:
         }
         self.redirect_policy = False
         self.paginated_policy = False
+        self.protection_reads = 0
+        self.protection_versions: deque[bool] = deque()
+        self.protection_errors = False
         self.posts: list[str] = []
         self.fork = False
-        self.mergeable = True
+        self.mergeable: bool | None = True
+        self.mergeability: deque[bool | None] = deque()
         self.pr_heads: deque[str] = deque()
         self.pr_reads = 0
         self.drift_on_pull: str | None = None
@@ -123,8 +127,38 @@ class Provider:
         path = request.url.path
         repo_path = f"/repos/{REPO}"
         if request.method == "POST":
-            self.posts.append(path)
             body = json.loads(request.content)
+            if path == "/graphql" and body["query"] == atomic.READ_PROTECTION:
+                assert body["variables"] == {"ref": S.base_ref}
+                self.protection_reads += 1
+                if self.protection_errors:
+                    return httpx.Response(200, json={"errors": [{"message": "unreadable"}]})
+                enforced = self.protection_versions.popleft() if self.protection_versions else True
+                contexts = [S.scratch_prefix.removeprefix("refs/heads/") + "/protected-base"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "repository": {
+                                "id": S.node,
+                                "ref": {
+                                    "name": S.base_ref.removeprefix("refs/heads/"),
+                                    "target": {"oid": self.refs[S.base_ref]},
+                                    "branchProtectionRule": {
+                                        "id": "BPR_fixture",
+                                        "pattern": S.base_ref.removeprefix("refs/heads/"),
+                                        "isAdminEnforced": enforced,
+                                        "requiresStatusChecks": True,
+                                        "requiresStrictStatusChecks": False,
+                                        "requiredStatusCheckContexts": contexts,
+                                    },
+                                    "refUpdateRule": {"requiredStatusCheckContexts": contexts},
+                                },
+                            }
+                        }
+                    },
+                )
+            self.posts.append(path)
             if path == COMMIT_ROUTE:
                 assert body == {"message": S.stamp, "tree": T, "parents": [H, B]}
                 self.commits[M] = commit(M, [H, B], T, S.stamp)
@@ -210,7 +244,9 @@ class Provider:
                     "state": "open",
                     "draft": False,
                     "merged": False,
-                    "mergeable": self.mergeable,
+                    "mergeable": self.mergeability.popleft()
+                    if self.mergeability
+                    else self.mergeable,
                     "merge_commit_sha": W,
                     **{
                         side: {
@@ -507,6 +543,7 @@ async def test_policy_reports_visible_role_and_missing_bypass_separately() -> No
         assert await Wire(S, client).preflight() == {
             "creation": "verified-api-bypass",
             "immutability": "pinned-version-owner-review-required",
+            "scratch_protection": "verified-admin-enforced",
         }
     assert provider.posts == []
 
@@ -807,6 +844,42 @@ async def test_cleanup_only_retries_original_pr_head(
 
 
 @pytest.mark.parametrize(
+    ("statuses", "move_head", "expected_reads", "error"),
+    [
+        ([None, None, True], False, 3, None),
+        ([None] * 5, False, 5, "fixture test merge is not ready and clean"),
+        ([False, True], False, 1, "fixture test merge is not ready and clean"),
+        ([None, True], True, 2, "PR repository, branch, or OID mismatch"),
+    ],
+)
+async def test_pending_merge_witness_waits_only_on_exact_pr_pins(
+    monkeypatch: pytest.MonkeyPatch,
+    statuses: list[bool | None],
+    move_head: bool,
+    expected_reads: int,
+    error: str | None,
+) -> None:
+    provider = Provider()
+    provider.mergeability.extend(statuses)
+    if move_head:
+        provider.pr_heads.extend([H, M])
+
+    async def no_sleep(seconds: float) -> None:
+        assert seconds == 1.0
+
+    monkeypatch.setattr(atomic.asyncio, "sleep", no_sleep)
+    async with provider.client() as client:
+        wire = Wire(S, client)
+        if error is None:
+            assert (await wire.preflight())["creation"] == "verified-api-bypass"
+        else:
+            with pytest.raises(Hold, match=error):
+                await wire.preflight()
+    assert provider.pr_reads == expected_reads
+    assert provider.posts == []
+
+
+@pytest.mark.parametrize(
     ("rule_drift", "message"),
     [
         (True, "receipt ruleset pins or exact tag policy changed"),
@@ -826,3 +899,22 @@ async def test_submit_surfaces_original_preflight_refusal(
             await atomic.execute("submit", tmp_path, H, S, client)
     assert provider.posts == []
     assert not (tmp_path / "state/prepared.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["before_preflight", "unreadable", "after_preflight"])
+async def test_missing_or_drifted_scratch_protection_blocks_ref_mutation(
+    tmp_path: Path, failure: str
+) -> None:
+    provider = Provider()
+    if failure == "unreadable":
+        provider.protection_errors = True
+    else:
+        provider.protection_versions.extend(
+            [False] if failure == "before_preflight" else [True, False]
+        )
+    async with provider.client() as client:
+        wire = Wire(S, client, allow_writes=True, attempt_path=tmp_path / "prepared.json")
+        with pytest.raises(Hold, match="protected scratch base"):
+            await wire.apply()
+    assert provider.posts == ([COMMIT_ROUTE] if failure == "after_preflight" else [])
+    assert provider.refs == {S.default_ref: D, S.base_ref: B, S.head_ref: H}

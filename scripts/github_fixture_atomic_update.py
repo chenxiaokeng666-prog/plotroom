@@ -37,6 +37,26 @@ from plotroom.ports.github_write import BranchUpdateReceipt
 
 API = "https://api.github.com"
 ZERO = "0" * 40
+READ_PROTECTION = """
+query FixtureBaseProtection($ref: String!) {
+  repository(owner: "mgd43b", name: "plotroom-test") {
+    id
+    ref(qualifiedName: $ref) {
+      name
+      target { oid }
+      branchProtectionRule {
+        id
+        pattern
+        isAdminEnforced
+        requiresStatusChecks
+        requiresStrictStatusChecks
+        requiredStatusCheckContexts
+      }
+      refUpdateRule { requiredStatusCheckContexts }
+    }
+  }
+}
+"""
 WRITE = """
 mutation FixtureUpdate($input: UpdateRefsInput!) {
   updateRefs(input: $input) { clientMutationId }
@@ -212,12 +232,19 @@ class Wire:
             }
             if allowed:
                 self.prepared = True
-        if method == "POST" and route == "/graphql":
+        protection_read = (
+            method == "POST" and route == "/graphql" and body == self.protection_body()
+        )
+        if protection_read:
+            allowed = True
+        elif method == "POST" and route == "/graphql":
             allowed = self.prepared and not self.submitted and self._valid_update(body)
             if allowed:
                 self.submitted = True
         require(
-            allowed and self.remaining > 0 and (self.allow_writes or method == "GET"),
+            allowed
+            and self.remaining > 0
+            and (self.allow_writes or method == "GET" or protection_read),
             "request crossed scope or call budget",
         )
         self.remaining -= 1
@@ -403,10 +430,47 @@ class Wire:
             )
         return row
 
+    def protection_body(self) -> dict[str, Any]:
+        return {"query": READ_PROTECTION, "variables": {"ref": self.scope.base_ref}}
+
+    async def verify_scratch_protection(self) -> None:
+        s = self.scope
+        row = await self._request("POST", "/graphql", body=self.protection_body())
+        branch = s.base_ref.removeprefix("refs/heads/")
+        expected_contexts = [s.scratch_prefix.removeprefix("refs/heads/") + "/protected-base"]
+        require(
+            row is not None
+            and not row.get("errors")
+            and isinstance(data := row.get("data"), dict)
+            and isinstance(repo := data.get("repository"), dict)
+            and repo.get("id") == s.node
+            and isinstance(ref := repo.get("ref"), dict)
+            and ref.get("name") == branch
+            and isinstance(target := ref.get("target"), dict)
+            and target.get("oid") == s.base
+            and isinstance(rule := ref.get("branchProtectionRule"), dict)
+            and isinstance(rule.get("id"), str)
+            and bool(rule["id"])
+            and rule.get("pattern") == branch
+            and rule.get("isAdminEnforced") is True
+            and rule.get("requiresStatusChecks") is True
+            and rule.get("requiresStrictStatusChecks") is False
+            and rule.get("requiredStatusCheckContexts") == expected_contexts
+            and isinstance(effective := ref.get("refUpdateRule"), dict)
+            and effective.get("requiredStatusCheckContexts") == expected_contexts,
+            "protected scratch base or required checks could not be verified",
+        )
+
     async def preflight(self) -> dict[str, str]:
         proof = await self.authorize()
         s = self.scope
         row = await self.pull(s.head)
+        # GitHub returns an explicit null while computing the test merge.
+        for _ in range(4):
+            if "mergeable" not in row or row["mergeable"] is not None:
+                break
+            await asyncio.sleep(1.0)
+            row = await self.pull(s.head)
         require(row.get("mergeable") is True, "fixture test merge is not ready and clean")
         witness_oid = sha(row.get("merge_commit_sha"))
         self.commit_pins.add(witness_oid)
@@ -462,7 +526,8 @@ class Wire:
             await self.ref(s.receipt_ref, missing=True) is None,
             "receipt already present",
         )
-        return proof
+        await self.verify_scratch_protection()
+        return {**proof, "scratch_protection": "verified-admin-enforced"}
 
     def update_body(self, merge: str) -> dict[str, Any]:
         s = self.scope
@@ -527,6 +592,7 @@ class Wire:
         assert self.attempt_path is not None
         record(self.attempt_path, {"key": s.key, "merge": merge})
         self.merge_oid = merge
+        await self.verify_scratch_protection()
         result = await self._request("POST", "/graphql", body=self.update_body(merge))
         require(
             result is not None
