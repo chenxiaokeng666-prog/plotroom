@@ -104,8 +104,8 @@ class Provider:
         self.redirect_policy = False
         self.paginated_policy = False
         self.protection_reads = 0
-        self.protection_versions: deque[bool] = deque()
-        self.protection_errors = False
+        self.detached_commit_read = False
+        self.protection_versions: deque[dict[str, Any] | None] = deque()
         self.posts: list[str] = []
         self.fork = False
         self.mergeable: bool | None = True
@@ -117,6 +117,20 @@ class Provider:
         self.before_cas_move: str | None = None
         self.lose_response = False
         self.unreadable_receipt = False
+
+    def branch(self) -> dict[str, Any]:
+        return {
+            "name": "plotroom-67-atomic/one/base",
+            "commit": {"sha": self.refs[S.base_ref]},
+            "protected": True,
+            "protection": {
+                "enabled": True,
+                "required_status_checks": {
+                    "contexts": ["plotroom-67-atomic/one/protected-base"],
+                    "enforcement_level": "everyone",
+                },
+            },
+        }
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle), trust_env=False)
@@ -131,36 +145,6 @@ class Provider:
             assert api_version == "2026-03-10"
         if request.method == "POST":
             body = json.loads(request.content)
-            if path == "/graphql" and body["query"] == atomic.READ_PROTECTION:
-                assert body["variables"] == {"ref": S.base_ref}
-                self.protection_reads += 1
-                if self.protection_errors:
-                    return httpx.Response(200, json={"errors": [{"message": "unreadable"}]})
-                enforced = self.protection_versions.popleft() if self.protection_versions else True
-                contexts = [S.scratch_prefix.removeprefix("refs/heads/") + "/protected-base"]
-                return httpx.Response(
-                    200,
-                    json={
-                        "data": {
-                            "repository": {
-                                "id": S.node,
-                                "ref": {
-                                    "name": S.base_ref.removeprefix("refs/heads/"),
-                                    "target": {"oid": self.refs[S.base_ref]},
-                                    "branchProtectionRule": {
-                                        "id": "BPR_fixture",
-                                        "pattern": S.base_ref.removeprefix("refs/heads/"),
-                                        "isAdminEnforced": enforced,
-                                        "requiresStatusChecks": True,
-                                        "requiresStrictStatusChecks": False,
-                                        "requiredStatusCheckContexts": contexts,
-                                    },
-                                    "refUpdateRule": {"requiredStatusCheckContexts": contexts},
-                                },
-                            }
-                        }
-                    },
-                )
             self.posts.append(path)
             if path == COMMIT_ROUTE:
                 assert body == {"message": S.stamp, "tree": T, "parents": [H, B]}
@@ -210,6 +194,15 @@ class Provider:
             return httpx.Response(200, json=self.actor)
         assert path.startswith(repo_path)
         route = path.removeprefix(repo_path)
+        if route == "/branches/plotroom-67-atomic/one/base":
+            assert request.url.raw_path == (
+                b"/repos/" + REPO.encode("ascii") + b"/branches/plotroom-67-atomic%2Fone%2Fbase"
+            )
+            if COMMIT_ROUTE in self.posts:
+                assert self.detached_commit_read
+            self.protection_reads += 1
+            row = self.protection_versions.popleft() if self.protection_versions else self.branch()
+            return httpx.Response(404) if row is None else httpx.Response(200, json=row)
         if route.startswith("/rulesets/"):
             if self.redirect_policy:
                 return httpx.Response(302, headers={"location": "https://other.invalid"})
@@ -287,7 +280,10 @@ class Provider:
                 return httpx.Response(404)
             return httpx.Response(200, json={"ref": ref, "object": {"type": "commit", "sha": oid}})
         if route.startswith("/git/commits/"):
-            return httpx.Response(200, json=self.commits[route.rsplit("/", 1)[-1]])
+            oid = route.rsplit("/", 1)[-1]
+            if oid == M:
+                self.detached_commit_read = True
+            return httpx.Response(200, json=self.commits[oid])
         raise AssertionError("unexpected provider route")
 
 
@@ -546,7 +542,7 @@ async def test_policy_reports_visible_role_and_missing_bypass_separately() -> No
         assert await Wire(S, client).preflight() == {
             "creation": "verified-api-bypass",
             "immutability": "pinned-version-owner-review-required",
-            "scratch_protection": "verified-admin-enforced",
+            "scratch_protection": "verified-required-checks-for-everyone",
         }
     assert provider.posts == []
 
@@ -643,7 +639,10 @@ async def test_entry_points_and_unchanged_remote_after_recovery(
         await atomic.execute("preflight", tmp_path, H, S, client)
     assert provider.posts == []
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
-    assert json.loads(capsys.readouterr().out)["creation"] == "verified-api-bypass"
+    proof = json.loads(capsys.readouterr().out)
+    assert proof["fixture"] == "atomic-preflight"
+    assert proof["creation"] == "verified-api-bypass"
+    assert proof["scratch_protection"] == "verified-required-checks-for-everyone"
     async with provider.client() as client:
         await atomic.execute("submit", tmp_path, H, S, client)
     assert provider.posts == [COMMIT_ROUTE, "/graphql"]
@@ -904,20 +903,84 @@ async def test_submit_surfaces_original_preflight_refusal(
     assert not (tmp_path / "state/prepared.json").exists()
 
 
-@pytest.mark.parametrize("failure", ["before_preflight", "unreadable", "after_preflight"])
-async def test_missing_or_drifted_scratch_protection_blocks_ref_mutation(
-    tmp_path: Path, failure: str
+async def test_read_only_preflight_refuses_wrong_protection_context(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     provider = Provider()
-    if failure == "unreadable":
-        provider.protection_errors = True
-    else:
-        provider.protection_versions.extend(
-            [False] if failure == "before_preflight" else [True, False]
-        )
+    branch = provider.branch()
+    branch["protection"]["required_status_checks"]["contexts"] = ["unexpected"]
+    provider.protection_versions.append(branch)
     async with provider.client() as client:
         with pytest.raises(Hold, match="protected scratch base"):
+            await atomic.execute("preflight", tmp_path, H, S, client)
+    assert provider.protection_reads == 1
+    assert provider.posts == []
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "unreadable",
+        "missing",
+        "unprotected",
+        "disabled",
+        "admin-bypass",
+        "wrong-context",
+        "wrong-name",
+        "wrong-sha",
+    ],
+)
+@pytest.mark.parametrize("after_preflight", [False, True])
+async def test_missing_or_drifted_scratch_protection_blocks_ref_mutation(
+    tmp_path: Path, failure: str, after_preflight: bool
+) -> None:
+    provider = Provider()
+    branch = provider.branch()
+    if failure == "missing":
+        branch.pop("protected")
+    elif failure == "unprotected":
+        branch["protected"] = False
+    elif failure == "disabled":
+        branch["protection"]["enabled"] = False
+    elif failure == "admin-bypass":
+        branch["protection"]["required_status_checks"]["enforcement_level"] = "non_admins"
+    elif failure == "wrong-context":
+        branch["protection"]["required_status_checks"]["contexts"].append("unexpected")
+    elif failure == "wrong-name":
+        branch["name"] = "plotroom-67-atomic/one/head"
+    elif failure == "wrong-sha":
+        branch["commit"]["sha"] = H
+    if after_preflight:
+        provider.protection_versions.append(provider.branch())
+    provider.protection_versions.append(None if failure == "unreadable" else branch)
+    message = (
+        "provider response not confirmed" if failure == "unreadable" else "protected scratch base"
+    )
+
+    async with provider.client() as client:
+        with pytest.raises(Hold, match=message):
             await atomic.execute("submit", tmp_path, H, S, client)
-    assert provider.posts == ([COMMIT_ROUTE] if failure == "after_preflight" else [])
+    assert provider.protection_reads == (2 if after_preflight else 1)
+    assert provider.posts == ([COMMIT_ROUTE] if after_preflight else [])
     assert provider.refs == {S.default_ref: D, S.base_ref: B, S.head_ref: H}
     assert not (tmp_path / "state/prepared.json").exists()
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/branches/main",
+        "/branches/plotroom-67-atomic%2Fone%2Fhead",
+        "/branches/plotroom-67-atomic%2Fone%2Fbase/protection",
+        "/branches/plotroom-67-atomic/one/base",
+    ],
+)
+async def test_protection_read_allowlist_is_exact(route: str) -> None:
+    provider = Provider()
+    async with provider.client() as client:
+        wire = Wire(S, client)
+        with pytest.raises(Hold, match="request crossed scope"):
+            await wire._request("GET", route)
+    assert provider.protection_reads == 0
