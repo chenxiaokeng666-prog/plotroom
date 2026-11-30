@@ -20,6 +20,7 @@ from plotroom.core.actions import ACTION_PAGE_SIZE, Action
 from plotroom.core.branch_updates import (
     BRANCH_UPDATE_AUTHORIZED,
     BRANCH_UPDATE_CONFLICT,
+    BRANCH_UPDATE_RECONCILIATION,
     BRANCH_UPDATE_STAGED,
     BranchUpdate,
     stage_branch_update,
@@ -490,7 +491,8 @@ async def test_recovered_conflict_routes_to_an_unambiguous_owner(
         assert (await store.read_merge_gate(REPO, 7)).lane == pattern
         assert await runtime.stage_branch_update(7)
         assert await runtime.run_one_action()
-        assert (await ledger.read_board("orchestrator"))[1] == []
+        [pending] = (await ledger.read_board("orchestrator"))[1]
+        assert pending.kind == BRANCH_UPDATE_RECONCILIATION
     finally:
         await ledger.stop()
         await store.close()
@@ -846,7 +848,9 @@ async def test_contradictory_receipt_cannot_complete_action(
         await store.close()
 
 
-async def test_unavailable_receipt_after_restart_cannot_retry_update(tmp_path: Path) -> None:
+async def test_unavailable_receipt_after_restart_needs_reconciliation(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     clock = FixedClock()
     port = FixtureWrite(lose_response=True)
     store, ledger, runtime = await setup(tmp_path, clock, port)
@@ -855,6 +859,7 @@ async def test_unavailable_receipt_after_restart_cannot_retry_update(tmp_path: P
         assert await runtime.stage_branch_update(7)
         assert await runtime.run_one_action()
         assert port.effects == {KEY: receipt("conflict", TIP)}
+        [before_restart] = (await ledger.read_board("orchestrator"))[1]
     finally:
         await ledger.stop()
         await store.close()
@@ -865,6 +870,26 @@ async def test_unavailable_receipt_after_restart_cannot_retry_update(tmp_path: P
         await observe(ledger)
         assert not await runtime.stage_branch_update(7)
         assert not await runtime.run_one_action()
+        [reconciliation] = (await ledger.read_board("orchestrator"))[1]
+        assert reconciliation == before_restart
+        assert reconciliation.kind == BRANCH_UPDATE_RECONCILIATION
+        assert reconciliation.subject_ref == f"{KEY}:{TIP}"
+        assert reconciliation.context == {
+            "repository": REPO,
+            "number": 7,
+            "head_sha": HEAD,
+            "main_sha": TIP,
+            "action_key": KEY,
+        }
+        assert not (await ledger.read_board("clerk"))[1]
+        assert not (await ledger.read_board("worker:worker1"))[1]
+        other = SqliteStore("other", tmp_path)
+        try:
+            await other.migrate()
+            assert not (await other.read_board("orchestrator"))[1]
+        finally:
+            await other.close()
+
         await observe(ledger, main=NEXT)
         assert not await runtime.run_one_action()
         assert (pending := await ledger.pending_action()) is not None
@@ -872,12 +897,24 @@ async def test_unavailable_receipt_after_restart_cannot_retry_update(tmp_path: P
         assert port.calls == [KEY]
         assert port.lookups == [KEY, KEY]
 
+        assert (await ledger.read_board("orchestrator"))[1] == [reconciliation]
         port.receipt_available = True
+        port.effects[KEY] = replace(receipt("conflict", TIP), repository="synthetic-secret")
+        assert not await runtime.run_one_action()
+        assert await ledger.pending_action() is not None
+        assert (await ledger.read_board("orchestrator"))[1] == [reconciliation]
+        assert "synthetic-secret" not in caplog.text
+
+        port.effects[KEY] = receipt("conflict", TIP)
         assert await runtime.run_one_action()
         assert not await runtime.run_one_action()
         assert await ledger.pending_action() is None
         assert port.calls == [KEY]
         [item] = (await ledger.read_board("worker:worker1"))[1]
+        assert (await ledger.read_board("orchestrator"))[1] == [item]
+        closed = await ledger.run("system", lambda uow: uow.find_item(reconciliation.id))
+        assert closed is not None
+        assert closed.state == "closed"
         assert item.context["main_sha"] == TIP
     finally:
         await ledger.stop()
@@ -1035,10 +1072,18 @@ async def test_abandoned_authorization_is_receipt_only_after_restart(
     store, ledger, runtime = await setup(tmp_path, clock, port, lane=False)
     try:
         await observe(ledger)
+        await ledger.execute("orchestrator", "freeze", "restart-freeze", {"reason": "fixture"})
+        assert await runtime.run_one_action()
+        [reconciliation] = (await ledger.read_board("orchestrator"))[1]
+        assert reconciliation.kind == BRANCH_UPDATE_RECONCILIATION
+        assert port.lookups == []
+        assert not await runtime.run_one_action()
+        await ledger.execute("orchestrator", "unfreeze", "restart-unfreeze", {})
         assert not await runtime.run_one_action()
         await observe(ledger, main=NEXT)
         assert not await runtime.run_one_action()
         assert await ledger.pending_action() is not None
+        assert (await ledger.read_board("orchestrator"))[1] == [reconciliation]
         assert port.calls == []
         assert port.lookups == [KEY, KEY]
     finally:
