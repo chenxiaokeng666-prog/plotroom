@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.1.1](https://github.com/mgd43b/plotroom/compare/v0.1.0...v0.1.1) (2026-11-30)
+
+
+### Features
+
+* add an opt-in atomic branch-update fixture runner ([fa887be](https://github.com/mgd43b/plotroom/commit/fa887beb3080266173492fd9a3bd239938540603)), closes [#67](https://github.com/mgd43b/plotroom/issues/67)
+* prepare OCI Helm chart publication ([f318011](https://github.com/mgd43b/plotroom/commit/f318011e4c382759e46a5cae822c517931db9061)), closes [#125](https://github.com/mgd43b/plotroom/issues/125)
+* publish native app images as a verified OCI index ([ec6560c](https://github.com/mgd43b/plotroom/commit/ec6560c9fe477f511866e5a4010737cf47a3b3ad))
+
+
+### Bug Fixes
+
+* preserve definite fixture protection refusals ([546c8e4](https://github.com/mgd43b/plotroom/commit/546c8e4607e2cf99d90902a7946d640f3e760de4))
+* preserve native artifact lineage through promotion ([e0bd337](https://github.com/mgd43b/plotroom/commit/e0bd3376cacb78c846396e6e1042e82531948baa))
+* preserve the atomic fixture test-merge witness ([3d50b77](https://github.com/mgd43b/plotroom/commit/3d50b7765e0356463a314c1314c9074a1fd34338))
+* read scratch protection with scoped contents access ([55ff601](https://github.com/mgd43b/plotroom/commit/55ff6011bfbc832992d41b844ef84ce4bd554595))
+* surface unresolved fixture branch update receipts ([913b42d](https://github.com/mgd43b/plotroom/commit/913b42df034435a3898a88ae3131ac949ede7ba4)), closes [#67](https://github.com/mgd43b/plotroom/issues/67)
+* tolerate local chart registry startup resets ([c712d47](https://github.com/mgd43b/plotroom/commit/c712d477aba41097d16c7a5f69d41e5ebac692e3))
+* verify chart promotion inputs before download ([8b06e22](https://github.com/mgd43b/plotroom/commit/8b06e22c15e708888252ceabe41ceaf339b11f61))
+* verify scratch protection before atomic fixture updates ([4e2fbf7](https://github.com/mgd43b/plotroom/commit/4e2fbf73e7d9e3448c2572b68af4f9a3674735af))
+
+
+### Documentation
+
+* describe the token registry lock witness accurately ([4a2363c](https://github.com/mgd43b/plotroom/commit/4a2363cf9a16eaff876dabe3cd10f5946e0c0416)), closes [#26](https://github.com/mgd43b/plotroom/issues/26)
+* distinguish public chart acceptance from the amd64 procedure ([625ebef](https://github.com/mgd43b/plotroom/commit/625ebeff0a85837af37b8173b11b86451b05908c)), closes [#125](https://github.com/mgd43b/plotroom/issues/125)
+* link the Helm publication and sweep evidence ([0014036](https://github.com/mgd43b/plotroom/commit/0014036d38aeba72ceea11ca9c1e5643c49c21c6))
+* reconcile Helm chart cleanup findings ([f8bbf4f](https://github.com/mgd43b/plotroom/commit/f8bbf4f0b18c7f29cf1af80ebee9d0d8d506561a)), closes [#126](https://github.com/mgd43b/plotroom/issues/126)
+* record canonical Epic 1 batch completion ([e2cc9a4](https://github.com/mgd43b/plotroom/commit/e2cc9a4d0685abc76281304291fc5f80be59d126))
+* record usage meter timeout verification ([ee70f39](https://github.com/mgd43b/plotroom/commit/ee70f39fd14956d0bcb51a98aba5a279fd8170b8)), closes [#264](https://github.com/mgd43b/plotroom/issues/264)
+* record verified Helm sweep completion ([7ff64a5](https://github.com/mgd43b/plotroom/commit/7ff64a566e470c6d04c8ae4d625ec36408dc4fdf)), closes [#126](https://github.com/mgd43b/plotroom/issues/126)
+* show Plotroom’s claim overlap workflow ([14d60dd](https://github.com/mgd43b/plotroom/commit/14d60dd81c93ee23e11ee261dea39a06f4ef0969))
+
 ## 0.1.0 (2026-11-28)
 
 
