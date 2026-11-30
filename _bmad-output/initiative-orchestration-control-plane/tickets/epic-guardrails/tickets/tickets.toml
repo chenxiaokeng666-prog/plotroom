@@ -78,3 +78,14 @@ covers = ["R1", "R2", "R3"]
 after = [6]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 8
+type = "bug"
+title = "Stabilize the usage-meter timeout regression test"
+description = "The synthetic usage-meter timeout test can exhaust its outer watchdog while the ledger is still completing a tick. Keep its runtime assertions and an independent finite watchdog with scope appropriate to the test."
+verify = "The stalled meter still times out, a real tick commits, budget and items stay unchanged, and a healthy later reading recovers. Keep an independent watchdog and verify both locked Python jobs."
+covers = ["R1", "R2"]
+after = [1]
+hitl = false
+risk = "medium"
