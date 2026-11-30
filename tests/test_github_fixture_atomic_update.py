@@ -126,6 +126,9 @@ class Provider:
         assert "authorization" not in request.headers
         path = request.url.path
         repo_path = f"/repos/{REPO}"
+        api_version = request.headers["X-GitHub-Api-Version"]
+        if (request.method, path) != ("GET", f"{repo_path}/pulls/{S.number}"):
+            assert api_version == "2026-03-10"
         if request.method == "POST":
             body = json.loads(request.content)
             if path == "/graphql" and body["query"] == atomic.READ_PROTECTION:
@@ -247,7 +250,7 @@ class Provider:
                     "mergeable": self.mergeability.popleft()
                     if self.mergeability
                     else self.mergeable,
-                    "merge_commit_sha": W,
+                    **({"merge_commit_sha": W} if api_version == "2022-11-28" else {}),
                     **{
                         side: {
                             "ref": ref.removeprefix("refs/heads/"),
