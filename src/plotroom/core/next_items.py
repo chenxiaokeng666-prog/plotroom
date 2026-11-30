@@ -18,6 +18,7 @@ class ItemKind:
     rank_class: int
     state_backed: bool
     suggested_actions: tuple[str, ...]
+    acknowledgeable: bool = True
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,10 @@ async def ack(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
         raise LedgerError("not_found", "next item not found")
     if item.state != "open":
         return {"item": item.id, "state": item.state, "changed": False}
-    if uow.item_kind(item.kind).state_backed:
+    kind = uow.item_kind(item.kind)
+    if not kind.acknowledgeable:
+        raise LedgerError("conflict", "this item requires reconciliation before it can be cleared")
+    if kind.state_backed:
         updated = replace(item, state="snoozed", seq=await uow.allocate_seq())
     else:
         seq = await uow.allocate_seq()

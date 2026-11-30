@@ -16,6 +16,7 @@ from plotroom.core.branch_updates import (
     BRANCH_UPDATE_CONFLICT,
     BRANCH_UPDATE_DECLINED,
     BRANCH_UPDATE_FIELDS,
+    BRANCH_UPDATE_RECONCILIATION,
     BRANCH_UPDATE_STAGED,
     BRANCH_UPDATED,
     BRANCH_UPDATED_FIELDS,
@@ -171,6 +172,15 @@ def build_catalog(
     catalog.register_item(ItemKind(FAILED_ACTION, 10, False, ("Inspect the failed action",)))
     catalog.register_item(
         ItemKind(BRANCH_UPDATE_CONFLICT, 10, False, ("Resolve the branch update conflict",))
+    )
+    catalog.register_item(
+        ItemKind(
+            BRANCH_UPDATE_RECONCILIATION,
+            10,
+            True,
+            ("Reconcile the fixture branch update receipt",),
+            acknowledgeable=False,
+        )
     )
     events.register(EventKind(BRANCH_UPDATE_STAGED, BRANCH_UPDATE_FIELDS, frozenset({"system"})))
     events.register(

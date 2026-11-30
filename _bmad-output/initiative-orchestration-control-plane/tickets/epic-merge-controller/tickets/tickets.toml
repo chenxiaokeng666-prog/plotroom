@@ -220,3 +220,14 @@ covers = ["R1"]
 after = [18, "2.2"]
 hitl = false
 risk = "medium"
+
+[[entry]]
+id = 20
+type = "bug"
+title = "Surface pending branch-update receipt reconciliation"
+description = "A branch update whose response was lost can stay pending after restart without a visible reconciliation item. The responsible operator needs one durable item while the existing receipt-only recovery waits for a verified outcome."
+verify = "After a lost fixture response and restart, an unavailable or contradictory receipt keeps the action pending with one stable-key orchestrator item, no new write, and the correct role boundary. A matching receipt completes the original outcome and retires the item."
+covers = ["R3", "R5"]
+after = ["1.6", "1.7"]
+hitl = false
+risk = "medium"

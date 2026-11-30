@@ -75,7 +75,13 @@ def _parser() -> argparse.ArgumentParser:
     watch = commands.add_parser("watch", help="wait until the next visible board change")
     watch.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
     watch.add_argument("--token-id", help="local token ID (default: PLOTROOM_TOKEN_ID)")
-    watch.add_argument("--url", help="MCP endpoint (default: the local daemon)")
+    watch_target = watch.add_mutually_exclusive_group()
+    watch_target.add_argument("--url", help="MCP endpoint (default: the local daemon)")
+    watch_target.add_argument(
+        "--existing-local",
+        action="store_true",
+        help="require a running verified local daemon and a locally stored token",
+    )
     watch.add_argument("--cursor", type=int, help="resume after this board sequence")
     bridge = commands.add_parser("bridge", help="relay local Switchboard mail to an MCP server")
     bridge.add_argument("--url", required=True, help="server MCP endpoint")
@@ -109,7 +115,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "token":
         return _token(args)
     if args.command == "watch":
-        return _watch(args.url, args.config, args.token_id, args.cursor)
+        return _watch(
+            args.url, args.config, args.token_id, args.cursor, existing_local=args.existing_local
+        )
     if args.command == "bridge":
         from plotroom.app.bridge import run_bridge
 
@@ -196,12 +204,21 @@ def _serve(config_path: Path | None, log_file: Path | None) -> int:
     return 0
 
 
-def _watch(url: str | None, config: Path | None, token_id: str | None, cursor: int | None) -> int:
+def _watch(
+    url: str | None,
+    config: Path | None,
+    token_id: str | None,
+    cursor: int | None,
+    *,
+    existing_local: bool = False,
+) -> int:
     from mcp.client.client import Client
     from mcp.client.stdio import StdioServerParameters
     from mcp_types import TextContent
 
     args = ["-m", "plotroom", "connect", "--stdio"]
+    if existing_local:
+        args.append("--existing-local")
     for flag, value in (("--url", url), ("--config", config), ("--token-id", token_id)):
         if value is not None:
             args.extend((flag, str(value)))
@@ -270,7 +287,7 @@ def _connect(
                 if bearer is not None and location.identity is None:
                     raise TokenError("the local token's data directory no longer exists")
             if existing_local and bearer is None:
-                raise TokenError("no local credential is available for import")
+                raise TokenError("no locally stored credential is available for this daemon")
             ensure = (
                 partial(require_daemon, location, within=start_timeout)
                 if existing_local

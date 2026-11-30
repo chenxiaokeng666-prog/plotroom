@@ -20,6 +20,7 @@ from plotroom.core.branch_updates import (
     authorize_branch_update,
     complete_branch_update,
     eligible_branch_update,
+    flag_branch_update_reconciliation,
     previous_branch_update,
     receipt_matches,
     stage_branch_update,
@@ -242,9 +243,9 @@ class ProjectRuntime:
 
         async def prepare(uow: UnitOfWork) -> tuple[Action, Event] | None:
             snapshot = await load_gate_snapshot(uow, repository, number)
-            if snapshot.freeze_reason is not None:
-                raise _BranchUpdateDeferred
             if action.payload.get("bound_receipt") is not True:
+                if snapshot.freeze_reason is not None:
+                    raise _BranchUpdateDeferred
                 await finish_action(
                     uow, action, "failed", failure_reason="legacy unbound branch update"
                 )
@@ -258,9 +259,19 @@ class ProjectRuntime:
                 if prior is not None
                 else None
             )
-            outstanding = prior is not None and declined is None
+            outstanding = prior if declined is None else None
+
+            async def defer() -> None:
+                if outstanding is None or not await flag_branch_update_reconciliation(
+                    uow, outstanding
+                ):
+                    raise _BranchUpdateDeferred
+
+            if snapshot.freeze_reason is not None:
+                await defer()
+                return None
             update = self._eligible_update(uow, snapshot)
-            if not outstanding and update is not None and allowed(update):
+            if outstanding is None and update is not None and allowed(update):
                 calls_before = (
                     prior.fields["calls_before"] + int(declined.fields["sent"])
                     if prior is not None and declined is not None
@@ -285,20 +296,22 @@ class ProjectRuntime:
                     expected_main_sha=None,
                     recovery_only=True,
                 )
-            except Exception as exc:
+            except Exception:
                 log.warning("fixture branch update receipt lookup failed")
-                raise _BranchUpdateDeferred from exc
+                await defer()
+                return None
             if receipt is not None:
-                if not outstanding or prior is None or not receipt_matches(receipt, prior):
-                    log.warning("fixture branch update receipt did not match its authorization")
-                    raise _BranchUpdateDeferred
-                await complete_branch_update(uow, action, receipt, branch)
-                return None
-            pull = snapshot.pull
-            if not outstanding and pull is not None and pull.complete and pull.state == "merged":
-                await finish_action(uow, action, "done")
-                return None
-            raise _BranchUpdateDeferred
+                if outstanding is not None and receipt_matches(receipt, outstanding):
+                    await complete_branch_update(uow, action, receipt, branch, outstanding)
+                    return None
+                log.warning("fixture branch update receipt did not match its authorization")
+            elif outstanding is None:
+                pull = snapshot.pull
+                if pull is not None and pull.complete and pull.state == "merged":
+                    await finish_action(uow, action, "done")
+                    return None
+            await defer()
+            return None
 
         prepared = await self.ledger.run("system", prepare)
         if prepared is None:
@@ -328,6 +341,7 @@ class ProjectRuntime:
                 )
             except Exception:
                 log.warning("fixture branch update outcome is unknown; receipt required")
+                await flag_branch_update_reconciliation(uow, authorization)
                 return
             if receipt is None:
                 await uow.append(
@@ -336,9 +350,10 @@ class ProjectRuntime:
                     )
                 )
             elif receipt_matches(receipt, authorization):
-                await complete_branch_update(uow, attempted, receipt, branch)
+                await complete_branch_update(uow, attempted, receipt, branch, authorization)
             else:
                 log.warning("fixture branch update receipt did not match its authorization")
+                await flag_branch_update_reconciliation(uow, authorization)
 
         await self.ledger.run("system", submit)
 
