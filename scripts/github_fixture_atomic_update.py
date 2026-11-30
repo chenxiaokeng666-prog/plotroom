@@ -249,6 +249,10 @@ class Wire:
         )
         self.remaining -= 1
         url = API + (route if route in {"/user", "/graphql"} else f"/repos/{REPO}{route}")
+        # GitHub removed the test-merge witness from PR payloads in 2026-03-10.
+        api_version = (
+            "2022-11-28" if (method, route) == ("GET", f"/pulls/{s.number}") else "2026-03-10"
+        )
         try:
             async with self.client.stream(
                 method,
@@ -260,7 +264,7 @@ class Wire:
                 headers={
                     "Accept-Encoding": "identity",
                     "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2026-03-10",
+                    "X-GitHub-Api-Version": api_version,
                 },
             ) as response:
                 require("link" not in response.headers, "unexpected paginated fixture evidence")
