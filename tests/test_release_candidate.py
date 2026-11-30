@@ -62,14 +62,22 @@ def test_archive_ignores_checkout_edits_replace_refs_and_local_attributes(
 
 
 @pytest.mark.parametrize(
-    "expected_error",
-    [None, "lacks successful jobs", "no longer the current main", "attempt changed during proof"],
+    ("expected_error", "arm64"),
+    [
+        (None, "success"),
+        ("lacks successful jobs: image", "success"),
+        ("lacks successful jobs: image-arm64", "skipped"),
+        ("lacks successful jobs: image-arm64", None),
+        ("no longer the current main", "success"),
+        ("attempt changed during proof", "success"),
+    ],
 )
 def test_proof_checks_exact_attempt_jobs_and_reads_main_last(
     candidate: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     expected_error: str | None,
+    arm64: str | None,
 ) -> None:
     sha = "a" * 40
     calls: list[str] = []
@@ -99,11 +107,12 @@ def test_proof_checks_exact_attempt_jobs_and_reads_main_last(
                     {
                         "name": name,
                         "conclusion": "skipped"
-                        if expected_error == "lacks successful jobs" and name == "image"
+                        if expected_error == "lacks successful jobs: image" and name == "image"
                         else "success",
                     }
                     for name in ("check (python 3.14)", "check (python 3.15)", "image", "helm")
                 ]
+                + ([{"name": "image-arm64", "conclusion": arm64}] if arm64 is not None else [])
             }
         assert resource == "git/ref/heads/main"
         return {

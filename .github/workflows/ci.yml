@@ -53,15 +53,51 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
+    env:
+      IMAGE_ARCH: amd64
+    steps: &native_image_steps
       - uses: actions/checkout@v7
-      - name: Build local container image
-        run: docker build --tag plotroom:ci .
+      - name: Build and verify the native container image
+        shell: bash
+        run: |
+          machine=$(uname -m)
+          runner="$RUNNER_OS/$RUNNER_ARCH/$machine"
+          case "$IMAGE_ARCH/$runner" in
+            amd64/Linux/X64/x86_64|arm64/Linux/ARM64/aarch64) ;;
+            *) echo "Runner $runner does not match linux/$IMAGE_ARCH" >&2; exit 1 ;;
+          esac
+          daemon=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+          case "$IMAGE_ARCH/$daemon" in
+            amd64/linux/x86_64|amd64/linux/amd64|arm64/linux/aarch64|arm64/linux/arm64) ;;
+            *) echo "Docker daemon $daemon does not match linux/$IMAGE_ARCH" >&2; exit 1 ;;
+          esac
+
+          platform="linux/$IMAGE_ARCH"
+          docker build --platform "$platform" --tag plotroom:ci .
+          image_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' plotroom:ci)
+          if [[ "$image_platform" != "$platform" ]]; then
+            echo "Built image platform $image_platform does not match $platform" >&2
+            exit 1
+          fi
+          image_machine=$(docker run --rm --pull=never --platform "$platform" \
+            --entrypoint uname plotroom:ci -m)
+          if [[ "$image_machine" != "$machine" ]]; then
+            echo "Container machine $image_machine does not match runner $machine" >&2
+            exit 1
+          fi
+          echo "Native image verified: runner=$runner docker=$daemon image=$image_platform runtime=$image_machine"
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "0.13.8"
       - name: Verify Epic 1 Compose acceptance and bridge delivery
         run: uv run --locked python deploy/bridge_smoke.py --image-tag ci --project "plotroom-bridge-$GITHUB_RUN_ID"
+
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      IMAGE_ARCH: arm64
+    steps: *native_image_steps
 
   helm:
     runs-on: ubuntu-latest
