@@ -692,12 +692,59 @@ def synthetic_target(release: ModuleType) -> Any:
     ],
 )
 def test_release_target_is_strict(release: ModuleType, change: dict[str, Any], reason: str) -> None:
-    data = (Path(__file__).resolve().parents[1] / "deploy/chart_release_target.json").read_text()
+    data = """{
+        "version": "0.1.0",
+        "image_revision": "c5033a8d84662954237b68d0394eef45e235dee4",
+        "image_digest": "sha256:04b98397d15586fa37e7f77d5b15f35ad937282ec4cdb9fa090c4e3aa86540f3",
+        "platforms": ["linux/amd64"]
+    }"""
     assert release.parse_target(data) == release.HISTORICAL
     with pytest.raises(ValueError, match=reason):
         release.parse_target(json.dumps(json.loads(data) | change))
     with pytest.raises(ValueError, match="duplicate"):
         release.parse_target(data.replace('"version":', '"version": "0.0.0", "version":', 1))
+
+
+def test_committed_release_target_is_valid(release: ModuleType) -> None:
+    data = (Path(__file__).resolve().parents[1] / "deploy/chart_release_target.json").read_text()
+    release.parse_target(data)
+
+
+@pytest.mark.parametrize("multiarch", [False, True])
+def test_package_chart_uses_reviewed_versions_for_multiarch_only(
+    release: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiarch: bool
+) -> None:
+    target = synthetic_target(release) if multiarch else release.HISTORICAL
+    bundle = tmp_path / "bundle"
+    chart = tmp_path / "source/deploy/helm"
+    package = bundle / f"plotroom-{target.version}.tgz"
+    commands: list[tuple[str, ...]] = []
+
+    def archive(source: Path, sha: str, archived: Path) -> None:
+        assert (source, sha, archived) == (tmp_path, SHA, tmp_path / "source")
+        chart.mkdir(parents=True)
+        (chart / "values.yaml").write_text("image: {}\n")
+        (chart / "Chart.yaml").write_text('version: 0.1.0\nappVersion: "0.1.0"\n')
+
+    def helm(work: Path, *command: str) -> str:
+        assert work == tmp_path
+        commands.append(command)
+        return ""
+
+    def verify_package(actual: Path, work: Path, actual_target: Any) -> None:
+        assert (actual, work, actual_target) == (package, tmp_path, target)
+        assert (chart / "Chart.yaml").read_text() == 'version: 0.1.0\nappVersion: "0.1.0"\n'
+
+    monkeypatch.setattr(release.candidate, "archive", archive)
+    monkeypatch.setattr(release, "helm", helm)
+    monkeypatch.setattr(release, "verify_package", verify_package)
+
+    assert release.package_chart(tmp_path, SHA, bundle, tmp_path, target) == package
+    version_args = ("--version", "9.8.7", "--app-version", "9.8.7") if multiarch else ()
+    assert commands == [
+        ("lint", str(chart), "--strict"),
+        ("package", str(chart), "--destination", str(bundle), *version_args),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -717,6 +764,12 @@ def test_release_target_is_strict(release: ModuleType, change: dict[str, Any], r
         "wrong-manifest-size",
         "wrong-manifest-digest",
         "artifact-child",
+        "missing-layer-digest",
+        "invalid-layer-digest",
+        "missing-layer-size",
+        "zero-layer-size",
+        "boolean-layer-size",
+        "wrong-layer-media",
         "wrong-config-size",
         "wrong-config-digest",
         "wrong-config-platform",
@@ -763,6 +816,26 @@ def test_public_index_binds_both_native_images(
             ).encode(),
         )
         contents[f"blobs/{identifier(config)}"] = config
+        layer: dict[str, object] = {
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "digest": REMOTE,
+            "size": 42,
+        }
+        layers = [layer.copy()]
+        if mutate:
+            if scenario == "missing-layer-digest":
+                del layer["digest"]
+            elif scenario == "invalid-layer-digest":
+                layer["digest"] = "unknown"
+            elif scenario == "missing-layer-size":
+                del layer["size"]
+            elif scenario == "zero-layer-size":
+                layer["size"] = 0
+            elif scenario == "boolean-layer-size":
+                layer["size"] = True
+            elif scenario == "wrong-layer-media":
+                layer["mediaType"] = "application/vnd.oci.empty.v1+json"
+            layers.append(layer)
         manifest = (
             release.OCI_MANIFEST,
             json.dumps(
@@ -776,7 +849,7 @@ def test_public_index_binds_both_native_images(
                         if not (mutate and scenario == "wrong-config-digest")
                         else REMOTE,
                     },
-                    "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"}],
+                    "layers": layers,
                     **(
                         {"artifactType": "fixture"}
                         if mutate and scenario == "artifact-child"

@@ -52,6 +52,12 @@ IMAGE_CONFIG_MEDIA = (
     "application/vnd.oci.image.config.v1+json",
     "application/vnd.docker.container.image.v1+json",
 )
+IMAGE_LAYER_MEDIA = (
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.docker.image.rootfs.diff.tar.gzip",
+)
 
 
 @dataclass(frozen=True)
@@ -363,6 +369,25 @@ def image_config_proof(
         raise ValueError("public image config differs from the released platform or identity")
 
 
+def valid_image_layers(layers: object) -> bool:
+    if not isinstance(layers, list) or not layers:
+        return False
+    for descriptor in cast("list[object]", layers):
+        if not isinstance(descriptor, dict):
+            return False
+        layer = cast("dict[str, object]", descriptor)
+        value, size = layer.get("digest"), layer.get("size")
+        if (
+            layer.get("mediaType") not in IMAGE_LAYER_MEDIA
+            or not isinstance(value, str)
+            or not re.fullmatch(IMAGE_ID, value)
+            or type(size) is not int
+            or size <= 0
+        ):
+            return False
+    return True
+
+
 def image_proof(source: Path, target: Target = HISTORICAL) -> None:
     tag_proof(source, target)
     registry = Registry(candidate.REPO)
@@ -415,7 +440,7 @@ def image_proof(source: Path, target: Target = HISTORICAL) -> None:
         if (
             not child
             or child[0] != value
-            or not child[1].get("layers")
+            or not valid_image_layers(child[1].get("layers"))
             or "artifactType" in child[1]
             or "subject" in child[1]
         ):
@@ -515,7 +540,10 @@ def package_chart(
     values_file.write_text(yaml.safe_dump(values, sort_keys=False))
     helm(work, "lint", str(chart), "--strict")
     bundle.mkdir()
-    helm(work, "package", str(chart), "--destination", str(bundle))
+    version_args = (
+        ("--version", target.version, "--app-version", target.version) if target.multiarch else ()
+    )
+    helm(work, "package", str(chart), "--destination", str(bundle), *version_args)
     package = bundle / target.package
     verify_package(package, work, target)
     return package
