@@ -248,17 +248,22 @@ native ARM64 kind control plane with Docker emulating the pinned amd64 image.
 The earlier emulated amd64 control plane failed during bootstrap. See the
 [verified publication and install evidence](_bmad-output/initiative-orchestration-control-plane/tickets/epic-helm-chart/tickets/story-publish-the-chart.md#public-oci-chart-acceptance-2026-11-29).
 Use the promoted chart version and manifest digest with an empty registry
-configuration on a native host for the target architecture.
+configuration and a local Docker engine on a native host for the target architecture.
 
 ```bash
+(
 set -euo pipefail
 fixture=$(mktemp -d)
 cluster="plotroom-oci-$(basename "$fixture" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')"
 export KUBECONFIG="$fixture/kubeconfig"
 export DOCKER_CONFIG="$fixture/docker"
 export HELM_CONFIG_HOME="$fixture/helm"
+export HELM_REGISTRY_CONFIG="$HELM_CONFIG_HOME/registry.json"
+export KIND_EXPERIMENTAL_PROVIDER=docker
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM HELM_KUBEAPISERVER HELM_KUBETOKEN
 mkdir "$DOCKER_CONFIG" "$HELM_CONFIG_HOME"
-printf '{}\n' > "$DOCKER_CONFIG/config.json"
+printf '{"auths": {}}\n' > "$DOCKER_CONFIG/config.json"
+cp "$DOCKER_CONFIG/config.json" "$HELM_REGISTRY_CONFIG"
 trap 'kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; rm -rf -- "$fixture"' EXIT
 
 # Use the version and digest from the reviewed promotion receipt.
@@ -308,6 +313,7 @@ with urlopen("http://localhost:8765/readyz", timeout=10) as response:
     assert response.status == 200
     print(response.read().decode())
 ' "$target_arch"
+)
 ```
 
 The response should show `status: ready` and `projects.helm-fixture: ready`.
