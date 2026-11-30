@@ -153,7 +153,7 @@ def receipt_matches(receipt: object, authorization: Event) -> bool:
 
 
 async def flag_branch_update_reconciliation(uow: UnitOfWork, authorization: Event) -> bool:
-    subject = authorization.upstream_id
+    subject: str = authorization.fields["action_key"]
     if await uow.active_item(BRANCH_UPDATE_RECONCILIATION, subject) is not None:
         return False
     await uow.raise_item(
@@ -196,7 +196,7 @@ async def complete_branch_update(
     branch: str | None,
     authorization: Event,
 ) -> None:
-    await uow.clear_item(BRANCH_UPDATE_RECONCILIATION, authorization.upstream_id)
+    await uow.clear_item(BRANCH_UPDATE_RECONCILIATION, authorization.fields["action_key"])
     if receipt.outcome == "conflict":
         lane = await _conflict_lane(uow, action, branch)
         role = f"worker:{lane.worker}" if lane is not None else "orchestrator"

@@ -5,7 +5,7 @@ title: "Surface pending branch-update receipt reconciliation"
 parent: epic-merge-controller
 covers: [R3, R5]
 after: ["1.6", "1.7"]
-refined: false
+refined: true
 hitl: false
 risk: medium
 tracker_id: "257"

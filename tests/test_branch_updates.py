@@ -873,7 +873,7 @@ async def test_unavailable_receipt_after_restart_needs_reconciliation(
         [reconciliation] = (await ledger.read_board("orchestrator"))[1]
         assert reconciliation == before_restart
         assert reconciliation.kind == BRANCH_UPDATE_RECONCILIATION
-        assert reconciliation.subject_ref == f"{KEY}:{TIP}"
+        assert reconciliation.subject_ref == KEY
         assert reconciliation.context == {
             "repository": REPO,
             "number": 7,
@@ -881,12 +881,16 @@ async def test_unavailable_receipt_after_restart_needs_reconciliation(
             "main_sha": TIP,
             "action_key": KEY,
         }
-        assert not (await ledger.read_board("clerk"))[1]
-        assert not (await ledger.read_board("worker:worker1"))[1]
+        assert await ledger.read_open_item("orchestrator", reconciliation.id) == reconciliation
+        assert (await ledger.read_next("orchestrator", 0, 5))[1] == [reconciliation]
+        for role in ("clerk", "worker:worker1", "worker:unrelated", "bridge", "drain"):
+            assert not (await ledger.read_next(role, 0, 5))[1]
+            assert await ledger.read_open_item(role, reconciliation.id) is None
         other = SqliteStore("other", tmp_path)
         try:
             await other.migrate()
             assert not (await other.read_board("orchestrator"))[1]
+            assert await other.read_open_item("orchestrator", reconciliation.id) is None
         finally:
             await other.close()
 
@@ -915,6 +919,7 @@ async def test_unavailable_receipt_after_restart_needs_reconciliation(
         closed = await ledger.run("system", lambda uow: uow.find_item(reconciliation.id))
         assert closed is not None
         assert closed.state == "closed"
+        assert await ledger.read_open_item("orchestrator", reconciliation.id) is None
         assert item.context["main_sha"] == TIP
     finally:
         await ledger.stop()
