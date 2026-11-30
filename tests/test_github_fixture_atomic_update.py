@@ -913,8 +913,8 @@ async def test_missing_or_drifted_scratch_protection_blocks_ref_mutation(
             [False] if failure == "before_preflight" else [True, False]
         )
     async with provider.client() as client:
-        wire = Wire(S, client, allow_writes=True, attempt_path=tmp_path / "prepared.json")
         with pytest.raises(Hold, match="protected scratch base"):
-            await wire.apply()
+            await atomic.execute("submit", tmp_path, H, S, client)
     assert provider.posts == ([COMMIT_ROUTE] if failure == "after_preflight" else [])
     assert provider.refs == {S.default_ref: D, S.base_ref: B, S.head_ref: H}
+    assert not (tmp_path / "state/prepared.json").exists()

@@ -196,7 +196,7 @@ class Wire:
         self.attempt_path = attempt_path
         self.drop_ack = drop_ack
         self.remaining = MAX_CALLS
-        self.preflight_error: AcceptanceError | None = None
+        self.pre_submission_error: AcceptanceError | None = None
         self.prepared = False
         self.submitted = False
         self.merge_oid: str | None = None
@@ -573,7 +573,7 @@ class Wire:
         try:
             await self.preflight()
         except AcceptanceError as exc:
-            self.preflight_error = exc
+            self.pre_submission_error = exc
             raise
         s = self.scope
         obj = await self._request(
@@ -589,10 +589,14 @@ class Wire:
         self.verify_tree(stored, [s.head, s.base], s.tree)
         require(stored.get("message") == s.stamp, "detached receipt stamp mismatch")
         require(merge not in {ZERO, s.head, s.base}, "invalid detached commit OID")
+        try:
+            await self.verify_scratch_protection()
+        except AcceptanceError as exc:
+            self.pre_submission_error = exc
+            raise
         assert self.attempt_path is not None
         record(self.attempt_path, {"key": s.key, "merge": merge})
         self.merge_oid = merge
-        await self.verify_scratch_protection()
         result = await self._request("POST", "/graphql", body=self.update_body(merge))
         require(
             result is not None
@@ -752,8 +756,8 @@ async def execute(
         wire.prepared_oid()
     turn = await run_fixture_turn(scope, state, wire, first=first)
     if first:
-        if not wire.prepared and wire.preflight_error is not None:
-            raise wire.preflight_error
+        if not wire.submitted and wire.pre_submission_error is not None:
+            raise wire.pre_submission_error
         merge = wire.prepared_oid()
         require(
             wire.submitted and turn == Turn(updated=0, pending=True, reconciliation=True),
