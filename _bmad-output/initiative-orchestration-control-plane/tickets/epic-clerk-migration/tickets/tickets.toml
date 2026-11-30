@@ -82,3 +82,14 @@ after = ["1.1", 2]
 hitl = true
 risk = "medium"
 references = ["https://github.com/mgd43b/plotroom/issues/12", "https://github.com/mgd43b/plotroom/issues/109", "https://github.com/mgd43b/plotroom/pull/163", "coordination/clerk-plotroom.md"]
+
+[[entry]]
+id = 8
+type = "bug"
+title = "Support existing-daemon-only plotroom watch"
+description = "Rearming a local watcher with a config can start a fresh daemon after an intentional stop. Provide an explicit existing-local watch mode for the cutover procedure while preserving ordinary watch behavior."
+verify = "A real local stopped-fixture watch refuses without publishing a listener or starting a daemon. A running daemon still supplies the next visible item from the saved cursor. Ordinary and explicit remote watch keep their existing behavior."
+covers = ["R2"]
+after = [1, "1.9"]
+hitl = false
+risk = "medium"
