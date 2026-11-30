@@ -5,7 +5,7 @@ title: "Support existing-daemon-only plotroom watch"
 parent: epic-clerk-migration
 covers: [R2]
 after: [1, "1.9"]
-refined: false
+refined: true
 hitl: false
 risk: medium
 tracker_id: "256"

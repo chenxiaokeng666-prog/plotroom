@@ -132,7 +132,14 @@ async def test_local_import_watch_and_pinned_fixture_merge(
             cursor = (await call(reviewer, "next"))["cursor"]
             async with asyncio.TaskGroup() as tasks:
                 watcher = tasks.create_task(
-                    cli(config_path, clerk.token_id, "watch", "--cursor", str(cursor))
+                    cli(
+                        config_path,
+                        clerk.token_id,
+                        "watch",
+                        "--existing-local",
+                        "--cursor",
+                        str(cursor),
+                    )
                 )
                 await asyncio.wait_for(watching.wait(), 10)
                 pending.checks = ("success", "success")
