@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -202,3 +205,208 @@ def test_container_cleanup_timeout_still_attempts_image_removal(
     with pytest.raises(RuntimeError, match="Docker cleanup failed"):
         candidate.image_artifact(tmp_path, tmp_path, "test-sha", "0.0.0")
     assert commands[-1][:3] == ("docker", "image", "rm")
+
+
+@pytest.mark.parametrize(
+    ("platform", "kernel", "daemon", "stored", "runtime", "failure"),
+    [
+        ("linux/amd64", "x86_64", "amd64", "amd64", "x86_64", None),
+        ("linux/arm64", "aarch64", "aarch64", "arm64", "aarch64", None),
+        ("linux/arm64", "x86_64", "arm64", "arm64", "aarch64", "runner is not native"),
+        ("linux/arm64", "aarch64", "x86_64", "arm64", "aarch64", "Docker daemon is not native"),
+        ("linux/arm64", "aarch64", "arm64", "amd64", "aarch64", "candidate image platform differs"),
+        (
+            "linux/arm64",
+            "aarch64",
+            "arm64",
+            "arm64",
+            "x86_64",
+            "candidate container did not report",
+        ),
+    ],
+)
+def test_native_image_requires_matching_builder_and_runtime(
+    candidate: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    platform: str,
+    kernel: str,
+    daemon: str,
+    stored: str,
+    runtime: str,
+    failure: str | None,
+) -> None:
+    commands: list[tuple[str, ...]] = []
+    labels = {
+        "org.opencontainers.image.source": "https://github.com/mgd43b/plotroom",
+        "org.opencontainers.image.revision": "reviewed-sha",
+        "org.opencontainers.image.version": "0.1.1",
+    }
+
+    def uname() -> os.uname_result:
+        return os.uname_result(("Linux", "fixture", "release", "version", kernel))
+
+    def docker(*command: str, **_options: Any) -> str:
+        commands.append(command)
+        if command[:2] == ("docker", "info"):
+            return f"linux/{daemon}\n"
+        if command[:3] == ("docker", "image", "inspect"):
+            return json.dumps(
+                [
+                    {
+                        "Id": "sha256:test",
+                        "Os": "linux",
+                        "Architecture": stored,
+                        "Config": {"Labels": labels},
+                    }
+                ]
+            )
+        if command[-2:] == ("uname", "-m"):
+            return f"{runtime}\n"
+        return ""
+
+    monkeypatch.setattr(candidate.os, "uname", uname)
+    monkeypatch.setattr(candidate, "run", docker)
+    kwargs = {"platform": platform, "preserve_reference": True}
+    if failure is not None:
+        with pytest.raises(ValueError, match=failure):
+            candidate.image_artifact(tmp_path, tmp_path, "reviewed-sha", "0.1.1", **kwargs)
+        assert not any(command[1:3] == ("image", "save") for command in commands)
+        if failure in {"runner is not native", "Docker daemon is not native"}:
+            assert not any(command[1] == "build" for command in commands)
+        return
+
+    proof = candidate.image_artifact(tmp_path, tmp_path, "reviewed-sha", "0.1.1", **kwargs)
+    assert proof["platform"] == platform
+    assert proof["artifact"] == "plotroom-0.1.1-image.tar"
+    assert proof["id"] == "sha256:test"
+    assert proof["reference"].startswith("plotroom:release-candidate-")
+    assert commands[0] == ("docker", "info", "--format", "{{.OSType}}/{{.Architecture}}")
+    assert any(command[1:4] == ("build", "--platform", platform) for command in commands)
+    assert any(command[1:4] == ("run", "--platform", platform) for command in commands)
+    assert any(command[1:5] == ("image", "save", "--platform", platform) for command in commands)
+    assert any(command[-2:] == ("uname", "-m") for command in commands)
+
+
+@pytest.mark.parametrize(
+    ("options", "attempts", "expected_error"),
+    [
+        ({}, [2, 2], None),
+        ({"platform": "linux/amd64", "ci_attempt": 2}, [2, 2], None),
+        ({"platform": "linux/arm64", "image_only": True, "ci_attempt": 2}, [2, 2], None),
+        (
+            {"platform": "linux/arm64", "image_only": True, "ci_attempt": 2},
+            [2, 3],
+            "changed during the build",
+        ),
+        (
+            {"platform": "linux/arm64", "image_only": True, "ci_attempt": 2},
+            [3],
+            "does not match the required build attempt",
+        ),
+        ({"image_only": True}, [], "require an explicit native platform"),
+    ],
+)
+def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
+    candidate: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    options: dict[str, Any],
+    attempts: list[int],
+    expected_error: str | None,
+) -> None:
+    source = tmp_path / "checkout"
+    source.mkdir()
+    output = tmp_path / "bundle"
+    version = "0.1.1"
+    sha = "a" * 40
+    pending_attempts = iter(attempts)
+    builds: list[str] = []
+
+    def prove(checkout: Path, reviewed_sha: str, run_id: str) -> int:
+        assert (checkout, reviewed_sha, run_id) == (source, sha, "23")
+        return next(pending_attempts)
+
+    def committed() -> tuple[str, str]:
+        return sha, "reviewed verifier"
+
+    def archive(checkout: Path, reviewed_sha: str, destination: Path) -> None:
+        assert (checkout, reviewed_sha) == (source, sha)
+        destination.mkdir()
+
+    def check_version(_reviewed: Path, reviewed_version: str) -> None:
+        assert reviewed_version == version
+
+    def distributions(
+        _reviewed: Path, _work: Path, target: Path, reviewed_version: str, verifier: Path
+    ) -> None:
+        assert (reviewed_version, verifier.read_text()) == (version, "reviewed verifier")
+        builds.append("distributions")
+        for name in (f"plotroom-{version}-py3-none-any.whl", f"plotroom-{version}.tar.gz"):
+            (target / name).write_text(name)
+
+    def image(
+        _reviewed: Path,
+        target: Path,
+        reviewed_sha: str,
+        reviewed_version: str,
+        *,
+        platform: str | None,
+        preserve_reference: bool,
+    ) -> dict[str, str]:
+        assert (reviewed_sha, reviewed_version, platform) == (sha, version, options.get("platform"))
+        assert preserve_reference
+        builds.append("image")
+        name = f"plotroom-{version}-image.tar"
+        (target / name).write_text(name)
+        return {
+            "artifact": name,
+            "platform": platform or "linux/amd64",
+            "id": "sha256:test",
+            "reference": "plotroom:release-candidate-fixture",
+        }
+
+    for name, helper in {
+        "prove": prove,
+        "committed_verifier": committed,
+        "archive": archive,
+        "check_version": check_version,
+        "python_artifacts": distributions,
+        "image_artifact": image,
+    }.items():
+        monkeypatch.setattr(candidate, name, helper)
+    args = argparse.Namespace(
+        source=source,
+        output=output,
+        sha=sha,
+        version=version,
+        ci_run="23",
+        preserve_image_reference=True,
+        **options,
+    )
+    if expected_error is not None:
+        with pytest.raises(ValueError, match=expected_error):
+            candidate.build(args)
+        assert not output.exists()
+        assert builds == (["image"] if len(attempts) == 2 else [])
+        return
+
+    candidate.build(args)
+    names = {f"plotroom-{version}-image.tar"}
+    if not options.get("image_only"):
+        names.update((f"plotroom-{version}-py3-none-any.whl", f"plotroom-{version}.tar.gz"))
+    assert {file.name for file in output.iterdir()} == names | {"provenance.json", "SHA256SUMS"}
+    proof = json.loads((output / "provenance.json").read_text())
+    assert proof["ci_run"] == 23
+    assert proof["ci_run_attempt"] == 2
+    assert proof["source_sha"] == proof["verifier_sha"] == sha
+    assert proof["repository"] == "mgd43b/plotroom"
+    assert proof["version"] == version
+    assert proof["image"]["platform"] == options.get("platform", "linux/amd64")
+    assert proof["artifacts"] == {
+        name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in sorted(names)
+    }
+    assert (output / "SHA256SUMS").read_text() == "".join(
+        f"{digest}  {name}\n" for name, digest in proof["artifacts"].items()
+    )
+    assert builds == (["image"] if options.get("image_only") else ["distributions", "image"])
