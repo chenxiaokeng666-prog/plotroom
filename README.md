@@ -1,20 +1,22 @@
 # Plotroom
 
-**One shared ledger for every coding agent on your project.**
+**Run parallel coding sessions with shared project state.**
 
-Plotroom is an MCP server that your Claude Code and Codex sessions all connect to. It records who
-owns each piece of work, which files each agent plans to touch, what you decided, and what still
-has to happen after a PR merges. A new chat, a compacted chat or a second agent can pick up where
-the last one left off by asking the server, not by scrolling back through chat history.
+Plotroom is an MCP server for developers using Claude Code or Codex across
+chats and worktrees. Assign work, catch overlapping file claims, and see what
+still needs verification after a PR merges. Fresh sessions can pick up from
+the same project ledger.
+
+**[Try the local quickstart →](#try-it-in-a-minute)** · No accounts or API keys needed.
+
+![Selected output from a local Plotroom run. Both the api and tests lanes claim tests/fixtures/user.json. The orchestrator's next call returns an open claim_overlap item.](docs/assets/claim-overlap.png)
 
 ## Why
 
-Run three or four agents at once and the coordination ends up in chat. Who owns this branch? Is
-anyone else editing the shared fixture? Did someone check CI on main after that merge? What did
-the human actually say? A fresh chat starts blind, and a compacted one forgets. Two agents edit
-the same file and find out when the PR conflicts.
+Assign work before agents spread across worktrees. Deal with overlapping claims before
+review. Pick up a lane after a chat restart and see which checks still need an owner.
 
-Plotroom moves that state out of the conversation and into a ledger every session can read:
+The project ledger gives each session the tools to do that:
 
 - **Lanes with owners.** The orchestrator gives each worker a lane (a branch and its work items)
   with `lane_start`. `snapshot()` summarizes the board and pages through lane details.
@@ -28,7 +30,8 @@ Plotroom moves that state out of the conversation and into a ledger every sessio
 - **Merge readiness you can check.** `merge_gate(pr)` returns an advisory verdict for the exact PR
   head using checks, review threads, main's CI, base freshness and closing keywords. The controller
   separately routes actionable refusals to the owning worker or, for an unowned PR, the orchestrator.
-  A person or a clerk session does the merge.
+  A person or a clerk session does the merge. Automatic controller merges and branch
+  updates run only with injected test fixtures.
 - **Post-merge steps that stay on the board.** `lane_ready` attaches a checklist to a PR and its
   head. After that head merges, the lane stays open until every step is recorded.
 - **Briefs written from the ticket.** `brief` drafts a worker's handoff from the ticket's full text
@@ -51,21 +54,26 @@ instances serve MCP over HTTP. Workers on a Switchboard relay reach it through `
 
 ## What it looks like
 
-An orchestrator starts two lanes, and both workers decide to touch the same fixture.
-Use the orchestrator token to start the lanes and each worker's token to claim paths.
-[Run your own](#run-your-own) shows how to issue all three tokens.
+In the local run pictured above, an orchestrator started an `api` lane and a
+`tests` lane. Each worker claimed `tests/fixtures/user.json`. The orchestrator's
+`next()` call returned this item before either lane opened a PR.
 
-```text
-orchestrator  lane_start(lane="api",   worker="agent",  branch="feat/api",   work_items=[], request_id="r1")
-orchestrator  lane_start(lane="tests", worker="tester", branch="feat/tests", work_items=[], request_id="r2")
-agent         claim(lane="api",   globs=["src/api/**", "tests/fixtures/user.json"], reason="API change",  request_id="r3")
-tester        claim(lane="tests", globs=["tests/fixtures/*.json"],               reason="test update", request_id="r4")
-
-orchestrator  next()
-              → { "ok": true, "data": { "items": [
-                  { "kind": "claim_overlap", "subject_ref": "[\"api\", \"tests\"]", "state": "open",
-                    "context": { "lanes": ["api", "tests"], "claims": [...], ... }, ... } ] } }
+```json
+{
+  "kind": "claim_overlap",
+  "state": "open",
+  "context": {
+    "claims": [
+      {"lane": "api", "glob": "tests/fixtures/user.json"},
+      {"lane": "tests", "glob": "tests/fixtures/user.json"}
+    ]
+  }
+}
 ```
+
+These are selected fields from the MCP response.
+The [claims test](tests/test_claims_e2e.py) also checks that the item clears
+after the conflicting claims are released.
 
 Reuse the same `request_id` to retry a command for the same role. The orchestrator can settle
 who owns the fixture before either PR exists. If a chat is compacted or replaced,
@@ -191,6 +199,17 @@ Call `snapshot()` in each connected MCP client. The response should show
 `data.project` as `example`. The token commands generate the credentials locally. Use
 the returned `token_id` in the client command and keep the bearer `token` private.
 
+### Pull the container image or Helm chart
+
+Pull the published `linux/amd64` image or the Helm chart that pins it.
+
+```sh
+docker pull --platform linux/amd64 ghcr.io/mgd43b/plotroom:0.1.0
+helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.0
+```
+
+See [Running Plotroom](docs/running.md) for Docker Compose and kind setup.
+
 ### Prepare and publish the Helm chart
 
 The chart release workflow prepares version `0.1.0` for
@@ -308,3 +327,7 @@ per instance.
 - [Architecture](_bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md)
 - [The plan: initiative and epics](_bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md)
 - [How this repository coordinates its own development](coordination/README.md)
+
+## License
+
+[MIT](LICENSE)

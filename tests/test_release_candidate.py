@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -62,14 +63,22 @@ def test_archive_ignores_checkout_edits_replace_refs_and_local_attributes(
 
 
 @pytest.mark.parametrize(
-    "expected_error",
-    [None, "lacks successful jobs", "no longer the current main", "attempt changed during proof"],
+    ("expected_error", "arm64"),
+    [
+        (None, "success"),
+        ("lacks successful jobs: image", "success"),
+        ("lacks successful jobs: image-arm64", "skipped"),
+        ("lacks successful jobs: image-arm64", None),
+        ("no longer the current main tip", "success"),
+        ("attempt changed during proof", "success"),
+    ],
 )
 def test_proof_checks_exact_attempt_jobs_and_reads_main_last(
     candidate: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     expected_error: str | None,
+    arm64: str | None,
 ) -> None:
     sha = "a" * 40
     calls: list[str] = []
@@ -99,15 +108,18 @@ def test_proof_checks_exact_attempt_jobs_and_reads_main_last(
                     {
                         "name": name,
                         "conclusion": "skipped"
-                        if expected_error == "lacks successful jobs" and name == "image"
+                        if expected_error == "lacks successful jobs: image" and name == "image"
                         else "success",
                     }
                     for name in ("check (python 3.14)", "check (python 3.15)", "image", "helm")
                 ]
+                + ([{"name": "image-arm64", "conclusion": arm64}] if arm64 is not None else [])
             }
         assert resource == "git/ref/heads/main"
         return {
-            "object": {"sha": "b" * 40 if expected_error == "no longer the current main" else sha}
+            "object": {
+                "sha": "b" * 40 if expected_error == "no longer the current main tip" else sha
+            }
         }
 
     def revision(*_command: str, **_options: Any) -> str:
@@ -118,10 +130,10 @@ def test_proof_checks_exact_attempt_jobs_and_reads_main_last(
     if expected_error is None:
         assert candidate.prove(tmp_path, sha, "23") == 2
     else:
-        with pytest.raises(ValueError, match=expected_error):
+        with pytest.raises(ValueError, match=rf"{re.escape(expected_error)}\Z"):
             candidate.prove(tmp_path, sha, "23")
     assert calls[2] == jobs_resource
-    if expected_error in (None, "no longer the current main"):
+    if expected_error in (None, "no longer the current main tip"):
         assert calls[-1] == "git/ref/heads/main"
 
 

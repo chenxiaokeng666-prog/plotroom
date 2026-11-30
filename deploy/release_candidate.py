@@ -30,7 +30,7 @@ from urllib.request import urlopen
 
 REPO = "mgd43b/plotroom"
 WORKFLOW = ".github/workflows/ci.yml"
-REQUIRED_JOBS = {"check (python 3.14)", "check (python 3.15)", "image", "helm"}
+REQUIRED_JOBS = {"check (python 3.14)", "check (python 3.15)", "image", "image-arm64", "helm"}
 PROJECT = "release-candidate"
 CHECKOUT = Path(__file__).resolve().parents[1]
 # Build and smoke processes receive a clean environment. Only gh reads CI credentials.
