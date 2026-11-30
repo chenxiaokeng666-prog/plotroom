@@ -55,7 +55,11 @@ def test_workflow_has_public_default_and_explicit_owner_write_step() -> None:
     ):
         assert guard in job["if"]
     assert workflow["concurrency"]["group"] == "github-fixture-acceptance"
-    writers = [s for s in job["steps"] if "secrets." in str(s)]
+    writers = [
+        s
+        for s in job["steps"]
+        if "secrets." in str(s) and "scripts/github_fixture_branch_update.py" in s.get("run", "")
+    ]
     [step] = writers
     assert step["if"] == "inputs.phase == 'acceptance' && inputs.authorize_writes"
     assert "for phase in submit observe" in step["run"]

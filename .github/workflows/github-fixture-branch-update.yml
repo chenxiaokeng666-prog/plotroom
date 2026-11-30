@@ -7,9 +7,9 @@ on:
         description: Read-only preflight or separately approved fixture write observation
         type: choice
         default: preflight
-        options: [preflight, acceptance]
+        options: [preflight, acceptance, atomic-preflight, atomic-acceptance]
       authorize_writes:
-        description: Owner approves one fixture branch, PR, update attempt, and verified cleanup
+        description: Owner approves the single fixture write plan for the selected acceptance mode
         type: boolean
         default: false
       expected_sha:
@@ -24,6 +24,10 @@ on:
         description: Reviewed fixture main commit (full SHA)
         type: string
         required: true
+      atomic_scope:
+        description: Exact reviewed scratch PR, refs, object pins and receipt policies (JSON)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -68,6 +72,7 @@ jobs:
           test "$remote_main" = "$EXPECTED_SHA"$'\trefs/heads/main'
           case "$FIXTURE_PHASE:$FIXTURE_WRITES_AUTHORIZED" in
             preflight:false|acceptance:true) ;;
+            atomic-preflight:false|atomic-acceptance:true) ;;
             *) exit 1 ;;
           esac
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -101,3 +106,39 @@ jobs:
               --directory "$directory" --source "$EXPECTED_SHA" \
               --ancestor "$FIXTURE_ANCESTOR" --base "$FIXTURE_BASE"
           done
+      - name: Verify or exercise the atomic fixture
+        if: >-
+          (inputs.phase == 'atomic-preflight' && !inputs.authorize_writes) ||
+          (inputs.phase == 'atomic-acceptance' && inputs.authorize_writes)
+        shell: bash
+        env:
+          FIXTURE_PAT: ${{ secrets.PLOTROOM_GITHUB_FIXTURE_GITHUB_TOKEN }}
+          ATOMIC_SCOPE: ${{ inputs.atomic_scope }}
+        run: |
+          test -n "$FIXTURE_PAT"
+          test -n "$ATOMIC_SCOPE"
+          atomic_fixture_pat=$FIXTURE_PAT
+          atomic_fixture_scope=$ATOMIC_SCOPE
+          export -n atomic_fixture_pat atomic_fixture_scope
+          unset FIXTURE_PAT PLOTROOM_GITHUB_FIXTURE_GITHUB_TOKEN ATOMIC_SCOPE
+          umask 077
+          directory=$(mktemp -d "$RUNNER_TEMP/plotroom-fixture-67-atomic.XXXXXX")
+          trap 'rm -rf -- "$directory"' EXIT
+          printf '%s\n' "$atomic_fixture_pat" > "$directory/github-token"
+          printf '%s\n' "$atomic_fixture_scope" > "$directory/atomic-scope.json"
+          unset atomic_fixture_pat atomic_fixture_scope
+          run_phase() {
+            uv run --locked --offline --no-dev python scripts/github_fixture_atomic_update.py "$1" \
+              --directory "$directory" --source "$EXPECTED_SHA"
+          }
+          case "$FIXTURE_PHASE" in
+            atomic-preflight) run_phase preflight ;;
+            atomic-acceptance)
+              if ! run_phase submit; then
+                test -f "$directory/state/prepared.json"
+                printf '%s\n' 'Atomic submit stopped after preparing the attempt. Observing read-only.'
+              fi
+              run_phase observe
+              ;;
+            *) exit 1 ;;
+          esac
