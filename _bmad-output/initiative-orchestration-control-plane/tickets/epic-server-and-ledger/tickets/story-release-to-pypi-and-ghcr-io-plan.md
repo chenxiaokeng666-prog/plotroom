@@ -60,6 +60,23 @@ After a partial failure with the reviewed SHA still current and the same CI atte
 
 The actual release requires separate authorization. PyPI environment Any trusts eligible workflow identities across repository refs. Restrict who can modify and run `release.yml` as part of the repository trust boundary. GHCR first publishes packages with private visibility. Public digest-pull acceptance requires an authorized visibility decision. After promotion, verify `uvx plotroom serve` and pull the GHCR image by the recorded digest before completing #25. Release and tag creation remain separate operations.
 
+### Native image index from 0.1.1
+
+The AMD64 runner builds the wheel, sdist and native image. The ARM64 runner
+builds its native image in a separate bundle. Each archive has its own
+provenance and checksums. Promotion requires matching source, version and exact
+CI attempt from both jobs. GHCR verifies each child by digest and writes one
+OCI index to the version tag. The receipt reports the index and both child
+digests. PyPI continues to use the AMD64 build's verified distributions.
+
+The serialized release workflow is the exclusive writer for its GHCR staging
+references and version tag. If promotion is interrupted after both builds
+succeed, audit the stable tag and each content-derived child reference. With
+the same current main, CI attempt, and original artifacts, a separately
+authorized failed-job retry of that workflow run reuses both build outputs.
+A conflicting index or child stops the release. The published 0.1.0 app image
+continues to resolve to its original single-platform manifest.
+
 ## Verification
 
 - Run the candidate entry point against the current reviewed main SHA with successful push CI.

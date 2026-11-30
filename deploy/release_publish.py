@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -27,6 +28,7 @@ REPOSITORY = candidate.REPO
 REGISTRY = f"ghcr.io/{REPOSITORY}"
 OWNER = "mgd43b"
 PLATFORM = "linux/amd64"
+ARM_PLATFORM = "linux/arm64"
 HEX = r"[0-9a-f]{64}"
 IMAGE_ID = rf"sha256:{HEX}"
 LOCAL_REFERENCE = r"plotroom:release-candidate-[0-9a-f]{32}"
@@ -34,6 +36,13 @@ IMAGE_MEDIA = (
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 )
+INDEX_MEDIA = "application/vnd.oci.image.index.v1+json"
+REGISTRY_MEDIA = (
+    *IMAGE_MEDIA,
+    INDEX_MEDIA,
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+MANIFEST_LIMIT = 4 * 1024 * 1024
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -107,9 +116,13 @@ def verify_bundle(
     attempt: int,
     *,
     packages_only: bool = False,
+    image_only: bool = False,
+    provenance_sha: str | None = None,
 ) -> dict[str, Any]:
     packages = set(package_names(args.version))
-    expected = packages | {f"plotroom-{args.version}-image.tar"}
+    expected = {f"plotroom-{args.version}-image.tar"}
+    if not image_only:
+        expected |= packages
     names = packages if packages_only else expected
     if folder.is_symlink() or {entry.name for entry in folder.iterdir()} != names | {
         "provenance.json",
@@ -117,7 +130,7 @@ def verify_bundle(
     }:
         raise ValueError("the candidate bundle contains missing or unexpected files")
     provenance = folder / "provenance.json"
-    if digest(provenance) != args.provenance_sha:
+    if digest(provenance) != (args.provenance_sha if provenance_sha is None else provenance_sha):
         raise ValueError("candidate provenance checksum differs from the build output")
     proof = json.loads(provenance.read_text())
     metadata = {
@@ -134,7 +147,7 @@ def verify_bundle(
     if set(checksums) != expected or any(
         not re.fullmatch(HEX, value) for value in checksums.values()
     ):
-        raise ValueError("candidate provenance must bind exactly the wheel, sdist, and image")
+        raise ValueError("candidate provenance must bind the exact approved artifact set")
     sums = folder / "SHA256SUMS"
     digest(sums)
     if sums.read_text() != "".join(
@@ -146,7 +159,7 @@ def verify_bundle(
     image = proof["image"]
     if (
         image["artifact"] != f"plotroom-{args.version}-image.tar"
-        or image["platform"] != PLATFORM
+        or image["platform"] != (ARM_PLATFORM if image_only else PLATFORM)
         or not re.fullmatch(IMAGE_ID, image["id"])
         or not re.fullmatch(LOCAL_REFERENCE, image["reference"])
     ):
@@ -221,54 +234,127 @@ def logged_output(key: str, value: str) -> None:
         handle.write(f"{key}={value}\n")
 
 
+@dataclass(frozen=True)
+class RegistryManifest:
+    raw: bytes
+    digest: str
+    value: dict[str, Any]
+
+    def descriptor(self, platform: str, config_id: str) -> dict[str, Any]:
+        if (
+            self.value["mediaType"] not in IMAGE_MEDIA
+            or self.value["config"]["digest"] != config_id
+        ):
+            raise ValueError("registry child differs from the verified image config")
+        os_name, architecture = platform.split("/")
+        return {
+            "digest": self.digest,
+            "mediaType": self.value["mediaType"],
+            "platform": {"os": os_name, "architecture": architecture},
+            "size": len(self.raw),
+        }
+
+
+class ImageRegistry:
+    def __init__(self, password: str) -> None:
+        self.password = password
+
+    def authorization(self) -> str:
+        # A child upload can outlive the short-lived registry bearer.
+        credentials = base64.b64encode(f"{OWNER}:{self.password}".encode()).decode("ascii")
+        query = urlencode({"service": "ghcr.io", "scope": f"repository:{REPOSITORY}:pull,push"})
+        auth = Request(
+            f"https://ghcr.io/token?{query}", headers={"Authorization": f"Basic {credentials}"}
+        )
+        with HTTP.open(auth, timeout=15) as response:
+            return f"Bearer {json.load(response)['token']}"
+
+    def lookup(self, reference: str, types: tuple[str, ...]) -> RegistryManifest | None:
+        request = Request(
+            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{reference}",
+            headers={
+                "Authorization": self.authorization(),
+                "Accept": ", ".join(types),
+                "Cache-Control": "no-cache",
+            },
+        )
+        try:
+            with HTTP.open(request, timeout=15) as response:
+                raw = response.read(MANIFEST_LIMIT + 1)
+                remote = response.headers["Docker-Content-Digest"]
+        except HTTPError as exc:
+            with exc:
+                if exc.code == 404:
+                    codes = {error["code"] for error in json.load(exc)["errors"]}
+                    if codes and codes <= {"MANIFEST_UNKNOWN", "NAME_UNKNOWN"}:
+                        return None
+            raise ValueError(
+                f"could not establish the current registry manifest (HTTP {exc.code})"
+            ) from None
+        body = json.loads(raw)
+        description = "manifest" if INDEX_MEDIA in types else "single-image manifest"
+        if (
+            len(raw) > MANIFEST_LIMIT
+            or not isinstance(body, dict)
+            or remote != f"sha256:{hashlib.sha256(raw).hexdigest()}"
+            or body.get("mediaType") not in types
+            or body.get("schemaVersion") != 2
+            or (reference.startswith("sha256:") and reference != remote)
+        ):
+            raise ValueError(f"the registry did not return a verified {description}")
+        return RegistryManifest(raw, remote, body)
+
+    def put_index(self, version: str, raw: bytes) -> None:
+        request = Request(
+            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{version}",
+            data=raw,
+            method="PUT",
+            headers={
+                "Authorization": self.authorization(),
+                "Content-Type": INDEX_MEDIA,
+                "If-None-Match": "*",
+            },
+        )
+        try:
+            with HTTP.open(request, timeout=30) as response:
+                if (
+                    response.status != 201
+                    or response.headers["Docker-Content-Digest"]
+                    != f"sha256:{hashlib.sha256(raw).hexdigest()}"
+                ):
+                    raise ValueError("GHCR index push did not return the expected digest")
+        except HTTPError as exc:
+            exc.close()
+            if exc.code not in {409, 412}:
+                raise ValueError(f"GHCR refused the exact index (HTTP {exc.code})") from None
+            # A conditional conflict is acceptable only if the subsequent read
+            # returns the exact same verified index bytes.
+
+
 def registry_manifest(version: str, password: str) -> tuple[str, str] | None:
-    # Docker manifest inspect can collapse a registry 401 into "no such manifest".
-    # Check status and the registry error code before authorizing a first push.
-    credentials = base64.b64encode(f"{OWNER}:{password}".encode()).decode("ascii")
-    query = urlencode({"service": "ghcr.io", "scope": f"repository:{REPOSITORY}:pull,push"})
-    auth = Request(
-        f"https://ghcr.io/token?{query}", headers={"Authorization": f"Basic {credentials}"}
-    )
-    with HTTP.open(auth, timeout=15) as response:
-        bearer = json.load(response)["token"]
-    manifest = Request(
-        f"https://ghcr.io/v2/{REPOSITORY}/manifests/{version}",
-        headers={"Authorization": f"Bearer {bearer}", "Accept": ", ".join(IMAGE_MEDIA)},
-    )
-    try:
-        with HTTP.open(manifest, timeout=15) as response:
-            raw = response.read()
-            remote = response.headers["Docker-Content-Digest"]
-    except HTTPError as exc:
-        with exc:
-            if exc.code == 404:
-                codes = {error["code"] for error in json.load(exc)["errors"]}
-                if codes and codes <= {"MANIFEST_UNKNOWN", "NAME_UNKNOWN"}:
-                    return None
-        raise ValueError(
-            f"could not establish the current registry manifest (HTTP {exc.code})"
-        ) from None
-    body = json.loads(raw)
-    if (
-        remote != f"sha256:{hashlib.sha256(raw).hexdigest()}"
-        or body.get("mediaType") not in IMAGE_MEDIA
-        or body.get("schemaVersion") != 2
-    ):
-        raise ValueError("the registry did not return a verified single-image manifest")
-    return remote, body["config"]["digest"]
+    manifest = ImageRegistry(password).lookup(version, IMAGE_MEDIA)
+    if manifest is None:
+        return None
+    return manifest.digest, manifest.value["config"]["digest"]
 
 
-def archived_config(path: Path, reference: str) -> tuple[str, list[str]]:
+def archived_config(
+    path: Path, reference: str, *, platform: str = PLATFORM, proof: dict[str, Any] | None = None
+) -> tuple[str, list[str]]:
     # Docker's classic and containerd stores disagree about the inspect Id.
     # The saved config bytes define the config digest on either store.
     with tarfile.open(path, mode="r:") as archive:
-        manifest = archive.extractfile("manifest.json")
+        member = archive.getmember("manifest.json")
+        manifest = archive.extractfile(member) if member.isfile() else None
         if manifest is None:
             raise ValueError("the saved image has no Docker manifest")
         with manifest:
-            (entry,) = [
-                item for item in json.load(manifest) if reference in (item["RepoTags"] or [])
-            ]
+            entries = json.load(manifest)
+            (entry,) = [item for item in entries if reference in (item["RepoTags"] or [])]
+            if proof is not None and (len(entries) != 1 or entry["RepoTags"] != [reference]):
+                raise ValueError(
+                    "the candidate archive does not contain exactly its declared image"
+                )
         member = archive.getmember(entry["Config"])
         config = archive.extractfile(member) if member.isfile() else None
         if config is None:
@@ -278,12 +364,25 @@ def archived_config(path: Path, reference: str) -> tuple[str, list[str]]:
     data = json.loads(raw)
     layers = data["rootfs"]["diff_ids"]
     if (
-        f"{data['os']}/{data['architecture']}" != PLATFORM
+        f"{data['os']}/{data['architecture']}" != platform
         or not layers
         or any(not re.fullmatch(IMAGE_ID, layer) for layer in layers)
     ):
         raise ValueError("unsupported image platform or root filesystem")
+    if proof is not None and not image_labels_match(data["config"]["Labels"], proof):
+        raise ValueError("candidate archive labels do not match its reviewed provenance")
     return f"sha256:{hashlib.sha256(raw).hexdigest()}", layers
+
+
+def image_labels_match(labels: dict[str, str], proof: dict[str, Any]) -> bool:
+    return all(
+        labels.get(key) == value
+        for key, value in {
+            "org.opencontainers.image.source": f"https://github.com/{REPOSITORY}",
+            "org.opencontainers.image.revision": proof["source_sha"],
+            "org.opencontainers.image.version": proof["version"],
+        }.items()
+    )
 
 
 def verify_image(
@@ -292,16 +391,16 @@ def verify_image(
     proof: dict[str, Any],
     layers: list[str],
     accepted_ids: set[str] | None = None,
+    *,
+    platform: str = PLATFORM,
 ) -> None:
     (loaded,) = json.loads(docker("image", "inspect", reference).stdout)
     labels = loaded["Config"]["Labels"]
     if (
         (accepted_ids is not None and loaded["Id"] not in accepted_ids)
-        or f"{loaded['Os']}/{loaded['Architecture']}" != PLATFORM
+        or f"{loaded['Os']}/{loaded['Architecture']}" != platform
         or loaded["RootFS"]["Layers"] != layers
-        or labels["org.opencontainers.image.source"] != f"https://github.com/{REPOSITORY}"
-        or labels["org.opencontainers.image.revision"] != proof["source_sha"]
-        or labels["org.opencontainers.image.version"] != proof["version"]
+        or not image_labels_match(labels, proof)
     ):
         raise ValueError("loaded image does not match candidate identity and labels")
 
@@ -347,11 +446,179 @@ def promote_image(
     return value
 
 
+@dataclass(frozen=True)
+class ApprovedImage:
+    platform: str
+    reference: str
+    archive: Path
+    config_id: str
+    layers: list[str]
+    proof: dict[str, Any]
+
+    @property
+    def stage(self) -> str:
+        return f"plotroom-{self.platform.split('/')[1]}-{self.config_id.removeprefix('sha256:')}"
+
+
+def approved_image(bundle: Path, proof: dict[str, Any], platform: str) -> ApprovedImage:
+    image = proof["image"]
+    archive = bundle / image["artifact"]
+    reference = image["reference"]
+    config_id, layers = archived_config(archive, reference, platform=platform, proof=proof)
+    return ApprovedImage(platform, reference, archive, config_id, layers, proof)
+
+
+def confirmed_child(
+    docker: Callable[..., subprocess.CompletedProcess[str]],
+    image: ApprovedImage,
+    child: RegistryManifest,
+) -> dict[str, Any]:
+    descriptor = child.descriptor(image.platform, image.config_id)
+    reference = f"{REGISTRY}@{child.digest}"
+    docker("image", "pull", "--platform", image.platform, reference, timeout=600)
+    verify_image(
+        docker,
+        reference,
+        image.proof,
+        image.layers,
+        {image.config_id, child.digest},
+        platform=image.platform,
+    )
+    return descriptor
+
+
+def index_bytes(descriptors: list[dict[str, Any]]) -> bytes:
+    return json.dumps(
+        {"schemaVersion": 2, "mediaType": INDEX_MEDIA, "manifests": descriptors},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def confirmed_index(
+    docker: Callable[..., subprocess.CompletedProcess[str]],
+    registry: ImageRegistry,
+    images: tuple[ApprovedImage, ApprovedImage],
+    current: RegistryManifest,
+) -> list[dict[str, Any]]:
+    if current.value["mediaType"] != INDEX_MEDIA or len(current.value["manifests"]) != len(images):
+        raise ValueError("existing release is not the exact two-platform OCI index")
+    descriptors = []
+    for image, descriptor in zip(images, current.value["manifests"], strict=True):
+        expected_platform = {"os": "linux", "architecture": image.platform.split("/")[1]}
+        if descriptor["platform"] != expected_platform or not re.fullmatch(
+            IMAGE_ID, descriptor["digest"]
+        ):
+            raise ValueError("existing index has an unexpected platform or child digest")
+        child = registry.lookup(descriptor["digest"], REGISTRY_MEDIA)
+        if child is None:
+            raise ValueError("the existing index points to a missing registry child")
+        descriptors.append(confirmed_child(docker, image, child))
+    if current.raw != index_bytes(descriptors):
+        raise ValueError("existing index differs from the verified candidate")
+    return descriptors
+
+
+def promote_index(
+    docker: Callable[..., subprocess.CompletedProcess[str]],
+    registry: ImageRegistry,
+    bundle: Path,
+    proof: dict[str, Any],
+    arm_bundle: Path,
+    arm_proof: dict[str, Any],
+    before_write: Callable[[], None],
+) -> tuple[str, str, str]:
+    if any(
+        arm_proof[key] != proof[key]
+        for key in (
+            "repository",
+            "source_sha",
+            "verifier_sha",
+            "version",
+            "ci_run",
+            "ci_run_attempt",
+        )
+    ):
+        raise ValueError("native bundles do not share the exact reviewed release evidence")
+    images = (
+        approved_image(bundle, proof, PLATFORM),
+        approved_image(arm_bundle, arm_proof, ARM_PLATFORM),
+    )
+    if images[0].reference == images[1].reference:
+        raise ValueError("native image bundles must use distinct local references")
+    for image in images:
+        docker(
+            "image",
+            "load",
+            "--platform",
+            image.platform,
+            "--input",
+            str(image.archive),
+            timeout=120,
+        )
+        verify_image(
+            docker,
+            image.reference,
+            image.proof,
+            image.layers,
+            {image.config_id, image.proof["image"]["id"]},
+            platform=image.platform,
+        )
+
+    version = proof["version"]
+    current = registry.lookup(version, REGISTRY_MEDIA)
+    if current is not None:
+        descriptors = confirmed_index(docker, registry, images, current)
+        before_write()
+        if registry.lookup(version, REGISTRY_MEDIA) != current:
+            raise ValueError("the verified release index changed during readback")
+        return current.digest, descriptors[0]["digest"], descriptors[1]["digest"]
+
+    staged = [registry.lookup(image.stage, REGISTRY_MEDIA) for image in images]
+    descriptors = [
+        None if manifest is None else confirmed_child(docker, image, manifest)
+        for image, manifest in zip(images, staged, strict=True)
+    ]
+    for index, image in enumerate(images):
+        if descriptors[index] is not None:
+            continue
+        reference = f"{REGISTRY}:{image.stage}"
+        docker("image", "tag", image.reference, reference)
+        before_write()
+        if registry.lookup(version, REGISTRY_MEDIA) is not None:
+            raise ValueError("release index appeared during child staging")
+        child = registry.lookup(image.stage, REGISTRY_MEDIA)
+        if child is None:
+            # The classic store holds one verified image per staging reference.
+            result = docker("image", "push", reference, timeout=600)
+            digests = re.findall(rf"(?m)^\S+: digest: ({IMAGE_ID}) size: \d+\s*$", result.stdout)
+            child = registry.lookup(image.stage, REGISTRY_MEDIA)
+            if child is None or digests != [child.digest]:
+                raise ValueError("registry child differs from the Docker push receipt")
+        descriptors[index] = confirmed_child(docker, image, child)
+
+    # No command pushes the stable version as a single image.
+    amd64, arm64 = descriptors
+    if amd64 is None or arm64 is None:
+        raise ValueError("both native registry children are required")
+    raw = index_bytes([amd64, arm64])
+    before_write()
+    current = registry.lookup(version, REGISTRY_MEDIA)
+    if current is None:
+        registry.put_index(version, raw)
+        current = registry.lookup(version, REGISTRY_MEDIA)
+    if current is None or current.raw != raw:
+        raise ValueError("registry version does not expose the exact verified OCI index")
+    return current.digest, amd64["digest"], arm64["digest"]
+
+
 def publish_ghcr(
     bundle: Path,
     proof: dict[str, Any],
+    arm_bundle: Path,
+    arm_proof: dict[str, Any],
     before_write: Callable[[], None],
-) -> None:
+) -> tuple[str, str, str]:
     password = os.environ.pop("GHCR_TOKEN")
     if not password:
         raise ValueError("the GHCR job did not receive its repository token")
@@ -382,25 +649,31 @@ def publish_ghcr(
                 raise RuntimeError(f"GHCR Docker operation failed: {command[0]}") from exc
 
         docker("login", "ghcr.io", "--username", OWNER, "--password-stdin", data=password + "\n")
-        promote_image(
+        return promote_index(
             docker,
+            ImageRegistry(password),
             bundle,
             proof,
+            arm_bundle,
+            arm_proof,
             before_write,
-            lambda: registry_manifest(proof["version"], password),
         )
 
 
 def main() -> None:
     signal.signal(signal.SIGTERM, candidate.terminate)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build", "prepare-pypi", "verify-pypi", "ghcr"])
+    parser.add_argument(
+        "command", choices=["build", "build-arm64", "prepare-pypi", "verify-pypi", "ghcr"]
+    )
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--ci-run", required=True)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--provenance-sha")
+    parser.add_argument("--arm-bundle", type=Path)
+    parser.add_argument("--arm-provenance-sha")
     parser.add_argument("--ci-attempt", type=int)
     parser.add_argument("--pending", type=Path)
     args = parser.parse_args()
@@ -412,8 +685,15 @@ def main() -> None:
                 raise ValueError("the build CI attempt is required for receipt verification")
             verify_pypi(verify_bundle(args.bundle, args, args.ci_attempt, packages_only=True))
             return
+        if args.command == "ghcr" and (
+            args.arm_bundle is None
+            or not args.arm_provenance_sha
+            or not re.fullmatch(HEX, args.arm_provenance_sha)
+        ):
+            raise ValueError("the verified ARM64 bundle and its provenance checksum are required")
         attempt = approved(source, args, os.environ)
-        if args.command == "build":
+        if args.command in ("build", "build-arm64"):
+            image_only = args.command == "build-arm64"
             if args.ci_attempt is not None and args.ci_attempt != attempt:
                 raise ValueError("the finalized release CI attempt has changed")
             candidate.build(
@@ -424,11 +704,15 @@ def main() -> None:
                     ci_run=args.ci_run,
                     output=args.bundle,
                     preserve_image_reference=True,
+                    platform=ARM_PLATFORM if image_only else PLATFORM,
+                    image_only=image_only,
+                    ci_attempt=attempt,
                 )
             )
             args.provenance_sha = digest(args.bundle / "provenance.json")
-            proof = verify_bundle(args.bundle, args, attempt)
-            missing_packages(proof, pypi_files(args.version))
+            proof = verify_bundle(args.bundle, args, attempt, image_only=image_only)
+            if not image_only:
+                missing_packages(proof, pypi_files(args.version))
             if approved(source, args, os.environ) != attempt:
                 raise ValueError("the reviewed CI attempt changed during the build")
             logged_output("provenance_sha", args.provenance_sha)
@@ -454,8 +738,24 @@ def main() -> None:
                 recheck()
                 logged_output("pending", str(pending).lower())
             else:
+                arm_proof = verify_bundle(
+                    args.arm_bundle,
+                    args,
+                    attempt,
+                    image_only=True,
+                    provenance_sha=args.arm_provenance_sha,
+                )
                 missing_packages(proof, pypi_files(args.version))
-                publish_ghcr(args.bundle, proof, recheck)
+                index, amd64, arm64 = publish_ghcr(
+                    args.bundle, proof, args.arm_bundle, arm_proof, recheck
+                )
+                print(
+                    f"{REGISTRY}@{index} linux/amd64={amd64} linux/arm64={arm64} "
+                    f"revision={args.sha} version={args.version}"
+                )
+                logged_output("index_digest", index)
+                logged_output("amd64_digest", amd64)
+                logged_output("arm64_digest", arm64)
     except (
         KeyError,
         OSError,

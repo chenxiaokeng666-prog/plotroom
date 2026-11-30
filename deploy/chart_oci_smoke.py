@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform as host
 import signal
 import subprocess
 import time
@@ -13,7 +14,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
 
-from chart_release import IMAGE, PACKAGE, VERSION, Registry, chart_manifest, digest, helm, receipt
+from chart_release import (
+    HISTORICAL,
+    PLATFORM,
+    Registry,
+    Target,
+    chart_manifest,
+    digest,
+    helm,
+    receipt,
+)
 from release_candidate import BUILD_ENV, artifact, terminate
 from release_publish import HTTP
 
@@ -36,7 +46,35 @@ def wait_for_registry(port: int) -> None:
     raise ValueError("local registry never became ready")
 
 
-def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
+def native_platform(system: str, machine: str) -> str:
+    architecture = {
+        "amd64": "amd64",
+        "x86_64": "amd64",
+        "arm64": "arm64",
+        "aarch64": "arm64",
+    }.get(machine.lower(), machine.lower())
+    return f"{system.lower()}/{architecture}"
+
+
+def verify_native(platform: str, runner: str, engine: str) -> None:
+    system, _, machine = engine.partition("/")
+    if runner.partition("/")[2] != platform.partition("/")[2] or (
+        native_platform(system, machine) != platform
+    ):
+        raise ValueError(
+            f"the published image smoke requires a native {platform} runner and engine"
+        )
+
+
+def smoke(
+    package: Path,
+    checksum: str,
+    work: Path,
+    *,
+    install: bool,
+    target: Target = HISTORICAL,
+    platform: str = PLATFORM,
+) -> None:
     fixture = f"plotroom-chart-{uuid.uuid4().hex[:12]}"
     kubeconfig = work / "kubeconfig"
     docker_config = work / "docker"
@@ -62,6 +100,14 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
         )
         return result.stdout or ""
 
+    if install:
+        if platform not in target.platforms:
+            raise ValueError("the requested native smoke platform is not in the release target")
+        engine = run(
+            "docker", "info", "--format", "{{.OSType}}/{{.Architecture}}", capture=True
+        ).strip()
+        verify_native(platform, native_platform(host.system(), host.machine()), engine)
+
     registry_id = work / "registry.cid"
     cluster_started = False
     try:
@@ -81,16 +127,21 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
             capture=True,
         )
         address = run("docker", "port", fixture, "5000/tcp", capture=True).strip()
-        host, port = address.split(":")
-        if host != "127.0.0.1" or not port.isascii() or not port.isdecimal():
+        address_host, port = address.split(":")
+        if address_host != "127.0.0.1" or not port.isascii() or not port.isdecimal():
             raise ValueError("registry is not bound only to a loopback port")
         wait_for_registry(int(port))
         repository = "charts/plotroom"
         chart = f"{address}/{repository}"
         pushed = receipt(
-            helm(work, "push", str(package), f"oci://{address}/charts", "--plain-http"), chart
+            helm(work, "push", str(package), f"oci://{address}/charts", "--plain-http"),
+            chart,
+            target,
         )
-        if chart_manifest(Registry(repository, loopback=address), package, checksum) != pushed:
+        if (
+            chart_manifest(Registry(repository, loopback=address), package, checksum, target)
+            != pushed
+        ):
             raise ValueError("the local registry manifest does not match the Helm push receipt")
         pulled = work / "pulled"
         pulled.mkdir()
@@ -98,14 +149,9 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
         helm(work, "pull", reference, "--plain-http", "--destination", str(pulled))
         if digest(artifact(pulled, "*.tgz")) != checksum:
             raise ValueError("the local registry did not return the exact reviewed package bytes")
-        print(f"Local OCI package round trip passed for {PACKAGE} ({pushed}).", flush=True)
+        print(f"Local OCI package round trip passed for {target.package} ({pushed}).", flush=True)
 
         if install:
-            platform = run(
-                "docker", "info", "--format", "{{.OSType}}/{{.Architecture}}", capture=True
-            ).strip()
-            if platform not in {"linux/x86_64", "linux/amd64"}:
-                raise ValueError("the published image smoke requires a fresh linux/amd64 kind node")
             cluster_started = True
             run(
                 "kind",
@@ -119,6 +165,13 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
                 "120s",
             )
             kube_args = ("--kubeconfig", str(kubeconfig), "--context", f"kind-{fixture}")
+            nodes = json.loads(
+                run("kubectl", *kube_args, "get", "nodes", "-o", "json", capture=True)
+            )
+            (node,) = nodes["items"]
+            node_info = node["status"]["nodeInfo"]
+            if f"{node_info['operatingSystem']}/{node_info['architecture']}" != platform:
+                raise ValueError(f"the kind control plane does not report {platform}")
             helm(
                 work,
                 "install",
@@ -142,26 +195,36 @@ def smoke(package: Path, checksum: str, work: Path, *, install: bool) -> None:
             (pod,) = pod_list["items"]
             pod_spec = pod["spec"]
             (container,) = pod_spec["containers"]
-            if pod_spec.get("imagePullSecrets") or container["image"] != IMAGE:
+            if pod_spec.get("imagePullSecrets") or container["image"] != target.image:
                 raise ValueError(
                     "the installed pod differs from the anonymous pinned-image fixture"
                 )
-            ready = run(
-                "kubectl",
-                *kube_args,
-                "-n",
-                fixture,
-                "exec",
-                "deployment/plotroom",
-                "--",
-                "python",
-                "-c",
-                "from urllib.request import urlopen; print(urlopen('http://localhost:8765/readyz').read().decode())",
-                capture=True,
+            result = json.loads(
+                run(
+                    "kubectl",
+                    *kube_args,
+                    "-n",
+                    fixture,
+                    "exec",
+                    "deployment/plotroom",
+                    "--",
+                    "python",
+                    "-c",
+                    "import json, platform; from urllib.request import urlopen; "
+                    "print(json.dumps([platform.system(), platform.machine(), "
+                    "json.load(urlopen('http://localhost:8765/readyz', timeout=5))]))",
+                    capture=True,
+                )
             )
-            if json.loads(ready) != READY:
+            system, machine, ready = result
+            if native_platform(system, machine) != platform:
+                raise ValueError(f"the installed daemon container does not report {platform}")
+            if ready != READY:
                 raise ValueError("the installed chart did not return the expected /readyz response")
-            print(f"Anonymous OCI kind install of version {VERSION} passed /readyz with {IMAGE}.")
+            print(
+                f"Anonymous OCI kind install of version {target.version} passed /readyz on "
+                f"{platform} with {target.image}."
+            )
     finally:
         try:
             if cluster_started:

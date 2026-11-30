@@ -31,6 +31,10 @@ from urllib.request import urlopen
 REPO = "mgd43b/plotroom"
 WORKFLOW = ".github/workflows/ci.yml"
 REQUIRED_JOBS = {"check (python 3.14)", "check (python 3.15)", "image", "image-arm64", "helm"}
+NATIVE_MACHINES = {
+    "linux/amd64": ("x86_64", "amd64"),
+    "linux/arm64": ("aarch64", "arm64"),
+}
 PROJECT = "release-candidate"
 CHECKOUT = Path(__file__).resolve().parents[1]
 # Build and smoke processes receive a clean environment. Only gh reads CI credentials.
@@ -416,6 +420,24 @@ def installed_smoke(version: str) -> None:
     print("Installed wheel passed loopback readiness and authenticated stdio snapshot.")
 
 
+def require_native_image_builder(source: Path, platform: str) -> None:
+    machines = NATIVE_MACHINES[platform]
+    host = os.uname()
+    if host.sysname != "Linux" or host.machine not in machines:
+        raise ValueError(f"candidate runner is not native to {platform}")
+    daemon = run(
+        "docker",
+        "info",
+        "--format",
+        "{{.OSType}}/{{.Architecture}}",
+        cwd=source,
+        capture=True,
+        timeout=15,
+    ).strip()
+    if daemon not in {f"linux/{machine}" for machine in machines}:
+        raise ValueError(f"candidate Docker daemon is not native to {platform}")
+
+
 def image_artifact(
     source: Path,
     output: Path,
@@ -423,7 +445,11 @@ def image_artifact(
     version: str,
     *,
     preserve_reference: bool = False,
+    platform: str | None = None,
 ) -> dict[str, str]:
+    platform_option = ("--platform", platform) if platform else ()
+    if platform:
+        require_native_image_builder(source, platform)
     tag = f"plotroom:release-candidate-{uuid.uuid4().hex}"
     container = f"plotroom-rc-{uuid.uuid4().hex}"
     labels = {
@@ -435,6 +461,7 @@ def image_artifact(
         run(
             "docker",
             "build",
+            *platform_option,
             "--tag",
             tag,
             *(word for key, value in labels.items() for word in ("--label", f"{key}={value}")),
@@ -444,10 +471,14 @@ def image_artifact(
         (info,) = json.loads(run("docker", "image", "inspect", tag, cwd=source, capture=True))
         if any(info["Config"]["Labels"].get(key) != value for key, value in labels.items()):
             raise ValueError("candidate image labels do not match the reviewed source and version")
+        actual_platform = f"{info['Os']}/{info['Architecture']}"
+        if platform and actual_platform != platform:
+            raise ValueError("candidate image platform differs from the requested native platform")
         image_id = info["Id"]
         run(
             "docker",
             "run",
+            *platform_option,
             "--pull",
             "never",
             "--detach",
@@ -468,6 +499,12 @@ def image_artifact(
             image_id,
             cwd=source,
         )
+        if platform:
+            machine = run(
+                "docker", "exec", container, "uname", "-m", cwd=source, capture=True, timeout=10
+            ).strip()
+            if machine not in NATIVE_MACHINES[platform]:
+                raise ValueError("candidate container did not report the requested native platform")
         run(
             "docker",
             "exec",
@@ -512,12 +549,21 @@ raise SystemExit(0 if ready else 1)
             raise RuntimeError("candidate image did not become ready")
         name = f"plotroom-{version}-image.tar"
         reference = tag if preserve_reference else image_id
-        run("docker", "image", "save", "--output", str(output / name), reference, cwd=source)
-        print("Local candidate image passed loopback readiness.")
+        run(
+            "docker",
+            "image",
+            "save",
+            *platform_option,
+            "--output",
+            str(output / name),
+            reference,
+            cwd=source,
+        )
+        print(f"Local {actual_platform} candidate image passed loopback readiness.")
         proof = {
             "artifact": name,
-            "id": info["Id"],
-            "platform": f"{info['Os']}/{info['Architecture']}",
+            "id": image_id,
+            "platform": actual_platform,
         }
         if preserve_reference:
             proof["reference"] = reference
@@ -551,6 +597,12 @@ def promote(output: Path, target: Path) -> None:
 
 
 def build(args: argparse.Namespace) -> None:
+    platform = getattr(args, "platform", None)
+    image_only = getattr(args, "image_only", False)
+    if platform is not None and platform not in NATIVE_MACHINES:
+        raise ValueError("provide a supported native image platform")
+    if image_only and platform is None:
+        raise ValueError("image-only candidate builds require an explicit native platform")
     source = args.source.resolve()
     target = args.output.parent.resolve(strict=True) / args.output.name
     if (
@@ -561,6 +613,9 @@ def build(args: argparse.Namespace) -> None:
     ):
         raise ValueError("choose a new output directory outside the source checkout")
     attempt = prove(source, args.sha, args.ci_run)
+    expected_attempt = getattr(args, "ci_attempt", None)
+    if expected_attempt is not None and expected_attempt != attempt:
+        raise ValueError("the reviewed CI run attempt does not match the required build attempt")
     verifier_sha, verifier_code = committed_verifier()
     with tempfile.TemporaryDirectory(prefix=".plotroom-release-", dir=target.parent) as temporary:
         work = Path(temporary)
@@ -568,22 +623,22 @@ def build(args: argparse.Namespace) -> None:
         output = work / "candidate"
         output.mkdir(mode=0o700)
         verifier = work / "verifier.py"
-        verifier.write_text(verifier_code)
         archive(source, args.sha, reviewed)
         check_version(reviewed, args.version)
-        python_artifacts(reviewed, work, output, args.version, verifier)
+        files = set()
+        if not image_only:
+            verifier.write_text(verifier_code)
+            python_artifacts(reviewed, work, output, args.version, verifier)
+            files.update((artifact(output, "*.whl"), artifact(output, "*.tar.gz")))
         image = image_artifact(
             reviewed,
             output,
             args.sha,
             args.version,
             preserve_reference=getattr(args, "preserve_image_reference", False),
+            platform=platform,
         )
-        files = {
-            artifact(output, "*.whl"),
-            artifact(output, "*.tar.gz"),
-            artifact(output, image["artifact"]),
-        }
+        files.add(artifact(output, image["artifact"]))
         if set(output.iterdir()) != files:
             raise ValueError("candidate output contains unexpected files")
         artifacts = {}
@@ -625,7 +680,10 @@ def main() -> None:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--ci-run", required=True)
+    parser.add_argument("--ci-attempt", type=int)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--platform", choices=NATIVE_MACHINES)
+    parser.add_argument("--image-only", action="store_true")
     args = parser.parse_args()
     if not (
         re.fullmatch("[0-9a-f]{40}", args.sha)

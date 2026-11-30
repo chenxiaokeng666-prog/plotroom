@@ -338,7 +338,7 @@ def test_separate_modes_and_receipt_handoff() -> None:
     }
     assert "inputs.reviewed_sha == github.sha" in data["concurrency"]["group"]
     for name, prerequisites in (
-        ("publish_ghcr", ("publish_candidate",)),
+        ("publish_ghcr", ("publish_candidate", "publish_arm64")),
         ("publish_pypi", ("publish_candidate", "publish_ghcr")),
     ):
         condition = jobs[name]["if"]
@@ -354,3 +354,40 @@ def test_separate_modes_and_receipt_handoff() -> None:
         jobs["publish_pypi"]["env"]["RELEASE_TAG"]
         == "${{ needs.publish_candidate.outputs.tag_name }}"
     )
+
+
+def test_native_candidate_and_promotion_jobs_pin_both_architectures() -> None:
+    workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml"
+    jobs = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["jobs"]
+    read_only = {"actions": "read", "contents": "read"}
+    for name, runner in (
+        ("candidate", "ubuntu-24.04"),
+        ("candidate_arm64", "ubuntu-24.04-arm"),
+        ("publish_candidate", "ubuntu-24.04"),
+        ("publish_arm64", "ubuntu-24.04-arm"),
+    ):
+        job = jobs[name]
+        assert job["runs-on"] == runner
+        assert job["permissions"] == read_only
+        if name.startswith("candidate"):
+            assert not any("upload-artifact@" in step.get("uses", "") for step in job["steps"])
+    arm = jobs["candidate_arm64"]
+    assert arm["needs"] == "candidate"
+    assert arm["steps"][-1]["env"]["CI_ATTEMPT"] == "${{ needs.candidate.outputs.ci_attempt }}"
+    assert (
+        '--ci-attempt "$CI_ATTEMPT" --platform linux/arm64 --image-only' in arm["steps"][-1]["run"]
+    )
+    assert jobs["publish_arm64"]["steps"][:2] == jobs["publish_candidate"]["steps"][:2]
+    promotion = jobs["publish_ghcr"]
+    assert promotion["runs-on"] == "ubuntu-24.04"
+    assert promotion["needs"] == ["publish_candidate", "publish_arm64"]
+    handoff = promotion["steps"][0]
+    assert handoff["run"] == "exit 1"
+    for field in ("ci_attempt", "sha", "version", "tag_name"):
+        assert (
+            f"needs.publish_candidate.outputs.{field} != needs.publish_arm64.outputs.{field}"
+            in handoff["if"]
+        )
+    assert '--arm-provenance-sha "$ARM_PROVENANCE_SHA"' in promotion["steps"][-1]["run"]
+    assert "io.containerd.snapshotter" in promotion["steps"][1]["run"]
+    assert promotion["steps"][1] == jobs["candidate"]["steps"][1]
