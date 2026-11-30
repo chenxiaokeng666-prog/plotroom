@@ -108,9 +108,8 @@ decisions, and track follow-up work. Start with the credential-free tour below, 
 - **Public releases.** Plotroom 0.1.1 is available as a [GitHub release],
   a [PyPI package], and a [GHCR image] with native `linux/amd64` and
   `linux/arm64` variants. The public
-  [Helm OCI chart](https://github.com/users/mgd43b/packages/container/package/charts%2Fplotroom)
-  is still version 0.1.0 and pins the earlier amd64 image. Chart 0.1.1
-  awaits candidate verification and publication.
+  [Helm OCI chart 0.1.1](https://github.com/users/mgd43b/packages/container/charts%2Fplotroom/1666409399)
+  pins that multi-platform image.
 
 [GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.1
 [PyPI package]: https://pypi.org/project/plotroom/0.1.1/
@@ -203,11 +202,11 @@ the returned `token_id` in the client command and keep the bearer `token` privat
 
 ### Pull the container image or Helm chart
 
-Pull the current application image for your platform or the historical Helm chart.
+Pull the current application image for your platform or its companion Helm chart.
 
 ```sh
 docker pull ghcr.io/mgd43b/plotroom:0.1.1
-helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.0
+helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.1
 ```
 
 See [Running Plotroom](docs/running.md) for Docker Compose and kind setup.
