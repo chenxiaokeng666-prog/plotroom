@@ -264,7 +264,23 @@ trap 'kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; rm -rf -
 # Use the version and digest from the reviewed promotion receipt.
 chart_version='REPLACE_WITH_PROMOTED_CHART_VERSION'
 manifest_digest='sha256:REPLACE_WITH_PROMOTION_MANIFEST_DIGEST'
+target_platform='linux/REPLACE_WITH_REQUIRED_ARCH' # amd64 or arm64
 chart='oci://ghcr.io/mgd43b/charts/plotroom'
+
+architecture() {
+  case "$1" in
+    amd64|x86_64) printf 'amd64\n' ;;
+    arm64|aarch64) printf 'arm64\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+target_arch=${target_platform#linux/}
+test "$target_platform" = "linux/$(architecture "$target_arch")"
+test "$(architecture "$(uname -m)")" = "$target_arch"
+read -r docker_os docker_arch <<< "$(docker info --format '{{.OSType}} {{.Architecture}}')"
+test "$docker_os/$(architecture "$docker_arch")" = "$target_platform"
+
 receipt=$(helm pull "$chart" --version "$chart_version" --destination "$fixture" 2>&1)
 tag_digest=$(sed -n 's/^Digest: //p' <<< "$receipt")
 if [[ "$tag_digest" != "$manifest_digest" ]]; then
@@ -272,12 +288,26 @@ if [[ "$tag_digest" != "$manifest_digest" ]]; then
   exit 1
 fi
 kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
+kube=(kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster")
+node_platform=$("${kube[@]}" get nodes -o \
+  jsonpath='{.items[0].status.nodeInfo.operatingSystem}/{.items[0].status.nodeInfo.architecture}')
+test "$node_platform" = "$target_platform"
 helm install plotroom "$chart@$manifest_digest" \
   --kubeconfig "$KUBECONFIG" --kube-context "kind-$cluster" \
   --namespace plotroom-oci --create-namespace --wait --timeout 4m
-kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n plotroom-oci \
-  exec deployment/plotroom -- python -c \
-  "from urllib.request import urlopen; print(urlopen('http://localhost:8765/readyz').read().decode())"
+"${kube[@]}" -n plotroom-oci exec deployment/plotroom -c plotroom -- \
+  python -c '
+import platform
+import sys
+from urllib.request import urlopen
+
+aliases = {"x86_64": "amd64", "aarch64": "arm64"}
+machine = platform.machine()
+assert platform.system() == "Linux" and aliases.get(machine, machine) == sys.argv[1]
+with urlopen("http://localhost:8765/readyz", timeout=10) as response:
+    assert response.status == 200
+    print(response.read().decode())
+' "$target_arch"
 ```
 
 The response should show `status: ready` and `projects.helm-fixture: ready`.
