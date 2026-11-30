@@ -5,12 +5,12 @@ title: "Stabilize the usage-meter timeout regression test"
 parent: epic-guardrails
 covers: [R1, R2]
 after: [1]
-refined: false
+refined: true
 hitl: false
 risk: medium
 tracker_id: "264"
 remote: "https://github.com/mgd43b/plotroom/issues/264"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Stabilize the usage-meter timeout regression test
@@ -46,3 +46,4 @@ one observed failing run. Confirm the timing diagnosis before scope changes.
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-guardrails/epic-guardrails.md, R1 and R2
 - synthetic budget and meter contract — https://github.com/mgd43b/plotroom/issues/101
 - first failing Python 3.15 job — https://github.com/mgd43b/plotroom/actions/runs/46459210620/job/141990489420
+- Build plan — [bug-stabilize-the-usage-meter-timeout-regression-test-plan.md](bug-stabilize-the-usage-meter-timeout-regression-test-plan.md)
