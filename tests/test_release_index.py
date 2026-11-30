@@ -108,6 +108,7 @@ class FakeOCI:
         self.calls: list[tuple[str, ...]] = []
         self.tags: dict[str, Any] = {}
         self.records: dict[str, Any] = {}
+        self.local_images: dict[str, str] = {}
         self.bundles = bundles
         self.images = {
             bundle.architecture: publisher.approved_image(
@@ -161,26 +162,33 @@ class FakeOCI:
     def docker(self, *command: str, **options: Any) -> CompletedProcess[str]:
         self.calls.append(command)
         text = ""
-        if command[:2] == ("image", "push"):
-            assert len(command) == 3
-            stage = command[2].split(":")[-1]
-            arch = next(arch for arch, image in self.images.items() if stage == image.stage)
+        if command[:2] == ("image", "load"):
+            arch = next(
+                arch for arch, image in self.images.items() if command[-1] == str(image.archive)
+            )
+            image = self.images[arch]
+            assert command[3] == image.platform
+            self.local_images[image.reference] = arch
+        elif command[:2] == ("image", "tag"):
+            _, _, source, destination = command
+            self.local_images[destination] = self.local_images[source]
+        elif command[:2] == ("image", "push"):
+            _, _, destination = command
+            stage = destination.rpartition(":")[2]
             assert stage not in self.tags
-            child = self.children[arch]
+            child = self.children[self.local_images[destination]]
             self.tags[stage] = self.records[child.digest] = child
             digest = "sha256:" + "9" * 64 if self.wrong_ack else child.digest
             text = f"{stage}: digest: {digest} size: {len(child.raw)}\n"
         elif command[:2] == ("image", "pull"):
-            assert "@" in command[-1]
-            assert command[-1].split("@")[1] in self.records
+            reference = command[-1]
+            child = self.records[reference.split("@")[1]]
+            arch = next(arch for arch, candidate in self.children.items() if candidate == child)
+            assert command[3] == self.images[arch].platform
             assert options["timeout"] == 600
+            self.local_images[reference] = arch
         elif command[:2] == ("image", "inspect"):
-            target = command[-1]
-            arch = next(
-                arch
-                for arch, image in self.images.items()
-                if target in (image.reference, f"ghcr.io/{REPO}@{self.children[arch].digest}")
-            )
+            arch = self.local_images[command[-1]]
             text = json.dumps(
                 [
                     {
@@ -193,7 +201,7 @@ class FakeOCI:
                 ]
             )
         else:
-            assert command[:2] in (("image", "tag"), ("image", "load"))
+            pytest.fail(f"unexpected Docker fixture operation: {command[:2]}")
         return CompletedProcess(command, 0, text, "")
 
     def approval(self) -> None:
@@ -257,6 +265,24 @@ def test_only_oci_index_uses_stable_tag_and_same_artifacts_resume(registry: Fake
     registry.calls.clear()
     assert registry.promote() == (index, amd, arm)
     assert not registry.writes
+
+
+def test_tagging_wrong_image_cannot_publish_index(
+    registry: FakeOCI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker = registry.docker
+    arm_stage = f"ghcr.io/{REPO}:{registry.images['arm64'].stage}"
+
+    def tag_wrong_image(*command: str, **options: Any) -> CompletedProcess[str]:
+        if command[:2] == ("image", "tag") and command[-1] == arm_stage:
+            command = ("image", "tag", REFS["amd64"], arm_stage)
+        return docker(*command, **options)
+
+    monkeypatch.setattr(registry, "docker", tag_wrong_image)
+    with pytest.raises(ValueError, match="registry child differs from the verified image config"):
+        registry.promote()
+    assert registry.tags[registry.images["arm64"].stage] == registry.children["amd64"]
+    assert VERSION not in registry.tags
 
 
 def test_partial_child_resumes_without_rewriting(registry: FakeOCI) -> None:
