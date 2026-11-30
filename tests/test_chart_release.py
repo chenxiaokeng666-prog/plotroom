@@ -6,6 +6,7 @@ import argparse
 import importlib
 import io
 import json
+import re
 import sys
 from contextlib import nullcontext
 from email.message import Message
@@ -112,6 +113,7 @@ def test_ci_attempt_must_match_candidate(
             "conclusion",
             "job",
             "name",
+            "historical-older-builder",
             "digest",
             "association",
         )
@@ -162,11 +164,19 @@ def test_proves_exact_candidate_artifact(
             "repository_id": 90,
         },
     }
-    job = {"name": "Build chart candidate", "conclusion": "success"}
+    identity = {"run_id": 31, "run_attempt": 2, "head_sha": SHA}
+    job = {
+        "name": "Build chart candidate",
+        "status": "completed",
+        "conclusion": "success",
+        **identity,
+    }
     if failure in {"path", "head_sha", "run_attempt", "conclusion"}:
         run[failure] = "wrong"
     if failure in {"name", "digest"}:
         artifact[failure] = "wrong"
+    if failure == "historical-older-builder":
+        artifact["name"] = "plotroom-chart-31-1"
     if failure == "association":
         artifact["workflow_run"]["id"] = 99
     if failure == "job":
@@ -183,7 +193,7 @@ def test_proves_exact_candidate_artifact(
                 "name": "Verify chart candidate (arm64)",
                 "status": "completed",
                 "conclusion": "success",
-                "head_sha": SHA,
+                **identity,
             }
             if failure == "wrong-arm":
                 native_job["name"] = "Verify chart candidate (amd64)"
@@ -199,7 +209,10 @@ def test_proves_exact_candidate_artifact(
         "actions/workflows/chart-release.yml": {"id": 1},
         "actions/runs/31": run,
         "actions/artifacts/41": artifact,
-        "actions/runs/31/attempts/2/jobs?per_page=100": {"jobs": jobs},
+        "actions/runs/31/attempts/2/jobs?per_page=100": {
+            "total_count": len(jobs),
+            "jobs": jobs,
+        },
     }
 
     def github(source: Path, resource: str) -> dict[str, Any]:
@@ -211,7 +224,133 @@ def test_proves_exact_candidate_artifact(
         with pytest.raises(ValueError, match="exact successful candidate"):
             release.artifact_proof(tmp_path, args, target)
     else:
-        release.artifact_proof(tmp_path, args, target)
+        assert release.artifact_proof(tmp_path, args, target) == "2"
+
+
+@pytest.mark.parametrize(
+    ("mode", "failure"),
+    [
+        ("verify-candidate", None),
+        ("promote", None),
+        ("verify-candidate", "builder-in-current"),
+        ("promote", "builder-in-intervening"),
+        ("promote", "wrong-builder-attempt"),
+        ("promote", "wrong-builder-source"),
+        ("promote", "failed-builder"),
+        ("promote", "duplicate-builder"),
+        ("promote", "truncated-history"),
+        ("promote", "future-artifact"),
+        ("promote", "wrong-artifact-run"),
+        ("promote", "stale-run"),
+        ("promote", "advanced-mid-proof"),
+        ("promote", "arm-only-in-previous-attempt"),
+        ("promote", "beyond-attempt-limit"),
+    ],
+)
+def test_rerun_proves_the_latest_builder_and_current_arm_verification(
+    release: ModuleType,
+    args: argparse.Namespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    failure: str | None,
+) -> None:
+    args.mode = mode
+    args.attempt = "3" if failure != "beyond-attempt-limit" else "52"
+    verifying = mode == "verify-candidate"
+    run = {
+        "id": 31,
+        "workflow_id": 1,
+        "path": release.WORKFLOW,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": SHA,
+        "head_repository": {"full_name": release.candidate.REPO, "id": 90},
+        "run_attempt": int(args.attempt) if failure != "stale-run" else 4,
+        "status": "in_progress" if verifying else "completed",
+        "conclusion": None if verifying else "success",
+    }
+    artifact = {
+        "id": 41,
+        "name": {
+            "future-artifact": "plotroom-chart-31-4",
+            "wrong-artifact-run": "plotroom-chart-99-1",
+        }.get(failure or "", "plotroom-chart-31-1"),
+        "expired": False,
+        "digest": REMOTE,
+        "workflow_run": {
+            "id": 31,
+            "head_sha": SHA,
+            "head_branch": "main",
+            "head_repository_id": 90,
+            "repository_id": 90,
+        },
+    }
+
+    def job(name: str, attempt: int, conclusion: str | None = "success") -> dict[str, Any]:
+        return {
+            "name": name,
+            "run_id": 31,
+            "run_attempt": attempt,
+            "head_sha": SHA,
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion,
+        }
+
+    builder = job(release.BUILDER_JOB, 1)
+    if failure == "wrong-builder-attempt":
+        builder["run_attempt"] = 2
+    if failure == "wrong-builder-source":
+        builder["head_sha"] = "0" * 40
+    if failure == "failed-builder":
+        builder["conclusion"] = "failure"
+    jobs = {
+        1: [builder],
+        2: [job(release.ARM_JOB, 2, "failure")],
+        3: [job(release.ARM_JOB, 3, None if verifying else "success")],
+    }
+    if failure == "builder-in-current":
+        jobs[3].append(job(release.BUILDER_JOB, 3))
+    if failure == "builder-in-intervening":
+        jobs[2].append(job(release.BUILDER_JOB, 2, "failure"))
+    if failure == "duplicate-builder":
+        jobs[1].append(job(release.BUILDER_JOB, 1, None))
+    if failure == "arm-only-in-previous-attempt":
+        jobs[2] = [job(release.ARM_JOB, 2)]
+        jobs[3] = []
+    calls: list[int] = []
+    run_reads = 0
+
+    def github(source: Path, resource: str) -> dict[str, Any]:
+        nonlocal run_reads
+        assert source == tmp_path
+        assert failure != "beyond-attempt-limit"
+        if resource == "actions/workflows/chart-release.yml":
+            return {"id": 1}
+        if resource == "actions/runs/31":
+            run_reads += 1
+            return (
+                {**run, "run_attempt": 4}
+                if failure == "advanced-mid-proof" and run_reads > 1
+                else run
+            )
+        if resource == "actions/artifacts/41":
+            return artifact
+        match = re.fullmatch(r"actions/runs/31/attempts/(\d+)/jobs\?per_page=100", resource)
+        assert match is not None
+        attempt = int(match[1])
+        calls.append(attempt)
+        count = len(jobs[attempt]) + (failure == "truncated-history" and attempt == 2)
+        return {"total_count": count, "jobs": jobs[attempt]}
+
+    monkeypatch.setattr(release.candidate, "github", github)
+    target = synthetic_target(release)
+    if failure is not None:
+        with pytest.raises(ValueError, match="exact successful candidate"):
+            release.artifact_proof(tmp_path, args, target)
+    else:
+        assert release.artifact_proof(tmp_path, args, target) == "1"
+        assert calls == [1, 2, 3]
 
 
 def test_promotion_preflight_checks_metadata_without_bundle_or_registry(
@@ -946,27 +1085,30 @@ def test_native_smoke_rejects_wrong_runner_or_engine(runner: str, engine: str, v
             smoke.verify_native("linux/arm64", runner, engine)
 
 
-@pytest.mark.parametrize("tamper", [False, True])
+@pytest.mark.parametrize("tamper", [None, "package", "provenance"])
 def test_dual_native_jobs_use_the_builder_archive(
     release: ModuleType,
     args: argparse.Namespace,
     dispatch: dict[str, str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    tamper: bool,
+    tamper: str | None,
 ) -> None:
     target = synthetic_target(release)
     package = tmp_path / target.package
     package.write_bytes(b"archive produced on linux/amd64")
     checksum = release.digest(package)
-    proof = release.record(args, 1, args.run, args.attempt, checksum, target)
+    proof = release.record(args, 1, args.run, "1", checksum, target)
     release.write_bundle(package, proof)
     assert proof["platforms"] == ["linux/amd64", "linux/arm64"]
     assert set(proof) - set(release.record(args, 1, args.run, args.attempt, checksum)) == {
         "platforms"
     }
-    if tamper:
+    if tamper == "package":
         package.write_bytes(b"rebuilt on linux/arm64")
+    if tamper == "provenance":
+        proof["candidate_attempt"] = args.attempt
+        release.write_bundle(package, proof)
 
     dispatch.update(
         GITHUB_RUN_ID=args.run,
@@ -1006,13 +1148,14 @@ def test_dual_native_jobs_use_the_builder_archive(
         assert sha == SHA
         return target
 
-    def artifact_proof(_source: Path, config: argparse.Namespace, expected: Any) -> None:
+    def artifact_proof(_source: Path, config: argparse.Namespace, expected: Any) -> str:
         assert config.artifact == args.artifact
         assert config.run == args.run
         assert config.attempt == args.attempt
         assert config.checksum == checksum
         assert expected == target
         stage.append("artifact")
+        return "1"
 
     def verify_main(_source: Path, _args: argparse.Namespace, attempt: int | None = None) -> int:
         assert attempt is None or attempt == 1

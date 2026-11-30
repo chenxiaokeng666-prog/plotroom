@@ -589,7 +589,8 @@ def promote_index(
             raise ValueError("release index appeared during child staging")
         child = registry.lookup(image.stage, REGISTRY_MEDIA)
         if child is None:
-            result = docker("image", "push", "--platform", image.platform, reference, timeout=600)
+            # The classic store holds one verified image per staging reference.
+            result = docker("image", "push", reference, timeout=600)
             digests = re.findall(rf"(?m)^\S+: digest: ({IMAGE_ID}) size: \d+\s*$", result.stdout)
             child = registry.lookup(image.stage, REGISTRY_MEDIA)
             if child is None or digests != [child.digest]:

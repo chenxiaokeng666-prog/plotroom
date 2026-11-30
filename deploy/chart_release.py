@@ -30,7 +30,10 @@ PUSH_PREFIX = f"oci://ghcr.io/{OWNER}/charts"
 COORDINATE = f"{PUSH_PREFIX}/plotroom"
 PLATFORM = "linux/amd64"
 ARM_PLATFORM = "linux/arm64"
+BUILDER_JOB = "Build chart candidate"
 ARM_JOB = "Verify chart candidate (arm64)"
+# GitHub allows 50 reruns after the original workflow attempt.
+MAX_WORKFLOW_ATTEMPT = 51
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 IMAGE_MEDIA = (
     OCI_MANIFEST,
@@ -602,57 +605,104 @@ def bundle_proof(
     return package
 
 
-def artifact_proof(source: Path, args: argparse.Namespace, target: Target = HISTORICAL) -> None:
+def artifact_proof(source: Path, args: argparse.Namespace, target: Target = HISTORICAL) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", args.checksum):
         raise ValueError("expected the reviewed candidate package SHA-256")
+    invalid = "artifact is not from the exact successful candidate workflow attempt"
+    run_id = int(args.run)
+    current_attempt = int(args.attempt)
+    if not 1 <= current_attempt <= MAX_WORKFLOW_ATTEMPT:
+        raise ValueError(invalid)
+
     github = candidate.github
     run_path = f"actions/runs/{args.run}"
     workflow_id = github(source, "actions/workflows/chart-release.yml")["id"]
     run = github(source, run_path)
     artifact = github(source, f"actions/artifacts/{args.artifact}")
-    jobs = github(source, f"{run_path}/attempts/{args.attempt}/jobs?per_page=100")["jobs"]
     associated: dict[str, Any] = artifact.get("workflow_run") or {}
     head_repository: dict[str, Any] = run.get("head_repository") or {}
     repository_id = head_repository.get("id")
     verifying = getattr(args, "mode", None) == "verify-candidate"
     expected_status = "in_progress" if verifying else "completed"
     expected_conclusion = None if verifying else "success"
-    native_jobs = [
-        (job.get("status"), job.get("conclusion"), job.get("head_sha"))
-        for job in jobs
-        if job.get("name") == ARM_JOB
-    ]
+    artifact_name = re.fullmatch(
+        rf"plotroom-chart-{run_id}-([1-9][0-9]?)", artifact.get("name") or ""
+    )
     if (
         (verifying and not target.multiarch)
-        or (
-            target.multiarch
-            and not verifying
-            and native_jobs != [("completed", "success", args.sha)]
-        )
-        or run.get("id") != int(args.run)
+        or run.get("id") != run_id
         or run.get("workflow_id") != workflow_id
         or run.get("path") != WORKFLOW
         or run.get("event") != "workflow_dispatch"
         or run.get("head_branch") != "main"
         or run.get("head_sha") != args.sha
         or head_repository.get("full_name") != candidate.REPO
-        or run.get("run_attempt") != int(args.attempt)
+        or run.get("run_attempt") != current_attempt
         or run.get("status") != expected_status
         or run.get("conclusion") != expected_conclusion
-        or [job.get("conclusion") for job in jobs if job.get("name") == "Build chart candidate"]
-        != ["success"]
         or artifact.get("id") != int(args.artifact)
-        or artifact.get("name") != f"plotroom-chart-{args.run}-{args.attempt}"
+        or artifact_name is None
         or artifact.get("expired") is not False
         or not re.fullmatch(IMAGE_ID, artifact.get("digest") or "")
-        or associated.get("id") != int(args.run)
+        or associated.get("id") != run_id
         or associated.get("head_sha") != args.sha
         or associated.get("head_branch") != "main"
         or not repository_id
         or associated.get("head_repository_id") != repository_id
         or associated.get("repository_id") != repository_id
     ):
-        raise ValueError("artifact is not from the exact successful candidate workflow attempt")
+        raise ValueError(invalid)
+
+    builder_attempt = int(artifact_name[1])
+    if builder_attempt > current_attempt or (
+        not target.multiarch and builder_attempt != current_attempt
+    ):
+        raise ValueError(invalid)
+
+    def jobs_at(attempt: int) -> list[dict[str, Any]]:
+        result = github(source, f"{run_path}/attempts/{attempt}/jobs?per_page=100")
+        jobs: list[dict[str, Any]] = result["jobs"]
+        if target.multiarch and (
+            result.get("total_count") != len(jobs)
+            or any(
+                (job.get("run_id"), job.get("run_attempt"), job.get("head_sha"))
+                != (run_id, attempt, args.sha)
+                for job in jobs
+            )
+        ):
+            raise ValueError(invalid)
+        return jobs
+
+    current_jobs = jobs_at(builder_attempt)
+    builders = [job for job in current_jobs if job.get("name") == BUILDER_JOB]
+    if [job.get("conclusion") for job in builders] != ["success"] or (
+        target.multiarch and builders[0].get("status") != "completed"
+    ):
+        raise ValueError(invalid)
+    for later_attempt in range(builder_attempt + 1, current_attempt + 1):
+        current_jobs = jobs_at(later_attempt)
+        if any(job.get("name") == BUILDER_JOB for job in current_jobs):
+            raise ValueError(f"{invalid}: a later attempt has another chart builder")
+    if (
+        target.multiarch
+        and not verifying
+        and [
+            (job.get("status"), job.get("conclusion"))
+            for job in current_jobs
+            if job.get("name") == ARM_JOB
+        ]
+        != [("completed", "success")]
+    ):
+        raise ValueError(invalid)
+    if target.multiarch:
+        latest = github(source, run_path)
+        if (latest.get("run_attempt"), latest.get("status"), latest.get("conclusion")) != (
+            current_attempt,
+            expected_status,
+            expected_conclusion,
+        ):
+            raise ValueError(invalid)
+    return artifact_name[1]
 
 
 def chart_manifest(
@@ -733,10 +783,14 @@ def main() -> None:
         or args.attempt != os.environ.get("GITHUB_RUN_ATTEMPT")
     ):
         raise ValueError("native verification requires the current multiarch candidate attempt")
-    if args.mode != "candidate":
-        artifact_proof(source, args, target)
-        if args.mode == "promote" and args.preflight:
-            return
+    builder_attempt = artifact_proof(source, args, target) if args.mode != "candidate" else None
+    if args.mode == "promote" and args.preflight:
+        return
+
+    def recheck_artifact() -> None:
+        if artifact_proof(source, args, target) != builder_attempt:
+            raise ValueError("the candidate artifact builder attempt changed")
+
     bundle = args.bundle.resolve()
     attempt = verify_main(source, args)
     image_proof(source, target)
@@ -754,14 +808,15 @@ def main() -> None:
             write_bundle(package, record(args, attempt, run, run_attempt, checksum, target))
             print(f"{target.package} SHA-256 {checksum}")
             return
-        proof = record(args, attempt, args.run, args.attempt, args.checksum, target)
+        assert builder_attempt is not None
+        proof = record(args, attempt, args.run, builder_attempt, args.checksum, target)
         package = bundle_proof(bundle, proof, work, target)
         if args.mode == "verify-candidate":
             from chart_oci_smoke import smoke
 
             smoke(package, args.checksum, work, install=True, target=target, platform=ARM_PLATFORM)
             verify_main(source, args, attempt)
-            artifact_proof(source, args, target)
+            recheck_artifact()
             return
         password = os.environ.pop("GHCR_TOKEN")
         if not password:
@@ -770,7 +825,7 @@ def main() -> None:
 
         def prepare() -> None:
             image_proof(source, target)
-            artifact_proof(source, args, target)
+            recheck_artifact()
             verify_main(source, args, attempt)
             helm(
                 work,

@@ -162,9 +162,9 @@ class FakeOCI:
         self.calls.append(command)
         text = ""
         if command[:2] == ("image", "push"):
-            arch = command[3].split("/")[-1]
-            stage = command[-1].split(":")[-1]
-            assert stage == self.images[arch].stage
+            assert len(command) == 3
+            stage = command[2].split(":")[-1]
+            arch = next(arch for arch, image in self.images.items() if stage == image.stage)
             assert stage not in self.tags
             child = self.children[arch]
             self.tags[stage] = self.records[child.digest] = child
@@ -266,7 +266,7 @@ def test_partial_child_resumes_without_rewriting(registry: FakeOCI) -> None:
     registry.promote()
     pushes = [call for call in registry.writes if call[:2] == ("image", "push")]
     assert len(pushes) == 1
-    assert pushes[0][3] == "linux/arm64"
+    assert pushes[0] == ("image", "push", f"ghcr.io/{REPO}:{registry.images['arm64'].stage}")
     assert registry.writes[-1] == ("put", VERSION)
 
 
@@ -383,6 +383,7 @@ def test_oci_put_uses_scoped_conditional_request(
     payload = b'{"fixture":true}'
 
     class Part(io.BytesIO):
+        status = 201
         headers = {"Docker-Content-Digest": content_digest(payload)}
 
     class Registry:
@@ -398,9 +399,7 @@ def test_oci_put_uses_scoped_conditional_request(
             assert request.data == payload
             assert timeout == 30
             if status == 201:
-                response = Part()
-                response.status = 201
-                return response
+                return Part()
             raise HTTPError(request.full_url, status, "fixture", Message(), io.BytesIO(b"{}"))
 
     monkeypatch.setattr(publisher, "HTTP", Registry())
