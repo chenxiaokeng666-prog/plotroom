@@ -167,13 +167,26 @@ class FakeOCI:
                 arch for arch, image in self.images.items() if command[-1] == str(image.archive)
             )
             image = self.images[arch]
-            assert command[3] == image.platform
+            assert command == (
+                "image",
+                "load",
+                "--platform",
+                image.platform,
+                "--input",
+                str(image.archive),
+            )
             self.local_images[image.reference] = arch
         elif command[:2] == ("image", "tag"):
             _, _, source, destination = command
+            assert destination in {
+                f"ghcr.io/{REPO}:{image.stage}" for image in self.images.values()
+            }
             self.local_images[destination] = self.local_images[source]
         elif command[:2] == ("image", "push"):
             _, _, destination = command
+            assert destination in {
+                f"ghcr.io/{REPO}:{image.stage}" for image in self.images.values()
+            }
             stage = destination.rpartition(":")[2]
             assert stage not in self.tags
             child = self.children[self.local_images[destination]]
@@ -182,13 +195,20 @@ class FakeOCI:
             text = f"{stage}: digest: {digest} size: {len(child.raw)}\n"
         elif command[:2] == ("image", "pull"):
             reference = command[-1]
-            child = self.records[reference.split("@")[1]]
+            child = self.records[reference.partition("@")[2]]
             arch = next(arch for arch, candidate in self.children.items() if candidate == child)
-            assert command[3] == self.images[arch].platform
+            assert command == (
+                "image",
+                "pull",
+                "--platform",
+                self.images[arch].platform,
+                f"ghcr.io/{REPO}@{child.digest}",
+            )
             assert options["timeout"] == 600
             self.local_images[reference] = arch
         elif command[:2] == ("image", "inspect"):
-            arch = self.local_images[command[-1]]
+            _, _, reference = command
+            arch = self.local_images[reference]
             text = json.dumps(
                 [
                     {
