@@ -48,4 +48,4 @@ Summary: 13 new issues, 4 body edits, 13 parent links, 39 blocked-by relations, 
 - Epics #2 and #4 stay open until their new entries are done.
 
 ## Follow-up from review (2026-11-30)
-- 9.3 (#110) also waits on 4.24 (#278), the live MERGE verdict, since the pilot relies on MERGE items. Tree changed in this PR; on GitHub this is one more blocked-by relation (#110 blocked by #278) and a #110 body edit.
+- 9.3 (#110) also waits on 4.24 (#278), the live MERGE verdict, since the pilot relies on MERGE items. Published 2026-11-30 on mgd43b's go-ahead "Yes, publish": #110 blocked by #278 and its body edited, both checked on GitHub.
