@@ -14,17 +14,14 @@ from fakes import FixedClock
 from plotroom.adapters.github import GitHubPoller, GitHubUnavailable, PullRequestFetcher
 from plotroom.adapters.github import ref_credential as ref_module
 from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
-from plotroom.adapters.secret_resolvers import (
-    OnePasswordResolver,
-    SecretResolutionError,
-    reference_scheme,
-)
+from plotroom.adapters.onepassword import OnePasswordResolver
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import ConfigError, load_config
 from plotroom.app.serve import Daemon
 from plotroom.core.catalog import build_catalog
 from plotroom.core.github import PULL_REQUESTS
 from plotroom.core.ledger import Ledger
+from plotroom.ports.secrets import SecretResolutionError, reference_scheme
 from test_github import (  # noqa: F401 - the fixture is used by name
     REPO,
     TOKEN,

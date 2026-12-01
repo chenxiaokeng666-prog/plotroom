@@ -5,7 +5,7 @@ from time import monotonic
 from typing import NoReturn
 
 from plotroom.adapters.github import GitHubUnavailable
-from plotroom.adapters.secret_resolvers import SecretResolutionError, SecretResolver
+from plotroom.ports.secrets import SecretResolutionError, SecretResolver
 
 # After a failed resolution, answer from the failure instead of prompting again at once.
 FAILURE_COOLDOWN_SECONDS = 30.0

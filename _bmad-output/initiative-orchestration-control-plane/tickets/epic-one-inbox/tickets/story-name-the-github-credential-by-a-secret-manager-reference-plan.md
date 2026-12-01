@@ -33,7 +33,7 @@ context: []
 
 ## Code Map
 
-- `src/plotroom/adapters/secret_resolvers.py` -- `SecretResolver` port, `OnePasswordResolver`, `reference_scheme`
+- `src/plotroom/ports/secrets.py` -- the `SecretResolver` port, `reference_scheme`; `src/plotroom/adapters/onepassword.py` -- `OnePasswordResolver`
 - `src/plotroom/adapters/github/ref_credential.py` -- `ReferencedGitHubCredential` (one resolution, 401 re-resolve, failure cooldown)
 - `src/plotroom/app/config.py` -- `token_ref` parsing and conflicts; `src/plotroom/app/serve.py` -- picks the credential; `Daemon(secret_resolvers=...)` for fixtures
 - `docs/secret-manager-reference.md` -- setup and behavior

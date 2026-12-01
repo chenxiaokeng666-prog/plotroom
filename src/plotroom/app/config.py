@@ -25,7 +25,6 @@ from plotroom.adapters.github import (
 )
 from plotroom.adapters.github.ticket_tree import validate_tree_path
 from plotroom.adapters.openrouter import OpenRouterRun
-from plotroom.adapters.secret_resolvers import ONE_PASSWORD_SCHEME, reference_scheme
 from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import valid_git_sha
@@ -37,6 +36,7 @@ from plotroom.core.run_reports import validate_identity
 from plotroom.core.snapshot import DEFAULT_SNAPSHOT_BUDGET, MIN_BOARD_BUDGET
 from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.ports.search import EmbeddingModel
+from plotroom.ports.secrets import ONE_PASSWORD_SCHEME, reference_scheme
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765

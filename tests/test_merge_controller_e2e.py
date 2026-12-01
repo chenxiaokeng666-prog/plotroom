@@ -217,7 +217,7 @@ class Repository:
                 merged = self.pulls[query["variables"]["number"]]
                 assert merged.merge_commit is not None
                 row = merged.row()
-                record = {
+                record: dict[str, Any] = {
                     "number": merged.number,
                     "repository": {"nameWithOwner": REPO},
                     "merged": True,

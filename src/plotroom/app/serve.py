@@ -37,13 +37,8 @@ from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
 from plotroom.adapters.github.ticket_tree import GitHubTicketTree
 from plotroom.adapters.mcp import build_app
+from plotroom.adapters.onepassword import OnePasswordResolver
 from plotroom.adapters.openrouter import OpenRouterUsageMeter
-from plotroom.adapters.secret_resolvers import (
-    ONE_PASSWORD_SCHEME,
-    OnePasswordResolver,
-    SecretResolver,
-    reference_scheme,
-)
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.adapters.store_sqlite.budgets_sql import foreign_openrouter_bindings
 from plotroom.adapters.store_sqlite.migrate import ProjectMigrationError
@@ -79,6 +74,7 @@ from plotroom.core.routing import seed_routes
 from plotroom.core.search import SemanticSearch, backfill_search, follow_search_embeddings
 from plotroom.ports import Clock
 from plotroom.ports.github_write import FixtureGitHubMerge
+from plotroom.ports.secrets import ONE_PASSWORD_SCHEME, SecretResolver, reference_scheme
 from plotroom.ports.usage_meter import UsageMeter
 from plotroom.ports.work_items import WorkItemSource
 

@@ -2,12 +2,14 @@
 
 import json
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.core.events import format_time
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
     MERGE_SHA_ATTEMPT_PREFIX,
@@ -26,6 +28,8 @@ from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource
 from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.pulls import PullListing
 
+# Rows merged before the merger was recorded are read for it only while they are this recent.
+MERGER_BACKFILL_WINDOW = timedelta(days=14)
 PULL = text(
     "SELECT * FROM github_pull_requests WHERE repository = :repository AND number = :number"
 )
@@ -291,7 +295,7 @@ PENDING_MERGE_SHAS = text("""
     LEFT JOIN github_fetch_cursors AS attempt
       ON attempt.repository = pr.repository AND attempt.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete AND pr.state = 'merged'
-      AND (pr.merge_commit_sha IS NULL OR pr.merged_by IS NULL)
+      AND (pr.merge_commit_sha IS NULL OR (pr.merged_by IS NULL AND pr.updated_at >= :recent))
       AND (attempt.watermark IS NULL
            OR attempt.watermark != :exhausted || pr.updated_at || ':' || pr.version)
     ORDER BY (attempt.generation IS NULL) DESC,
@@ -381,6 +385,7 @@ async def github_pending_merge_shas(
             "repository": repository,
             "prefix": MERGE_SHA_ATTEMPT_PREFIX,
             "exhausted": MERGE_SHA_EXHAUSTED,
+            "recent": format_time(datetime.fromisoformat(as_of) - MERGER_BACKFILL_WINDOW),
             "limit": limit,
         },
     )

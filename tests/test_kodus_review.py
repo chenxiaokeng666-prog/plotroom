@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from plotroom.adapters.github import GitHubUnavailable, details
+from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.kodus_review import fetch_kodus_review
 from plotroom.adapters.github.read import CADENCE_THREADS_QUERY, GitHubReadClient, Row
 from plotroom.app.config import ConfigError, load_config
@@ -381,9 +382,15 @@ async def test_kodus_poll_prioritizes_ordinary_evidence_and_rotates_budgeted_ope
                 raise TimeoutError
             return GitHubResource(())
 
+        async def no_merge_record_reads(
+            _poller: GitHubDetailPoller, _client: httpx.AsyncClient, _token: str
+        ) -> None:
+            return None  # this test counts only the Kodus review timeouts
+
         monkeypatch.setattr(details, "monotonic", monotonic)
         monkeypatch.setattr(details, "asyncio", SimpleNamespace(timeout=timeout))
         monkeypatch.setattr(details, "fetch_kodus_review", read)
+        monkeypatch.setattr(GitHubDetailPoller, "_backfill_merge_shas", no_merge_record_reads)
 
         for expected in (
             [first.number, second.number],

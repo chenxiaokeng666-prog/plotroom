@@ -163,3 +163,20 @@ async def test_the_list_poll_records_the_merge_time_without_a_detail_read(
         row = await ledger.pull_request(REPO, 1)
         assert row is not None
         assert (row.merged_at, row.merged_by, row.auto_merge_armed) == (OLD, None, None)
+
+
+async def test_a_long_merged_row_without_a_merger_is_not_read_for_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    async with running(tmp_path, clock) as (ledger, _):
+        await poll_pulls(
+            ledger, replace(merged(1, MERGE_SHA), updated_at="2026-10-01T10:00:00.000000Z")
+        )
+        await poll_pulls(ledger, replace(merged(2, MERGE_SHA), updated_at=NEWER))
+        calls: list[int] = []
+        await poll_once(ledger, clock, monkeypatch, {"mergedBy": {"login": "m"}}, calls)
+        assert calls == [2]
+        old = await ledger.pull_request(REPO, 1)
+        assert old is not None
+        assert old.merged_by is None

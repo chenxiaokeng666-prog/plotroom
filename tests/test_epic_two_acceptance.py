@@ -497,7 +497,7 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
         response: object
         if method == "POST" and "PullMergeSha" in json.loads(body)["query"]:
             number = int(json.loads(body)["variables"]["number"])
-            record = {
+            record: dict[str, Any] = {
                 "number": number,
                 "repository": {"nameWithOwner": repo},
                 "merged": True,
@@ -508,7 +508,9 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
                 "mergedBy": {"login": "fixture-merger"},
                 "autoMergeTimeline": {"nodes": []},
             }
-            graph = {"data": {"repository": {"nameWithOwner": repo, "pullRequest": record}}}
+            graph: dict[str, Any] = {
+                "data": {"repository": {"nameWithOwner": repo, "pullRequest": record}}
+            }
             return {}, json.dumps(graph).encode()
         if method == "POST":
             number = int(json.loads(body)["variables"]["number"])

@@ -8,21 +8,22 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sqlalchemy import URL, create_engine, event
+from sqlalchemy import URL, Row, create_engine, event, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from fakes import FixedClock
-from plotroom.adapters.store_sqlite import SqliteStore, head_revision, script_heads
+from plotroom.adapters.store_sqlite import SqliteStore, github_sql, head_revision, script_heads
 from plotroom.adapters.store_sqlite.migrate import alembic_config, upgrade_to_head
 from plotroom.adapters.store_sqlite.store import retryable_search_write_error
 from plotroom.core import search
 from plotroom.core.ask_checks import Ask
 from plotroom.core.catalog import build_catalog
 from plotroom.core.events import Event, NewEvent
-from plotroom.core.github import COMMENTS, ObservedPull
+from plotroom.core.github import COMMENTS, ObservedPull, PullRequest
 from plotroom.core.github_projection import PULL_TEXT, GitHubResource, apply_resource
 from plotroom.core.human_queue import Decision
 from plotroom.core.intake import SESSION_MESSAGE, TURN_REPORT
@@ -56,6 +57,47 @@ from test_search_sources import (
     project_comment,
     project_pull,
 )
+
+OLD_SAVE_PULL = text("""
+    INSERT INTO github_pull_requests
+      (repository, number, branch, head_sha, head_repository, state, updated_at,
+       as_of, complete, version, draft, merge_commit_sha)
+    VALUES (
+      :repository, :number, :branch, :head_sha, :head_repository, :state, :updated_at,
+      :as_of, :complete, :version, :draft, :merge_commit_sha
+    )
+    ON CONFLICT (repository, number) DO UPDATE SET branch = excluded.branch,
+      head_sha = excluded.head_sha, state = excluded.state, updated_at = excluded.updated_at,
+      head_repository = excluded.head_repository,
+      as_of = excluded.as_of, complete = excluded.complete, version = excluded.version,
+      draft = excluded.draft, merge_commit_sha = excluded.merge_commit_sha
+""")
+
+
+def _old_pull_from_row(row: Row[Any]) -> PullRequest:
+    """Read a pull request row as revision 0018 stores it, before the merge record columns."""
+    return PullRequest(
+        row.repository,
+        row.number,
+        row.branch,
+        row.head_sha,
+        row.head_repository,
+        row.state,
+        row.updated_at,
+        row.as_of,
+        bool(row.complete),
+        row.version,
+        None if row.draft is None else bool(row.draft),
+        row.merge_commit_sha,
+    )
+
+
+def _legacy_pull_storage() -> pytest.MonkeyPatch:
+    """Make the current code read and write pull rows at the old revision until undone."""
+    legacy = pytest.MonkeyPatch()
+    legacy.setattr(github_sql, "SAVE_PULL", OLD_SAVE_PULL)
+    legacy.setattr(github_sql, "pull_from_row", _old_pull_from_row)
+    return legacy
 
 
 async def _seed_snapshots(uow: UnitOfWork) -> None:
@@ -139,6 +181,7 @@ async def test_populated_upgrade_stops_and_restarts_from_exact_checkpoint(
     old_store = SqliteStore("demo", tmp_path)
     old = Ledger(old_store, build_catalog(frozenset({"fixture"})), FixedClock())
     expected: dict[str, str] = {}
+    legacy = _legacy_pull_storage()
     try:
         await upgrade_to_head(old_store._engine, prior)  # pyright: ignore[reportPrivateUsage]
         assert await old_store.revision() == "0018"
@@ -208,6 +251,7 @@ async def test_populated_upgrade_stops_and_restarts_from_exact_checkpoint(
                 (preindexed.seq, preindexed.body),
             )
     finally:
+        legacy.undo()
         await old.stop()
         await old_store.close()
 
