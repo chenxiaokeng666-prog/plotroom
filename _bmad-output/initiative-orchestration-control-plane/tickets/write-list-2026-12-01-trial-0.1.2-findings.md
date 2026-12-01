@@ -28,3 +28,4 @@ Milestone "Orchestration control plane" for 1-3; none for 4.
 ## Already done (verified completions, standing delegation)
 - #274 closed as completed: the live 1Password check passed in the trial (one approval per start, no wrapper).
 - #279: live evidence comment added (merger, merge commit and auto-merge matched GitHub on three real merges).
+- #299, #300 and #301 closed as completed: built in #303 (merged at 8c9ecf2), main CI green on 8c9ecf2 (run 46690728879); their live check is the next release.
