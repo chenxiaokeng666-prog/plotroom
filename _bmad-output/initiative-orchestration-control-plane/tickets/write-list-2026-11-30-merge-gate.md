@@ -1,6 +1,6 @@
 # Write-list: tree pass 2026-11-30, the Merge gate job (branch tree/merge-gate-ticket)
 
-Status: HELD, waiting for mgd43b's go-ahead. Nothing below has been done on GitHub.
+Status: PUBLISHED 2026-11-30 on mgd43b's go-ahead "Yes, publish" as #286, with its parent and blocked-by relation, checked on GitHub.
 
 Source: PR 284 stays BLOCKED after a later push because Kody posts no "Kody Code Review" check on later heads. mgd43b in the batch 1 lane: "we should fix this", then "start a session"; the lane's session is building the job and waits for this issue's number.
 

@@ -7,6 +7,9 @@ after: [14]
 refined: false
 hitl: true
 risk: medium
+tracker_id: "286"
+remote: "https://github.com/mgd43b/plotroom/issues/286"
+tracker_status: backlog
 ---
 
 # Merge gate job accepts a one-time Kody review for the whole PR
