@@ -640,9 +640,14 @@ class _MemoryTransaction:
             )
         )
 
-    async def save_item(self, item: Item) -> None:
+    async def save_item(self, item: Item, *, record_change: bool = True) -> None:
         self._live()
         self.items[item.id] = copy.deepcopy(item)
+        if record_change:
+            self.changes.append(copy.deepcopy(item))
+
+    async def record_item_change(self, item: Item) -> None:
+        self._live()
         self.changes.append(copy.deepcopy(item))
 
     async def allocate_seq(self) -> int:

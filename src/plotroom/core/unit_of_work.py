@@ -116,6 +116,9 @@ class UnitOfWork:
         self.merge_observations: dict[int, tuple[PullRequest, bool]] = {}
         self._ask_repositories: set[str] = set()
         self._tick = False
+        self.defer_reconcile = False
+        self._quiet_items = False
+        self._quiet_last: dict[str, Item] = {}
 
     @property
     def role(self) -> str:
@@ -460,8 +463,31 @@ class UnitOfWork:
     async def find_item(self, item_id: str) -> Item | None:
         return await self._tx.find_item(item_id)
 
+    def quiet_items(self) -> None:
+        """Save this input's items without a change row each; one row per role covers the batch.
+
+        Call before the first item is saved. ``flush_item_changes`` records the change.
+        """
+        self._quiet_items = True
+
     async def save_item(self, item: Item) -> None:
-        await self._tx.save_item(item)
+        if not self._quiet_items:
+            await self._tx.save_item(item)
+            return
+        await self._tx.save_item(item, record_change=False)
+        last = self._quiet_last.get(item.role)
+        if last is None or item.seq > last.seq:
+            self._quiet_last[item.role] = item
+
+    async def flush_item_changes(self) -> None:
+        """Record a quiet batch's change rows: the highest-seq item of each role in it.
+
+        A role-filtered waiter reads only its own role's rows, so each role needs one.
+        """
+        pending = sorted(self._quiet_last.values(), key=lambda item: item.seq)
+        self._quiet_last = {}
+        for item in pending:
+            await self._tx.record_item_change(item)
 
     async def raise_item(
         self, kind: str, subject_ref: str, role: str, context: dict[str, Any]

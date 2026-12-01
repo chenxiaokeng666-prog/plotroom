@@ -3,14 +3,14 @@ title: 'The first poll of a busy repository floods the board and shows no progre
 type: bugfix
 ticket: '22'
 created: '2026-11-30'
-status: ready-for-dev
-baseline_revision: ''
+status: in-review
+baseline_revision: 'dbdfc3065858b284d8d0eb208a5ec8b75a89b89a'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -56,12 +56,12 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] Reproduce first: a test with a multi-page fixture (hundreds of PRs) that records `item_changes` and the number of times a re-waiting client returns across the first walk; confirm it fails (many wakes) before the change -- records the cause
-- [ ] `adapters/github/__init__.py`, `core/github.py`, `core/ledger.py` -- page-wise walk commits, progress cursor, cursor save rules -- freshness and progress
-- [ ] `core/unit_of_work.py`, `store_sqlite/items_sql.py`, `core/ledger.py` -- deferred reconcile and quiet item changes for the first walk -- bounded wakes
-- [ ] `core/github.py`, `store_sqlite/github_sql.py`, `core/snapshot.py` -- `backfill` and `as_of_is` in the snapshot -- progress and label
-- [ ] `core/merge_gate.py` and its rendering -- `as_of_is` on the verdict -- label
-- [ ] tests -- one per matrix row, including a crash/restart case and a provider error on page 2
+- [x] Reproduce first: a test with a multi-page fixture (hundreds of PRs) that records `item_changes` and the number of times a re-waiting client returns across the first walk; confirm it fails (many wakes) before the change -- records the cause
+- [x] `adapters/github/__init__.py`, `core/github.py`, `core/ledger.py` -- page-wise walk commits, progress cursor, cursor save rules -- freshness and progress
+- [x] `core/unit_of_work.py`, `store_sqlite/items_sql.py`, `core/ledger.py` -- deferred reconcile and quiet item changes for the first walk -- bounded wakes
+- [x] `core/github.py`, `store_sqlite/github_sql.py`, `core/snapshot.py` -- `backfill` and `as_of_is` in the snapshot -- progress and label
+- [x] `core/merge_gate.py` and its rendering -- `as_of_is` on the verdict -- label
+- [x] tests -- one per matrix row, including a crash/restart case and a provider error on page 2
 
 **Acceptance Criteria:**
 - Given a fixture repository with hundreds of PRs, when the first walk runs, then `snapshot()` shows backfill progress until it ends and not after.
@@ -70,6 +70,22 @@ context: []
 - Given a restart mid-walk, when polling resumes, then the final state equals an uninterrupted walk's state and no event is duplicated.
 
 ## Implementation Notes
+
+**Reproduction (measured before the change).** `tests/test_github_first_walk.py` walks a fixture repository of 250 pull requests (three pages of 100, 200 open, 50 merged) on one lane's branch, so the live merge controller raises a `duplicate_pr` item and a `merge_refusal` item per open pull request (399 items). A client that re-waits with every returned cursor woke 399 times across the first poll (`wait_for_item`, resuming from each returned cursor), one per `item_changes` row. After the change the same client wakes once (the progress test asserts exactly 1; the waiting test asserts at most 2). Cause: `commit_github_pull_poll` committed once at the end and every `save_item` inserted its own `item_changes` row.
+
+**What changed.**
+- `PullRequestFetcher.pages()` yields each page (`PullPage`: rows, page number, `total` from the `last` link else None, `final`, `crossed`); `fetch()` is a wrapper over it and behaves as before. Pagination links are validated before a page is yielded, so an invalid link still commits nothing from that page.
+- `GitHubPoller.poll` keeps the incremental path (a baseline with a floor) as one commit at the end. A full walk (first poll, or every `RECONCILE_EVERY`th generation) commits per page through `Ledger.commit_github_pull_page`.
+- The list cursor is saved last on a first walk, and at the floor crossing on a walk with a baseline (same generation, so a crash before the end repeats the full walk; the end saves generation + 1). Later pages compare against the cursor the walk itself saved.
+- Progress rides the `pull_backfill` fetch cursor (`done/total/seen` in the watermark; an empty watermark is the cleared marker). `GitHubSummary.backfill` and `snapshot().github.backfill` expose it; a provider error or a lost compare-and-swap clears it.
+- First walk: non-final pages set `UnitOfWork.defer_reconcile` (no overlap or merge-controller refresh); the final page's transaction calls `quiet_items()`, saves items without per-item change rows and `flush_item_changes()` records one row per role present in the batch (that role's highest-seq item). This refines the single-row wording of the plan: a role-filtered waiter reads only its own role's rows, so each role needs its own. For the 250-PR fixture (orchestrator and `worker:fixture`) that is two rows, so the orchestrator wakes twice at most. The post-commit merge refresh that follows a recovery from a provider error is quiet too. `Transaction.save_item` gained `record_change` and `record_item_change`; `tests/fakes.py` follows.
+- Labels: `snapshot().github.as_of_is`, `GateVerdict.as_of_is` (also rendered through `asdict` by the MCP tool) and an optional `as_of_is` on the `core.merge_verdict` event, so the live and dry verdicts still match.
+- Existing assertions in `tests/test_github.py` that compare the whole `github` block now include `as_of_is`.
+
+**Known gaps (not fixed; outside the plan as written).**
+- A provider error during a first walk used to reconcile the pages already projected (159 wakes measured for the 250-PR fixture). Fixed: `set_github_error` does not schedule the merge-controller refresh while the `pull_requests` cursor is still None; the final page and the recovery commit do the one reconcile. `test_a_provider_error_mid_walk_wakes_nobody_and_recovery_wakes_at_most_twice` covers it.
+- During a first walk the projected rows exist without a list cursor. The gate still has no checks evidence until the details poller runs after the final commit.
+- A crash mid-walk leaves the progress marker in the snapshot until the next walk starts and overwrites it.
 
 ## Plan Change Log
 

@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from plotroom.core.unit_of_work import UnitOfWork
 
 PULL_REQUESTS = "pull_requests"
+PULL_BACKFILL = "pull_backfill"
+# What snapshot().github.as_of measures. Each pull request row also carries its own as_of.
+GITHUB_AS_OF_IS = "the last completed pull request list poll"
 SNAPSHOT_HEALTH = "snapshot_health"
 DETAILS = "details"
 PULL_DETAIL_ATTEMPT_PREFIX = "pull_details/"
@@ -92,10 +95,40 @@ class FetchRetry:
 
 
 @dataclass(frozen=True)
+class PullBackfill:
+    """How far a full pull request walk has got. It rides one fetch cursor's watermark."""
+
+    pages_done: int
+    pages_total: int | None
+    pulls_seen: int
+
+    def encode(self) -> str:
+        total = "" if self.pages_total is None else str(self.pages_total)
+        return f"{self.pages_done}/{total}/{self.pulls_seen}"
+
+    @staticmethod
+    def decode(watermark: str) -> PullBackfill | None:
+        """The progress a cursor records; an empty or unreadable watermark means no walk."""
+        try:
+            done, total, seen = watermark.split("/")
+            return PullBackfill(int(done), int(total) if total else None, int(seen))
+        except ValueError:
+            return None
+
+    def render(self) -> dict[str, int | None]:
+        return {
+            "pages_done": self.pages_done,
+            "pages_total": self.pages_total,
+            "pulls_seen": self.pulls_seen,
+        }
+
+
+@dataclass(frozen=True)
 class GitHubSummary:
     open_prs: int
     as_of: str | None
     unreadable: tuple[dict[str, Any], ...] = ()
+    backfill: PullBackfill | None = None
 
 
 def valid_git_sha(value: object) -> bool:
@@ -114,7 +147,8 @@ async def apply_merge_sha_backfill(
 
     The attempt count is the cursor generation. An end state rides the watermark and names the
     revision it was recorded for, so a PR that later changes is selected again with a fresh count.
-    A rate-limited read passes ``exhaust=False``: it is an attempt, but not evidence about the PR.
+    A failure that says nothing about the PR (rate limit, refusal, transport error, timeout)
+    passes ``exhaust=False``: it is an attempt, but never ends the retries.
     """
     resource = f"{MERGE_SHA_ATTEMPT_PREFIX}{target.number}"
     prior = await uow.fetch_cursor(target.repository, resource)
@@ -157,23 +191,62 @@ async def apply_pull_poll(
     pulls: tuple[ObservedPull, ...],
     as_of: str,
 ) -> bool:
-    if await uow.fetch_cursor(repository, PULL_REQUESTS) != baseline:
-        return False
-    branches: set[str] = set()
-    for observed in pulls:
-        await _project_pull(uow, repository, observed, as_of, branches, initial=baseline is None)
-    for branch in sorted(branches):
-        await refresh_ready_lanes(uow, repository, branch)
     watermark = max((pull.updated_at for pull in pulls), default="")
     if baseline is not None:
         watermark = max(baseline.watermark, watermark)
+    cursor = FetchCursor(watermark, as_of, 1 if baseline is None else baseline.generation + 1)
+    return await apply_pull_page(
+        uow, repository, baseline, pulls, as_of, initial=baseline is None, cursor=cursor
+    )
+
+
+async def apply_pull_page(
+    uow: UnitOfWork,
+    repository: str,
+    expected: FetchCursor | None,
+    pulls: tuple[ObservedPull, ...],
+    as_of: str,
+    *,
+    initial: bool,
+    cursor: FetchCursor | None = None,
+    progress: PullBackfill | None = None,
+) -> bool:
+    """Project one page of a pull request walk; return False when the cursor moved meanwhile.
+
+    The list cursor is saved only when ``cursor`` is given: at the end of a walk, or when a walk
+    that has a baseline crosses the incremental floor. ``progress`` is recorded beside it, and
+    its absence clears the marker of a walk in progress.
+    """
+    if await uow.fetch_cursor(repository, PULL_REQUESTS) != expected:
+        return False
+    branches: set[str] = set()
+    for observed in pulls:
+        await _project_pull(uow, repository, observed, as_of, branches, initial=initial)
+    for branch in sorted(branches):
+        await refresh_ready_lanes(uow, repository, branch)
+    await save_pull_backfill(uow, repository, progress, as_of)
+    if cursor is not None:
+        await uow.save_fetch_cursor(repository, PULL_REQUESTS, cursor)
+        await uow.save_fetch_retry(repository, PULL_REQUESTS, None)
+    return True
+
+
+async def save_pull_backfill(
+    uow: UnitOfWork, repository: str, progress: PullBackfill | None, as_of: str
+) -> None:
+    """Record walk progress; ``None`` clears it (an empty watermark is the cleared marker)."""
+    prior = await uow.fetch_cursor(repository, PULL_BACKFILL)
+    if progress is None and (prior is None or not prior.watermark):
+        return
     await uow.save_fetch_cursor(
         repository,
-        PULL_REQUESTS,
-        FetchCursor(watermark, as_of, 1 if baseline is None else baseline.generation + 1),
+        PULL_BACKFILL,
+        FetchCursor(
+            "" if progress is None else progress.encode(),
+            as_of,
+            prior.generation + 1 if prior is not None else 1,
+        ),
     )
-    await uow.save_fetch_retry(repository, PULL_REQUESTS, None)
-    return True
 
 
 def _changes(current: PullRequest | None, observed: ObservedPull) -> tuple[str, ...]:

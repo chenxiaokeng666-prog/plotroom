@@ -105,6 +105,13 @@ class GateReason:
     exit_class: ExitClass = 2
 
 
+# What GateVerdict.as_of measures.
+GATE_AS_OF_IS = (
+    "the oldest observation the verdict used: the pull request, the pull request list poll "
+    "and each piece of evidence the rules read"
+)
+
+
 @dataclass(frozen=True)
 class GateVerdict:
     verdict: VerdictKind
@@ -112,6 +119,7 @@ class GateVerdict:
     exit_class: ExitClass
     head_sha: str | None
     as_of: str | None
+    as_of_is: str = GATE_AS_OF_IS
 
 
 @dataclass(frozen=True)

@@ -502,5 +502,8 @@ class SqliteTransaction:
             self._branch_candidates[repository] = candidates
         return next((number for number, branch in candidates if fnmatchcase(branch, pattern)), None)
 
-    async def save_item(self, item: Item) -> None:
-        await items_sql.save_item(self._live(), item)
+    async def save_item(self, item: Item, *, record_change: bool = True) -> None:
+        await items_sql.save_item(self._live(), item, record_change=record_change)
+
+    async def record_item_change(self, item: Item) -> None:
+        await items_sql.record_item_change(self._live(), item)

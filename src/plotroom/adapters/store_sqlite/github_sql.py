@@ -12,12 +12,14 @@ from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
     MERGE_SHA_ATTEMPT_PREFIX,
     MERGE_SHA_EXHAUSTED,
+    PULL_BACKFILL,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     TERMINAL_PULL_DETAIL_BUDGET,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
+    PullBackfill,
     PullRequest,
 )
 from plotroom.core.github_projection import GitHubRecord, GitHubResource, refusal_reason
@@ -222,7 +224,13 @@ async def summary(connection: AsyncConnection, repository: str) -> GitHubSummary
         }
         for row in refused
     )
-    return GitHubSummary(int(opened), cursor.as_of if cursor is not None else None, unreadable)
+    marker = await fetch_cursor(connection, repository, PULL_BACKFILL)
+    return GitHubSummary(
+        int(opened),
+        cursor.as_of if cursor is not None else None,
+        unreadable,
+        PullBackfill.decode(marker.watermark) if marker is not None else None,
+    )
 
 
 RESOURCE = text("""

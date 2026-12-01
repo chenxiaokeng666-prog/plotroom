@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -18,8 +19,10 @@ from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
     PULL_REQUESTS,
+    FetchCursor,
     FetchRetry,
     ObservedPull,
+    PullBackfill,
     valid_git_sha,
 )
 from plotroom.core.ledger import Ledger
@@ -214,6 +217,17 @@ def _pull(value: Any) -> ObservedPull:
     )
 
 
+@dataclass(frozen=True)
+class PullPage:
+    """One page of the pull request list, newest-updated first."""
+
+    pulls: tuple[ObservedPull, ...]
+    number: int
+    total: int | None  # from the ``last`` link; None when GitHub sent none
+    final: bool  # nothing follows: the list ended, or the floor was reached
+    crossed: bool  # a row older than the ``crossing`` mark was read
+
+
 class PullRequestFetcher:
     """Fetch one resource. Pagination stays on the configured repository endpoint."""
 
@@ -223,9 +237,26 @@ class PullRequestFetcher:
     async def fetch(
         self, client: httpx.AsyncClient, token: str, floor: str | None
     ) -> tuple[ObservedPull, ...]:
+        pulls: dict[int, ObservedPull] = {}
+        async for page in self.pages(client, token, floor):
+            for observed in page.pulls:
+                previous = pulls.get(observed.number)
+                if previous is None or previous.updated_at < observed.updated_at:
+                    pulls[observed.number] = observed
+        return tuple(pulls.values())
+
+    async def pages(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        floor: str | None,
+        *,
+        crossing: str | None = None,
+    ) -> AsyncIterator[PullPage]:
+        """Yield each page as it is read. Rows older than ``floor`` end the walk and are dropped;
+        ``crossing`` only marks the first page that reaches rows older than it."""
         query = {"state": "all", "sort": "updated", "direction": "desc", "per_page": "100"}
         page = 1
-        pulls: dict[int, ObservedPull] = {}
         while True:
             response = await client.get(
                 self._endpoint,
@@ -244,13 +275,16 @@ class PullRequestFetcher:
                 raise GitHubUnavailable(
                     f"GitHub pull request poll returned HTTP {response.status_code}"
                 )
+            pulls: dict[int, ObservedPull] = {}
+            reached_floor = crossed = False
             try:
                 rows: Any = response.json()
                 if not isinstance(rows, list):
                     raise ValueError("expected a list of pull requests")
-                reached_floor = False
                 for row in cast("list[Any]", rows):
                     observed = _pull(row)
+                    if crossing is not None and observed.updated_at < crossing:
+                        crossed = True
                     if floor is not None and observed.updated_at < floor:
                         reached_floor = True
                         continue
@@ -262,17 +296,36 @@ class PullRequestFetcher:
                     "GitHub returned an invalid pull request response"
                 ) from None
             link = response.links.get("next")
-            if link is None or reached_floor:
-                return tuple(pulls.values())
-            # GitHub can use its numeric repository route in Link. Only the page number
-            # is needed, so every authenticated request stays on the configured endpoint.
-            try:
-                next_page = int(httpx.URL(link["url"]).params["page"])
-            except KeyError, ValueError, httpx.InvalidURL:
-                raise GitHubUnavailable("GitHub returned invalid pull request pagination") from None
-            if next_page != page + 1:
-                raise GitHubUnavailable("GitHub returned invalid pull request pagination")
+            final = link is None or reached_floor
+            next_page = page + 1
+            if not final:
+                assert link is not None
+                # GitHub can use its numeric repository route in Link. Only the page number
+                # is needed, so every authenticated request stays on the configured endpoint.
+                try:
+                    next_page = int(httpx.URL(link["url"]).params["page"])
+                except KeyError, ValueError, httpx.InvalidURL:
+                    raise GitHubUnavailable(
+                        "GitHub returned invalid pull request pagination"
+                    ) from None
+                if next_page != page + 1:
+                    raise GitHubUnavailable("GitHub returned invalid pull request pagination")
+            yield PullPage(
+                tuple(pulls.values()), page, _page_of(response.links.get("last")), final, crossed
+            )
+            if final:
+                return
             page = next_page
+
+
+def _page_of(link: Mapping[str, str] | None) -> int | None:
+    if link is None:
+        return None
+    try:
+        total = int(httpx.URL(link["url"]).params["page"])
+    except KeyError, ValueError, httpx.InvalidURL:
+        return None
+    return total if total > 0 else None
 
 
 class GitHubPoller:
@@ -306,30 +359,104 @@ class GitHubPoller:
         baseline = await self._ledger.fetch_cursor(self._repo, PULL_REQUESTS)
         # Inclusive overlap tolerates equal timestamps and rows moving between pages.
         # A periodic full reconciliation also refreshes old records.
-        floor = None
-        if baseline and baseline.watermark and baseline.generation % RECONCILE_EVERY:
-            floor = format_time(datetime.fromisoformat(baseline.watermark) - POLL_OVERLAP)
+        mark = None
+        if baseline and baseline.watermark:
+            mark = format_time(datetime.fromisoformat(baseline.watermark) - POLL_OVERLAP)
+        full = not (baseline and baseline.watermark and baseline.generation % RECONCILE_EVERY)
+        if not full:
+            return await self._poll_incremental(client, baseline, mark, retry)
+        return await self._walk(client, baseline, mark, retry)
+
+    async def _poll_incremental(
+        self,
+        client: httpx.AsyncClient,
+        baseline: FetchCursor | None,
+        floor: str | None,
+        retry: FetchRetry | None,
+    ) -> bool:
         try:
             token = await self._credential.token()
             pulls = await self._fetcher.fetch(client, token, floor)
         except (GitHubUnavailable, httpx.RequestError) as exc:
-            if isinstance(exc, GitHubRateLimited):
-                backoff = retry.next_backoff if retry is not None else 60
-                self._retry_at = exc.retry_at(self._clock.now(), backoff)
-                deadline = FetchRetry(format_time(self._retry_at), min(backoff * 2, 900))
-                await self._ledger.run(
-                    "system", lambda uow: uow.save_fetch_retry(self._repo, PULL_REQUESTS, deadline)
-                )
-            reason = str(exc) if isinstance(exc, GitHubUnavailable) else "GitHub request failed"
-            if self._ledger.github_error != reason:
-                log.warning(reason, extra={"project": self._ledger.project_id})
-            await self._ledger.set_github_error(reason)
+            await self._fail(exc, retry)
             return False
         as_of = format_time(self._clock.now())
         committed = await self._ledger.commit_github_pull_poll(self._repo, baseline, pulls, as_of)
         if committed:
             self._retry_at = None
         return committed
+
+    async def _walk(
+        self,
+        client: httpx.AsyncClient,
+        baseline: FetchCursor | None,
+        crossing: str | None,
+        retry: FetchRetry | None,
+    ) -> bool:
+        """Read every page and commit each as it arrives.
+
+        The list cursor is saved when the walk can claim what it covers: at the end, or earlier
+        when a walk that has a baseline reaches rows older than an incremental poll would read.
+        """
+        first = baseline is None
+        expected = baseline
+        done = seen = 0
+        watermark = "" if baseline is None else baseline.watermark
+        crossed = False
+        try:
+            token = await self._credential.token()
+            async for page in self._fetcher.pages(client, token, None, crossing=crossing):
+                done += 1
+                seen += len(page.pulls)
+                watermark = max((watermark, *(pull.updated_at for pull in page.pulls)))
+                as_of = format_time(self._clock.now())
+                cursor: FetchCursor | None = None
+                progress: PullBackfill | None = PullBackfill(done, page.total, seen)
+                if page.final:
+                    progress = None
+                    generation = 1 if baseline is None else baseline.generation + 1
+                    cursor = FetchCursor(watermark, as_of, generation)
+                elif page.crossed and baseline is not None and not crossed:
+                    # Same generation: a crash before the end still repeats the full walk.
+                    cursor = FetchCursor(watermark, as_of, baseline.generation)
+                if not await self._ledger.commit_github_pull_page(
+                    self._repo,
+                    expected,
+                    page.pulls,
+                    as_of,
+                    first=first,
+                    final=page.final,
+                    progress=progress,
+                    cursor=cursor,
+                ):
+                    await self._ledger.clear_github_pull_backfill(self._repo)
+                    return False
+                if cursor is not None:
+                    expected = cursor
+                    crossed = True
+                if page.final:
+                    self._retry_at = None
+                    return True
+        except (GitHubUnavailable, httpx.RequestError) as exc:
+            # Pages already projected stay; the cursor is as the last commit left it.
+            await self._ledger.clear_github_pull_backfill(self._repo)
+            await self._fail(exc, retry)
+        return False
+
+    async def _fail(
+        self, exc: GitHubUnavailable | httpx.RequestError, retry: FetchRetry | None
+    ) -> None:
+        if isinstance(exc, GitHubRateLimited):
+            backoff = retry.next_backoff if retry is not None else 60
+            self._retry_at = exc.retry_at(self._clock.now(), backoff)
+            deadline = FetchRetry(format_time(self._retry_at), min(backoff * 2, 900))
+            await self._ledger.run(
+                "system", lambda uow: uow.save_fetch_retry(self._repo, PULL_REQUESTS, deadline)
+            )
+        reason = str(exc) if isinstance(exc, GitHubUnavailable) else "GitHub request failed"
+        if self._ledger.github_error != reason:
+            log.warning(reason, extra={"project": self._ledger.project_id})
+        await self._ledger.set_github_error(reason)
 
     async def run(
         self, after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None

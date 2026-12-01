@@ -28,13 +28,17 @@ from plotroom.core.events import (
     validate_fields,
 )
 from plotroom.core.github import (
+    PULL_REQUESTS,
     SNAPSHOT_HEALTH,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
     ObservedPull,
+    PullBackfill,
     PullRequest,
+    apply_pull_page,
     apply_pull_poll,
+    save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
@@ -243,7 +247,10 @@ class Ledger:
 
             async def publish(uow: UnitOfWork) -> None:
                 await uow.save_fetch_cursor(repository, SNAPSHOT_HEALTH, marker)
-                uow.all_merge_pulls = True
+                # Until the first walk finishes its pages are only partly projected; its final
+                # page and the recovery commit do the one reconcile.
+                if await uow.fetch_cursor(repository, PULL_REQUESTS) is not None:
+                    uow.all_merge_pulls = True
 
             publication = self._enqueue_work("system", publish)
         else:
@@ -271,12 +278,80 @@ class Ledger:
         pulls: tuple[ObservedPull, ...],
         as_of: str,
     ) -> bool:
+        return await self._commit_pull_observation(
+            lambda uow: apply_pull_poll(uow, repository, baseline, pulls, as_of),
+            repository,
+            as_of,
+            saves_cursor=True,
+        )
+
+    async def commit_github_pull_page(
+        self,
+        repository: str,
+        expected: FetchCursor | None,
+        pulls: tuple[ObservedPull, ...],
+        as_of: str,
+        *,
+        first: bool,
+        final: bool,
+        progress: PullBackfill | None,
+        cursor: FetchCursor | None,
+    ) -> bool:
+        """Commit one page of a full walk; ``cursor`` is saved with it when it is not None.
+
+        The first walk raises no next items until its final page, and that transaction records
+        one change for all of them, so a waiting client wakes once rather than once per item.
+        """
+
+        async def commit_page(uow: UnitOfWork) -> bool:
+            if first and not final:
+                uow.defer_reconcile = True
+            elif first:
+                uow.quiet_items()
+                uow.pull_overlaps_changed()
+                uow.all_merge_pulls = True
+            return await apply_pull_page(
+                uow,
+                repository,
+                expected,
+                pulls,
+                as_of,
+                initial=first,
+                cursor=cursor,
+                progress=progress,
+            )
+
+        return await self._commit_pull_observation(
+            commit_page,
+            repository,
+            as_of,
+            saves_cursor=cursor is not None,
+            quiet_refresh=first,
+        )
+
+    async def clear_github_pull_backfill(self, repository: str) -> None:
+        """Drop the marker of a walk that ended without finishing."""
+
+        async def clear(uow: UnitOfWork) -> None:
+            await save_pull_backfill(uow, repository, None, format_time(uow.now()))
+
+        await self.run("system", clear)
+
+    async def _commit_pull_observation(
+        self,
+        apply: Callable[[UnitOfWork], Awaitable[bool]],
+        repository: str,
+        as_of: str,
+        *,
+        saves_cursor: bool,
+        quiet_refresh: bool = False,
+    ) -> bool:
         error_revision = self._github_error_revision
         refresh: asyncio.Future[None] | None = None
 
         async def commit_observation(uow: UnitOfWork) -> bool:
-            committed = await apply_pull_poll(uow, repository, baseline, pulls, as_of)
-            if committed:
+            committed = await apply(uow)
+            if committed and saves_cursor:
                 await uow.save_fetch_cursor(
                     repository, SNAPSHOT_HEALTH, self._snapshot_health_cursor(None, as_of)
                 )
@@ -286,13 +361,19 @@ class Ledger:
             nonlocal refresh
             if (
                 not committed
+                or not saves_cursor
                 or self.github_error is None
                 or self._github_error_revision != error_revision
             ):
                 return
             self.github_error = None
             if self._live_merge_controller and self._writer.running:
-                refresh = self._enqueue_work("system", self._mark_all_merge_pulls)
+                refresh = self._enqueue_work(
+                    "system",
+                    self._mark_all_merge_pulls_quietly
+                    if quiet_refresh
+                    else self._mark_all_merge_pulls,
+                )
                 # A canceled active poll still commits and queues its refresh.
                 refresh.add_done_callback(_consume_write_failure)
 
@@ -303,6 +384,11 @@ class Ledger:
 
     @staticmethod
     async def _mark_all_merge_pulls(uow: UnitOfWork) -> None:
+        uow.all_merge_pulls = True
+
+    @staticmethod
+    async def _mark_all_merge_pulls_quietly(uow: UnitOfWork) -> None:
+        uow.quiet_items()
         uow.all_merge_pulls = True
 
     async def refresh_merge_controller(self) -> None:
@@ -372,10 +458,12 @@ class Ledger:
                 search=self._search,
             )
             result = await work(uow)
-            await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
-            await self._refresh_merge_controller(uow)
+            if not uow.defer_reconcile:
+                await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
+                await self._refresh_merge_controller(uow)
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             await self._evaluate_triggers(tx)
+            await uow.flush_item_changes()
             return result
 
         return self._writer.enqueue(in_transaction, after_commit=after_commit)
