@@ -209,6 +209,36 @@ def render_pulls(
     )
 
 
+def render_job_log(log: dict[str, Any], offset: int, budget: int) -> dict[str, Any]:
+    """One budgeted page of a kept job log, by line offset."""
+    lines = str(log["text"]).splitlines()
+    data: dict[str, Any] = {
+        "job": log["job"],
+        "run": log.get("run"),
+        "truncated": log["truncated"],
+        "bytes": log["bytes"],
+        "total_lines": len(lines),
+        "offset": offset,
+        "lines": [],
+    }
+    page: list[str] = data["lines"]
+    for index in range(offset, len(lines)):
+        page.append(lines[index])
+        if not _fits(data, budget):
+            page.pop()
+            if not page:  # one line wider than the whole page: cut it
+                width = max(1, budget)
+                page.append(lines[index][:width])
+                while not _fits(data, budget) and width > 1:
+                    width //= 2
+                    page[0] = lines[index][:width]
+                data["next_offset"] = index + 1
+                return data
+            data["next_offset"] = index
+            return data
+    return data
+
+
 def _render_page(
     cursor: int,
     rows: Iterable[tuple[dict[str, Any], dict[str, Any]]],

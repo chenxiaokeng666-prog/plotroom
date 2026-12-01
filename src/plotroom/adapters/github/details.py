@@ -37,6 +37,7 @@ from plotroom.adapters.github.issue_details import (
     fetch_issue_tree,
     fetch_issues,
 )
+from plotroom.adapters.github.job_logs import fetch_job_log
 from plotroom.adapters.github.kodus_review import fetch_kodus_review
 from plotroom.adapters.github.pr_details import (
     fetch_files,
@@ -86,6 +87,13 @@ from plotroom.core.github_projection import (
     recorded_unreadable,
 )
 from plotroom.core.ledger import Ledger
+from plotroom.core.main_red import (
+    JOB_LOGS,
+    MAX_JOBS,
+    failing_jobs,
+    latest_red_run,
+    report_red_main,
+)
 from plotroom.core.merge_flakes import (
     FLAKE_COMPARISONS,
     MainPair,
@@ -306,6 +314,7 @@ class GitHubDetailPoller:
             # Forget a refusal only once a whole pass finishes without it.
             self._refused &= self._refused_this_pass
             await self._backfill_merge_shas(client, token)
+            await self._report_red_main(client, token)
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
         except GitHubUnavailable:
@@ -316,6 +325,50 @@ class GitHubDetailPoller:
                 await self.ledger.run(
                     "system", lambda uow: uow.save_fetch_retry(repository, DETAILS, None)
                 )
+
+    async def _report_red_main(self, client: httpx.AsyncClient, token: str) -> None:
+        """Keep the logs of a red main run's failing jobs and open (or clear) its one item."""
+        repository = self.api.repository
+        if self.ci_workflow is None:
+            return
+        main_ci = await self.ledger.github_resource(repository, MAIN_CI)
+        run = latest_red_run(main_ci)
+        logs: dict[int, dict[str, Any]] = {}
+        checks = None
+        if run is not None and (jobs := failing_jobs(run)):
+            checks = await self.ledger.github_resource(repository, CHECKS, run.fields["head_sha"])
+            for job in jobs[:MAX_JOBS]:
+                kept = await self.ledger.github_resource(repository, JOB_LOGS, str(job["id"]))
+                if kept is None:
+                    try:
+                        text = await fetch_job_log(self.api, client, token, job["id"])
+                    except GitHubRateLimited:
+                        raise
+                    except (
+                        GitHubUnavailable,
+                        httpx.RequestError,
+                        httpx.InvalidURL,
+                        TimeoutError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ):
+                        continue  # the item still opens; a later poll retries the log
+                    kept = GitHubResource(
+                        (),
+                        attributes={**text, "run": f"{run.fields['id']}/{run.fields['attempt']}"},
+                    )
+                    await self.ledger.run(
+                        "system",
+                        lambda uow, job=job, kept=kept: uow.save_github_resource(
+                            repository, JOB_LOGS, str(job["id"]), kept
+                        ),
+                    )
+                logs[job["id"]] = kept.attributes
+        await self.ledger.run(
+            "system",
+            lambda uow: report_red_main(uow, repository, main_ci, checks, logs),
+        )
 
     async def _backfill_merge_shas(self, client: httpx.AsyncClient, token: str) -> None:
         as_of = format_time(self.clock.now())

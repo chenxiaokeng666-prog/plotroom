@@ -197,15 +197,25 @@ class GitHubReadClient:
 
     async def artifact_location(self, client: httpx.AsyncClient, token: str, artifact: int) -> str:
         """Read a signed artifact location without following it with API credentials."""
+        return await self._redirect_location(
+            client, token, f"/actions/artifacts/{number(artifact)}/zip", "artifact"
+        )
+
+    async def job_log_location(self, client: httpx.AsyncClient, token: str, job: int) -> str:
+        """Read a signed job log location without following it with API credentials."""
+        return await self._redirect_location(
+            client, token, f"/actions/jobs/{number(job)}/logs", "job log"
+        )
+
+    async def _redirect_location(
+        self, client: httpx.AsyncClient, token: str, path: str, what: str
+    ) -> str:
         _, response = await self._read(
-            client,
-            token,
-            f"{self.endpoint}/actions/artifacts/{number(artifact)}/zip",
-            artifact_redirect=True,
+            client, token, f"{self.endpoint}{path}", artifact_redirect=True
         )
         locations = response.headers.get_list("location")
         if response.status_code != 302 or len(locations) != 1:
-            raise GitHubUnavailable("GitHub did not return one artifact download location")
+            raise GitHubUnavailable(f"GitHub did not return one {what} download location")
         return locations[0]
 
     async def page(

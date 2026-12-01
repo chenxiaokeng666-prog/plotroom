@@ -41,6 +41,7 @@ from plotroom.core.github import (
     save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, GateVerdict, evaluate_gate
 from plotroom.core.next_items import Item
@@ -825,6 +826,19 @@ class Ledger:
         if self.github_repository is None:
             raise LedgerError("unavailable", "no GitHub repository is configured")
         return await self._store.read_pulls(self.github_repository, state, offset, limit)
+
+    async def read_job_log(self, role: str, job: int) -> dict[str, Any]:
+        """The kept log of one failing main CI job, as stored by the red-main report."""
+        if _check_role(role) not in PULL_READERS:
+            raise LedgerError("forbidden", "only the clerk and orchestrator may read job logs")
+        if not 0 < job <= 2**63 - 1:
+            raise LedgerError("invalid", "job must be a positive integer")
+        if self.github_repository is None:
+            raise LedgerError("unavailable", "no GitHub repository is configured")
+        kept = await self._store.github_resource(self.github_repository, JOB_LOGS, str(job))
+        if kept is None:
+            raise LedgerError("not_found", "no log is kept for that job")
+        return kept.attributes
 
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int

@@ -1,5 +1,5 @@
 ---
-title: 'One call lists the project's PRs'
+title: "One call lists the project's PRs"
 type: feature
 ticket: '10'
 created: '2026-11-30'
