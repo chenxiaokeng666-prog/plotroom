@@ -43,7 +43,7 @@ context: ['AGENTS.md']
 
 | Item | Before | Now |
 |---|---|---|
-| Token that reads a private repository; App permissions | App list complete; the PAT list lacked Commit statuses and Deployments and named no private-repository rule or env var example | PAT list, env var name and `commit_statuses_unreadable` consequence in README and `features.md` (gap filled) |
+| Token that reads a private repository; App permissions | App list complete; the PAT advice was incomplete and named no private-repository rule or env var example | Classic token (`repo`) or App for a private repository, since a fine-grained token cannot read its check runs (the 0.1.1 trial's finding and epic 2's decision), the env var name, and the `checks_unreadable` and `commit_statuses_unreadable` consequences (gap filled) |
 | `connect --existing-local` in `--help` and the snippets | Snippets already used it; `--help` suppressed it | Help text added; test (gap filled) |
 | `lane_ready` needs the PR open at that head | A precondition sentence only | README and `features.md` say so and describe the new refusal (#308) (gap filled) |
 | Fixed local tokens file and what `token issue` writes | Already in README step 4 | Added that the path is fixed and `--no-local` skips it |

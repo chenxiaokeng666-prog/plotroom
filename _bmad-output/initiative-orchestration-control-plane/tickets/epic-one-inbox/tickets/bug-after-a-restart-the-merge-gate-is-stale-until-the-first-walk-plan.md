@@ -48,7 +48,7 @@ context: ['AGENTS.md']
 
 - `checks_stale` after a restart is read from the code, not reproduced: the details pass that follows the first poll refreshes the active PRs' checks (oldest first, 17 a poll), so the evidence is fresh a pass later. The restart's full walk now delays that pass by the walk's length; the backfill no longer delays the next poll. No separate change was made for checks.
 - The backfill shares a quarter of `max_age` (half a poll interval) across its reads, as the job-log reads do; what the window leaves waits for the next poll.
-- Changed from #281: the merger read no longer stops at PRs updated in the last 14 days, because #307's Verify line asks for older PRs' mergers and the bounded rate now finishes the history. Each PR still costs at most 5 reads. The one-line revert is the \`merged_by IS NULL\` condition in \`PENDING_MERGE_SHAS\`.
+- Changed from #281: the merger read no longer stops at PRs updated in the last 14 days, because #307's Verify line asks for older PRs' mergers and the bounded rate now finishes the history. Each PR still costs at most 5 reads. The one-line revert is the `merged_by IS NULL` condition in `PENDING_MERGE_SHAS`.
 
 ## Verification
 
