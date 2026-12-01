@@ -25,3 +25,7 @@ Verify: On a fixture 1,200-line job log, ci_log returns the page holding the fir
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/309
