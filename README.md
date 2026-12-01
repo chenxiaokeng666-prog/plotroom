@@ -1,34 +1,22 @@
 # Plotroom
 
-**One shared board for all your Claude Code and Codex sessions.**
+**Run a team of coding agents on one repo without them stepping on each other.**
 
 [![PyPI](https://img.shields.io/pypi/v/plotroom)](https://pypi.org/project/plotroom/)
 [![Python 3.14](https://img.shields.io/badge/python-3.14-blue)](https://pypi.org/project/plotroom/)
 [![CI](https://github.com/mgd43b/plotroom/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mgd43b/plotroom/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/pypi/l/plotroom)](LICENSE)
 
-Running several coding agents on one project? Plotroom is an MCP server they all connect to. It
-keeps one ledger for the project: who owns which lane, which files each lane has claimed, what
-needs attention next, whether a PR is safe to merge, and what still has to happen after it
-merges. The state lives in the ledger, not in any chat, so it survives compaction, restarts and
-new sessions.
+Plotroom is an MCP server that every Claude Code and Codex session on a project connects to. It
+gives them one ledger: who owns which lane, which files each lane has claimed, what needs
+attention next, whether a PR is safe to merge, and what still has to happen after it does. The
+ledger lives outside every chat, so none of it is lost to compaction, a restart or a new session.
 
-```mermaid
-flowchart LR
-    you(["You"]) -->|decisions, goals| orch
-    subgraph sessions ["Your coding sessions"]
-        orch["Orchestrator<br/>Claude Code"]
-        w1["Worker<br/>Claude Code"]
-        w2["Worker<br/>Codex"]
-    end
-    orch <-->|MCP| ledger
-    w1 <-->|MCP| ledger
-    w2 <-->|MCP| ledger
-    ledger[("Plotroom ledger<br/>lanes · claims · next · merge gate")]
-    github["GitHub<br/>PRs · checks · CI · issues"] -->|polled| ledger
-```
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mgd43b/plotroom/main/docs/assets/hero.svg" width="100%" alt="Three coding sessions connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's next() call returns a claim_overlap item before either PR exists. The ledger also shows the lanes, a MERGE verdict for PR #12, the human's decision kept word for word, and a post-merge checklist that keeps the lane open.">
+</p>
 
-**[Quick start →](#quick-start)** · Runs locally with no accounts. GitHub reads are optional.
+**[Quick start →](#quick-start)** Runs locally with no accounts, and GitHub reads are optional.
 
 ## The problem
 
