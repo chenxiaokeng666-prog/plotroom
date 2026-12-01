@@ -25,7 +25,7 @@ The release workflow's finalize step only tags and publishes when the merged Rel
 
 1. Release PR #295 (0.1.2) merged at `45c02dc`.
 2. Before finalize ran, README PR #297 merged at `bed4551`.
-3. Main's CI run on `45c02dc` was canceled by the CI concurrency group when `bed4551`'s run started, so `45c02dc` never had a green push run.
+3. Main's CI run on `45c02dc` (46672330845) was still pending in the `ci-refs/heads/main` concurrency group, with no jobs started, and GitHub replaced it when `bed4551`'s run queued, so `45c02dc` never had a green push run. `cancel-in-progress` applies only to pull requests, so this was the pending-run replacement, not a cancellation of a running job.
 4. Finalize requires `reviewed_sha` to equal the dispatch commit (main's tip) and the release PR's merge commit to equal `reviewed_sha`. Both can't hold, so finalize could not run.
 5. Workaround used on 2026-12-01: GitHub release and tag `v0.1.2` created by hand at `bed4551`, #295 relabeled `autorelease: tagged`, then `release.yml` with `publish=true` (run 46676467215).
 
@@ -33,14 +33,14 @@ Expected: 0.1.2 finalizes at its release commit, or the docs-only merge waits un
 
 ## Cause Hypothesis
 
-The release tooling treats "the reviewed commit is main's current tip" as an invariant for every build and finalize path, and nothing holds merges while a release PR is merged but not finalized. The main CI concurrency group also cancels the release commit's own run when a newer commit lands.
+Two separate causes. First, the release tooling treats "the reviewed commit is main's current tip" as an invariant for every build and finalize path, and nothing holds merges while a release PR is merged but not finalized. Second, main's CI concurrency group keeps only one pending run, so a release commit whose run is still waiting loses that run when a newer commit lands.
 
 ## Acceptance Criteria
 
 1. **A release can finalize after a merge lands on main**
    **Given** a merged Release Please PR and a later merge to main before finalize
    **When** the owner finalizes the release
-   **Then** it is tagged, released and published at a reviewed commit with green CI, or the later merge is held until finalize finishes, and either way the owner needs no manual tag
+   **Then** the release tag points at the release PR's exact merge commit, that commit has a green CI run, the GitHub release uses that tag and the published artifacts are built from that commit; or the later merge is held until finalize finishes. Either way the owner needs no manual tag
 2. **Tests cover the condition found and fixed**
    **Given** the test suite
    **When** it runs

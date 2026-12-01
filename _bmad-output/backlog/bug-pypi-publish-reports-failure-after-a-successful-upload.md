@@ -19,7 +19,7 @@ tracker_status: backlog
 
 ## Description
 
-The release workflow's PyPI job uploads the wheel and source archive, then immediately checks PyPI for the verified distribution set and fails when PyPI has not yet listed them. The files are on PyPI, and rerunning the failed job passes. Each release so far has needed that rerun, so a successful publish looks like a failed one until someone checks.
+The release workflow's PyPI job uploads the wheel and source archive, then checks PyPI for the verified distribution set and fails when PyPI has not listed them within its retry window. The files are on PyPI, and rerunning the failed job passes. Each release so far has needed that rerun, so a successful publish looks like a failed one until someone checks.
 
 ## Reproduction
 
@@ -32,7 +32,7 @@ Expected: the job passes once PyPI lists the uploaded files, and fails only when
 
 ## Cause Hypothesis
 
-The verification reads PyPI's index once, right after the upload, and PyPI's index and JSON API lag the upload by some time.
+`verify_pypi` polls PyPI's JSON API while files are missing: six attempts, five seconds apart, so a window of about 30 seconds. Both release runs used that loop, so PyPI's listing lagged the upload by longer than that window.
 
 ## Acceptance Criteria
 
