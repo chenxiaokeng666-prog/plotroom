@@ -1,0 +1,30 @@
+# Write-list: findings from the 0.1.2 trial (branch tree/trial-0.1.2-findings)
+
+Status: HELD, waiting for mgd43b's go-ahead. Nothing below has been done on GitHub, except the two completions noted at the end.
+
+Source: a rerun of the trial on 0.1.2 (the PyPI wheel) on a private repository, 2026-12-01.
+
+## Creates
+| # | Entry | Type | Title | Parent | Blocked by | Labels |
+|---|---|---|---|---|---|---|
+| 1 | 9.14 | bug | Red-main excerpts show post-job cleanup instead of the failure | #9 | #281 | bug, backlog, risk:medium, P2 |
+| 2 | 9.15 | story | Open a failing job's log at the failure | #9 | new 9.14 | story, backlog, risk:low |
+| 3 | 2.24 | bug | After a restart the merge gate is stale until the first walk, and old merge facts fill slowly | #2 | #273 | bug, backlog, risk:low |
+| 4 | backlog 3 | bug | lane_ready refusal hides that the projection is behind | none | none | bug, backlog, risk:low, P3 |
+
+Milestone "Orchestration control plane" for 1-3; none for 4.
+
+## Relations
+- #110 (9.3, the pilot) also blocked by new 9.14.
+- #112 (9.5, epic 9's sweep) also blocked by new 9.14 and new 9.15.
+
+## Body edits
+| Issue | What changed |
+|---|---|
+| #110 | `after` gains 14 |
+| #112 | `after` gains 14 and 15 |
+| #283 | Notes: document that a CI policy job stays out of flake candidates only when `ignore_checks` names it |
+
+## Already done (verified completions, standing delegation)
+- #274 closed as completed: the live 1Password check passed in the trial (one approval per start, no wrapper).
+- #279: live evidence comment added (merger, merge commit and auto-merge matched GitHub on three real merges).

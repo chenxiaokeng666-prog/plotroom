@@ -1,0 +1,24 @@
+---
+id: 15
+type: story
+title: "Open a failing job's log at the failure"
+parent: epic-clerk-migration
+covers: [R5]
+after: [14]
+hitl: false
+risk: low
+---
+
+# Open a failing job's log at the failure
+
+## Description
+
+ci_log pages a kept job log 90 lines at a time from the start, so finding a failure in a 1,200-line log means paging through it. ci_log can start at the failing step or the first error line, and the main_red item names the root-cause job and its failing tests where the logs show them. Found in a trial of 0.1.2 on a private repository (2026-12-01).
+
+## Requirements
+
+Verify: On a fixture 1,200-line job log, ci_log returns the page holding the first error line in one call, and the main_red item for a run with 11 failing jobs names the failing step of each job it lists.
+
+## References
+
+- parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md

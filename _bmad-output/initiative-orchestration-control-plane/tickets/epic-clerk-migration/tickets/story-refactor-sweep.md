@@ -3,7 +3,7 @@ id: 5
 type: story
 title: "Refactor sweep"
 parent: epic-clerk-migration
-after: [1, 2, 3, 4, 9, 10, 11, 12, 13]
+after: [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15]
 hitl: false
 risk: low
 tracker_id: "112"
