@@ -1,6 +1,6 @@
 # Write-list: tree pass 2026-11-30, findings from the 0.1.1 trial (branch tree/trial-findings)
 
-Status: HELD, waiting for mgd43b's go-ahead. Nothing below has been done on GitHub.
+Status: PUBLISHED 2026-11-30 on mgd43b's go-ahead "Yes, publish". Created #271-#283 in the order below, then parents, blocked-by relations and the #2, #9, #110 and #112 body edits; each checked on GitHub afterward.
 
 Source: a trial of Plotroom 0.1.1 on a private repository, reported 2026-11-30 and checked against the code on main fa26935.
 mgd43b's decisions, recorded in epic 2's and epic 9's Notes: "Allow classic token" (R2), "Plan it now" (R12), "Add to epic 9" (R3-R6).

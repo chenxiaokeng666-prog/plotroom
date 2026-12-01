@@ -8,6 +8,9 @@ after: [13]
 refined: false
 hitl: false
 risk: high
+tracker_id: "275"
+remote: "https://github.com/mgd43b/plotroom/issues/275"
+tracker_status: backlog
 ---
 
 # Overlap stays unreadable when main is far past a PR's merge base

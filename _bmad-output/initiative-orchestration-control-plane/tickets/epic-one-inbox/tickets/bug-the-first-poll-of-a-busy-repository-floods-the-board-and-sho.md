@@ -8,6 +8,9 @@ after: [2]
 refined: false
 hitl: false
 risk: medium
+tracker_id: "273"
+remote: "https://github.com/mgd43b/plotroom/issues/273"
+tracker_status: backlog
 ---
 
 # The first poll of a busy repository floods the board and shows no progress

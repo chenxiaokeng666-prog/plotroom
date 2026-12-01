@@ -7,6 +7,9 @@ covers: [R3]
 after: [2.21]
 hitl: false
 risk: low
+tracker_id: "279"
+remote: "https://github.com/mgd43b/plotroom/issues/279"
+tracker_status: backlog
 ---
 
 # Merge records with the merger and auto-merge

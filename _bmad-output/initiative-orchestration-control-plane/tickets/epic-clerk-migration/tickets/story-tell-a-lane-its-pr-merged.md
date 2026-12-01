@@ -7,6 +7,9 @@ covers: [R6]
 after: [3.6, 3.7, 9]
 hitl: false
 risk: medium
+tracker_id: "282"
+remote: "https://github.com/mgd43b/plotroom/issues/282"
+tracker_status: backlog
 ---
 
 # Tell a lane its PR merged

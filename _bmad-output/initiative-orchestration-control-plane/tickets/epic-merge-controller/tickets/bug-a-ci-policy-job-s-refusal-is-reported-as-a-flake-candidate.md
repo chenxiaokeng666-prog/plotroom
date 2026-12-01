@@ -8,6 +8,9 @@ after: [6]
 refined: false
 hitl: false
 risk: low
+tracker_id: "276"
+remote: "https://github.com/mgd43b/plotroom/issues/276"
+tracker_status: backlog
 ---
 
 # A CI policy job's refusal is reported as a flake candidate

@@ -8,6 +8,9 @@ after: [5]
 refined: false
 hitl: false
 risk: low
+tracker_id: "277"
+remote: "https://github.com/mgd43b/plotroom/issues/277"
+tracker_status: backlog
 ---
 
 # merge_refusal items open and close repeatedly for one open PR

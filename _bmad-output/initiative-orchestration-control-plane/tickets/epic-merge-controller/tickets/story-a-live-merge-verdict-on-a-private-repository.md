@@ -7,6 +7,9 @@ covers: [R1, R2, R3]
 after: [21, 22, 23, 2.20]
 hitl: true
 risk: medium
+tracker_id: "278"
+remote: "https://github.com/mgd43b/plotroom/issues/278"
+tracker_status: backlog
 ---
 
 # A live MERGE verdict on a private repository

@@ -8,6 +8,9 @@ after: [2]
 refined: false
 hitl: false
 risk: medium
+tracker_id: "271"
+remote: "https://github.com/mgd43b/plotroom/issues/271"
+tracker_status: backlog
 ---
 
 # A refused GitHub read is easy to miss and does not say why

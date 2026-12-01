@@ -7,6 +7,9 @@ covers: [R6]
 after: [9, 10, 11, 12, 2.20, 2.21, 2.22, 2.23, 4.21, 4.22, 4.23]
 hitl: true
 risk: low
+tracker_id: "283"
+remote: "https://github.com/mgd43b/plotroom/issues/283"
+tracker_status: backlog
 ---
 
 # Setup and client documentation from the 0.1.1 trial

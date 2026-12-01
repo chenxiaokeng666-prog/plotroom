@@ -8,6 +8,9 @@ after: [2]
 refined: false
 hitl: false
 risk: low
+tracker_id: "272"
+remote: "https://github.com/mgd43b/plotroom/issues/272"
+tracker_status: backlog
 ---
 
 # Recently merged PRs wait a long time for their merge commit

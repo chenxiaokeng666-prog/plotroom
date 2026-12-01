@@ -7,6 +7,9 @@ covers: [R12]
 after: [2, 6]
 hitl: true
 risk: medium
+tracker_id: "274"
+remote: "https://github.com/mgd43b/plotroom/issues/274"
+tracker_status: backlog
 ---
 
 # Name the GitHub credential by a secret-manager reference
