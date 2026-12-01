@@ -25,3 +25,7 @@ Verify: A fixture red run on main opens one item with the run, jobs, tests and a
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/290

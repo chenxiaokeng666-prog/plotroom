@@ -25,3 +25,7 @@ Verify: For a fixture merge of a Codex lane's PR and a Claude lane's PR, each wo
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/290
