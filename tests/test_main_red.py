@@ -516,3 +516,25 @@ def test_log_pages_fit_even_a_tiny_budget_and_read_back_whole(budget: int) -> No
         assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= budget
     joined = "".join(segment for page in pages for segment in page["lines"])
     assert joined == "€" * 2500 + "short" + "y" * 300
+
+
+async def test_an_acknowledged_report_is_not_reopened_by_later_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        down = httpx.MockTransport(lambda _request: httpx.Response(500))
+        async with httpx.AsyncClient(transport=down) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert item.context["jobs"][0]["log_kept"] is False
+        await ledger.execute("orchestrator", "ack", "ack-main-red", {"item": item.id})
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        _, visible = await ledger.read_next("orchestrator", 0, 50)
+        open_items = [row for row in visible if row.kind == MAIN_RED and row.state == "open"]
+        assert open_items == []
+    finally:
+        await ledger.stop()
+        await store.close()

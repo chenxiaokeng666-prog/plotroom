@@ -198,6 +198,26 @@ async def test_rows_missing_a_merge_commit_are_read_before_rows_missing_only_a_m
 def test_the_merge_record_query_names_the_graphql_timeline_enums() -> None:
     from plotroom.adapters.github.read import PULL_MERGE_SHA_QUERY
 
-    assert (
-        "itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT]" in PULL_MERGE_SHA_QUERY
-    )
+    for name in (
+        "AUTO_MERGE_ENABLED_EVENT",
+        "AUTO_MERGE_DISABLED_EVENT",
+        "AUTO_REBASE_ENABLED_EVENT",
+        "AUTO_SQUASH_ENABLED_EVENT",
+    ):
+        assert name in PULL_MERGE_SHA_QUERY
+
+
+@pytest.mark.parametrize(
+    "kind", ["AutoMergeEnabledEvent", "AutoRebaseEnabledEvent", "AutoSquashEnabledEvent"]
+)
+async def test_auto_merge_armed_by_any_merge_method_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    async with running(tmp_path, clock) as (ledger, _):
+        await seed(ledger, 1)
+        events = timeline((kind, "arming-user"))
+        await poll_once(ledger, clock, monkeypatch, {"autoMergeTimeline": events}, [])
+        row = await ledger.pull_request(REPO, 1)
+        assert row is not None
+        assert (row.auto_merge_armed, row.auto_merge_by) == (True, "arming-user")

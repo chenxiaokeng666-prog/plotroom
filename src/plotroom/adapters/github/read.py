@@ -63,14 +63,19 @@ def _login(value: Any) -> str | None:
     return string(login) if isinstance(login, str) and login else None
 
 
+AUTO_MERGE_ENABLED_EVENTS = frozenset(
+    {"AutoMergeEnabledEvent", "AutoRebaseEnabledEvent", "AutoSquashEnabledEvent"}
+)
+
+
 def _auto_merge(timeline: Row) -> tuple[bool, str | None, str | None]:
     """Whether auto-merge was armed when the pull request merged, by whom and when.
 
-    The last enable or disable event decides: enabled means armed. A pull request that never
-    had auto-merge has no events and was not armed.
+    The last enable or disable event decides: enabled, for any merge method, means armed. A
+    pull request that never had auto-merge has no events and was not armed.
     """
     nodes = rows(timeline["nodes"])
-    if not nodes or nodes[-1]["__typename"] != "AutoMergeEnabledEvent":
+    if not nodes or nodes[-1]["__typename"] not in AUTO_MERGE_ENABLED_EVENTS:
         return False, None, None
     event = nodes[-1]
     return (
@@ -548,11 +553,19 @@ query PullMergeSha($owner: String!, $name: String!, $number: Int!) {
       mergeCommit { oid }
       mergedBy { login }
       autoMergeTimeline: timelineItems(
-        last: 10, itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT]
+        last: 10
+        itemTypes: [
+          AUTO_MERGE_ENABLED_EVENT
+          AUTO_REBASE_ENABLED_EVENT
+          AUTO_SQUASH_ENABLED_EVENT
+          AUTO_MERGE_DISABLED_EVENT
+        ]
       ) {
         nodes {
           __typename
           ... on AutoMergeEnabledEvent { createdAt actor { login } }
+          ... on AutoRebaseEnabledEvent { createdAt actor { login } }
+          ... on AutoSquashEnabledEvent { createdAt actor { login } }
           ... on AutoMergeDisabledEvent { createdAt actor { login } }
         }
       }

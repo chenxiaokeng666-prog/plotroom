@@ -177,8 +177,8 @@ async def report_red_main(
     report_id = f"{repository}:{key}:{await _episode(uow, repository, key)}"
     reported = await uow.find_event("core", MAIN_RED_REPORTED, report_id)
     active = await uow.active_item(MAIN_RED, key)
-    if reported is not None and active is None:
-        return  # reported and since acknowledged: later evidence does not reopen it
+    if reported is not None and (active is None or active.state != "open"):
+        return  # reported and since acknowledged (snoozed): later evidence does not reopen it
     context: dict[str, Any] = {
         "repository": repository,
         "run": run.fields["id"],
