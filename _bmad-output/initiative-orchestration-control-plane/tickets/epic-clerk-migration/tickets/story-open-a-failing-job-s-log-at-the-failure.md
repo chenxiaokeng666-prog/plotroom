@@ -17,7 +17,7 @@ ci_log pages a kept job log 90 lines at a time from the start, so finding a fail
 
 ## Requirements
 
-Verify: On a fixture 1,200-line job log, ci_log returns the page holding the first error line in one call, and the main_red item for a run with 11 failing jobs names the failing step of each job it lists.
+Verify: On a fixture 1,200-line job log, ci_log returns the page holding the first error line in one call. For a fixture run with 11 failing jobs whose logs identify one root-cause job and its failing tests, the main_red item names that root-cause job and those test ids, as well as each listed job's failing step.
 
 ## References
 
