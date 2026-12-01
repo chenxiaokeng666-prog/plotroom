@@ -8,6 +8,7 @@ from typing import Any
 
 from fakes import FixedClock
 from plotroom.adapters.store_sqlite import SqliteStore
+from plotroom.app.config import load_config
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.core.actions import SWITCHBOARD_SEND, Action
 from plotroom.core.catalog import build_catalog
@@ -166,3 +167,14 @@ async def test_a_pull_request_outside_any_lane_tells_no_one(tmp_path: Path) -> N
         await poll(ledger, observed("loose", 5, "merged", MERGE_SHA))
         assert await run_all(ledger, clock, []) == 0
         assert await unrouted_items(ledger) == []
+
+
+def test_the_documented_configuration_loads_with_both_routes(tmp_path: Path) -> None:
+    text = (Path(__file__).parent.parent / "docs" / "lane-merge-notices.md").read_text()
+    block = text.split("```toml\n", 1)[1].split("```", 1)[0]
+    (tmp_path / "plotroom.toml").write_text(f'data_dir = "data"\n\n{block}')
+    config = load_config(tmp_path / "plotroom.toml", {})
+    assert config.delivery_routes["example"] == {
+        "codex-worker": DeliveryRoute("switchboard", "codex-worker"),
+        "claude-worker": DeliveryRoute("claude", "22222222-2222-4222-8222-222222222222"),
+    }
