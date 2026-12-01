@@ -69,6 +69,9 @@ hold is not in force:
    starts no workflow. A hold that cannot end, such as a release commit that is red and needs a fix
    PR, is cleared by the owner removing the `autorelease: pending` label from the merged release PR
    or cancelling the run, or bypassed with the ruleset bypass.
+   Known gap: a PR whose gate was already green stays mergeable when a standalone `publish` or
+   recovery run starts, because that moves neither main nor the PR (finalize follows a merge, which
+   puts every PR behind). Pause auto-merge or merging while such a run is live.
 
 It reads the pull request's live state with one GraphQL query (commits and their Kody runs), a
 second one for merged pending release PRs, the release runs, the file lists and the compare endpoint, and **fails closed**: an API error, a list longer than one

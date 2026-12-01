@@ -57,7 +57,7 @@ RELEASE_FILES = frozenset(
 )
 PENDING_LABEL = "autorelease: pending"
 RELEASE_WORKFLOW = "release.yml"
-RELEASE_RUNS = 30  # the newest dispatch runs read; a live finalize or publish is among them
+LIVE_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")  # not completed
 RELEASE_TITLE = re.compile(r"^Release (finalize|publish)\b")
 VERSION = r'"\d+\.\d+\.\d+"'
 VERSION_LINE = re.compile(rf"^[+-]version = {VERSION}$")
@@ -384,7 +384,7 @@ def release_please_only(
                 return False
         found += len(entries)
         if len(entries) < PAGE:
-            return bool(seen)
+            return seen == RELEASE_FILES
         if found >= FILES_MAX:
             raise GateError(f"more than {FILES_MAX} changed files; refusing to guess")
     raise GateError("too many file pages; refusing to guess")
@@ -409,19 +409,27 @@ def release_hold(graphql: GraphQL, rest: Rest, owner: str, name: str) -> list[st
                 f"'{PENDING_LABEL}', and the release must be finalized and published from main's "
                 "tip before anything else merges; wait for the release workflow"
             )
-    runs = _mapping(
-        rest(
-            f"/repos/{owner}/{name}/actions/workflows/{RELEASE_WORKFLOW}/runs"
-            f"?branch=main&event=workflow_dispatch&per_page={RELEASE_RUNS}"
-        ),
-        "release runs",
-    ).get("workflow_runs")
-    if not isinstance(runs, list):
-        raise GateError("unexpected GitHub answer for the release runs")
-    for item in cast("list[Any]", runs):
-        run = _mapping(item, "release run")
+    live: dict[Any, Mapping[str, Any]] = {}
+    for status in LIVE_STATUSES:
+        answer = _mapping(
+            rest(
+                f"/repos/{owner}/{name}/actions/workflows/{RELEASE_WORKFLOW}/runs"
+                f"?branch=main&event=workflow_dispatch&status={status}&per_page={PAGE}"
+            ),
+            "release runs",
+        )
+        runs = answer.get("workflow_runs")
+        if not isinstance(runs, list):
+            raise GateError("unexpected GitHub answer for the release runs")
+        listed = cast("list[Any]", runs)
+        if answer.get("total_count", len(listed)) != len(listed):
+            raise GateError(f"more than {PAGE} {status} release runs; refusing to guess")
+        for item in listed:
+            run = _mapping(item, "release run")
+            live[run.get("id")] = run
+    for run in live.values():
         title = run.get("display_title")
-        if run.get("status") != "completed" and isinstance(title, str) and RELEASE_TITLE.match(title):
+        if isinstance(title, str) and RELEASE_TITLE.match(title):
             reasons.append(
                 f"main is held for the running release ('{title}', run {run.get('id')}): it is "
                 "built from main's tip; wait for the release workflow to end"

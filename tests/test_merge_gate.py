@@ -119,7 +119,8 @@ class Fake:
         self.paths.append(path)
         route = path.split("?")[0]
         if route == RELEASE_RUNS and route not in self.rest_answers:
-            return {"workflow_runs": self.release_runs}
+            status = path.split("status=")[1].split("&")[0]  # GitHub filters by status itself
+            return {"workflow_runs": [r for r in self.release_runs if r["status"] == status]}
         if route == "/repos/o/r/pulls/7" and route not in self.rest_answers:
             return {"head": {"sha": self.head}, "base": {"sha": BASE}}
         answer = self.rest_answers[route]
@@ -469,6 +470,14 @@ def test_release_exemption_needs_the_exact_branch_in_this_repository(
     assert "wait for Kody" in reasons[0]
 
 
+def test_release_exemption_needs_all_four_release_files(gate: Any) -> None:
+    for kept in (["CHANGELOG.md"], ["CHANGELOG.md", "pyproject.toml"]):
+        files = [f for f in release_files() if f["filename"] in kept]
+        reasons = judge(gate, release_fake(files))
+        assert len(reasons) == 1
+        assert "wait for Kody" in reasons[0]
+
+
 @pytest.mark.parametrize(
     "files",
     [
@@ -621,6 +630,21 @@ def test_an_unreadable_hold_fails_closed(gate: Any, bad: Any) -> None:
     fake = reviewed_fake()
     fake.hold = bad
     with pytest.raises(gate.GateError):
+        judge(gate, fake)
+
+
+def test_every_live_status_is_read_and_a_long_listing_fails_closed(gate: Any) -> None:
+    fake = reviewed_fake()
+    fake.release_runs = [run_row("Release publish", "queued")]
+    assert len(judge(gate, fake)) == 1  # the same run seen under every status counts once
+    statuses = [p.split("status=")[1].split("&")[0] for p in fake.paths if "release.yml" in p]
+    assert statuses == list(gate.LIVE_STATUSES)
+    fake = reviewed_fake()
+    fake.rest_answers[RELEASE_RUNS] = {
+        "total_count": 101,
+        "workflow_runs": [run_row("x", "queued")],
+    }
+    with pytest.raises(gate.GateError, match="refusing to guess"):
         judge(gate, fake)
 
 
