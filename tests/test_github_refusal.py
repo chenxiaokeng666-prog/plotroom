@@ -23,9 +23,11 @@ from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
+from plotroom.core.envelope import ok
 from plotroom.core.events import format_time
 from plotroom.core.github import GitHubSummary, PullRequest
 from plotroom.core.github_projection import CHECKS, COMMIT_STATUSES, GitHubRecord, GitHubResource
+from plotroom.core.lanes import Lane
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, evaluate_gate
 from plotroom.core.snapshot import estimate_tokens, render_snapshot
@@ -44,11 +46,13 @@ class Provider:
     checks: int = 200
     statuses: int = 200
     headers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+    # When set, only reads of this commit are refused.
+    only: str = ""
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         for suffix, code in (("/check-runs", self.checks), ("/statuses", self.statuses)):
-            if path.endswith(suffix) and code != 200:
+            if path.endswith(suffix) and code != 200 and self.only in path:
                 return httpx.Response(
                     code,
                     headers=self.headers,
@@ -269,6 +273,48 @@ async def test_a_rate_limit_is_not_a_refusal(
     assert "unreadable" not in (await harness.board())["github"]
 
 
+async def test_a_rate_limited_read_drops_the_recorded_refusal(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    harness.provider.only = FIRST
+    harness.provider.checks = 403
+    await harness.poll()
+    assert (await harness.board())["github"]["unreadable"]
+
+    harness.provider.headers = {"Retry-After": "1"}
+    await harness.poll()
+
+    checks = await harness.ledger.github_resource(REPO, CHECKS, FIRST)
+    assert checks is not None
+    assert not checks.complete
+    assert checks.attributes.get("refused") is None
+    assert "unreadable" not in (await harness.board())["github"]
+    assert len(refusals(caplog)) == 1
+
+
+async def test_a_refusal_on_one_scope_survives_a_good_read_of_another(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    harness.provider.only = MAIN_SHA
+    harness.provider.checks = 403
+    await harness.poll()
+    await harness.poll()
+
+    good = await harness.ledger.github_resource(REPO, CHECKS, FIRST)
+    assert good is not None
+    assert good.complete
+    # One warning in total, though the readable head sits between refused passes.
+    assert len(refusals(caplog)) == 1
+    [entry] = (await harness.board())["github"]["unreadable"]
+    assert (entry["resource"], entry["status"]) == (CHECKS, 403)
+
+    # Nobody re-observed the refusal for a while, so the snapshot stops reporting it.
+    harness.clock.advance(16 * 60)
+    assert "unreadable" not in (await harness.board())["github"]
+
+
 async def test_a_read_raises_a_refusal_for_401_and_403_only() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(int(request.url.params["code"]))
@@ -347,7 +393,7 @@ async def test_snapshot_lists_a_bounded_deduplicated_newest_first_unreadable_sum
     ledger = Ledger(
         store,
         build_catalog(),
-        FixedClock(),
+        FixedClock(NOW),
         github_repository=REPO,
         merge_gate_policy=GatePolicy(1),
     )
@@ -355,23 +401,13 @@ async def test_snapshot_lists_a_bounded_deduplicated_newest_first_unreadable_sum
     try:
         async with store.transaction() as tx:
             for index in range(30):
-                stamp = format_time(NOW - timedelta(minutes=30 - index))
+                stamp = format_time(NOW - timedelta(seconds=300 - index))
                 await tx.save_github_resource(
-                    REPO,
-                    f"resource_{index:02}",
-                    "",
-                    replace(refused(403, as_of=stamp), generation=1),
+                    REPO, f"resource_{index:02}", "", refused(403, as_of=stamp)
                 )
             # The same resource and status on many scopes is one entry.
             for scope in ("a", "b", "c"):
                 await tx.save_github_resource(REPO, CHECKS, scope, refused(403, as_of=AS_OF))
-            # A refusal that a newer read of the same resource superseded is not listed.
-            await tx.save_github_resource(
-                REPO, "superseded", "old", refused(403, as_of="2026-11-23T10:00:00Z")
-            )
-            await tx.save_github_resource(
-                REPO, "superseded", "new", GitHubResource((), as_of="2026-11-23T10:05:00Z")
-            )
         (cursor, items, lanes, details), github, *_ = await ledger.snapshot_observation("clerk")
         assert isinstance(github, GitHubSummary)
         assert len(github.unreadable) == 8
@@ -379,17 +415,71 @@ async def test_snapshot_lists_a_bounded_deduplicated_newest_first_unreadable_sum
         assert [entry["resource"] for entry in github.unreadable[1:]] == [
             f"resource_{index:02}" for index in range(29, 22, -1)
         ]
-        assert "superseded" not in {entry["resource"] for entry in github.unreadable}
+        assert all(set(entry) == {"resource", "status", "reason"} for entry in github.unreadable)
 
         for budget in (400, 200, 120):
             board = render_snapshot(
                 "demo", cursor, items, lanes, budget, lane_details=details, github=github
             )
-            assert estimate_tokens(json.dumps(board, indent=2)) <= budget
-            listed = board["github"].get("unreadable", [])
-            assert len(listed) <= 8
+            assert estimate_tokens(json.dumps(ok(board), indent=2)) <= budget
+            assert len(board["github"].get("unreadable", [])) <= 8
         full = render_snapshot("demo", cursor, items, lanes, 4000, github=github)
         assert len(full["github"]["unreadable"]) == 8
     finally:
         await ledger.stop()
         await store.close()
+
+
+async def test_a_refusal_that_is_no_longer_reobserved_ages_out(tmp_path: Path) -> None:
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(
+        store,
+        build_catalog(),
+        FixedClock(NOW),
+        github_repository=REPO,
+        merge_gate_policy=GatePolicy(1),
+    )
+    ledger.start()
+    try:
+        async with store.transaction() as tx:
+            await tx.save_github_resource(REPO, CHECKS, "fresh", refused(403, as_of=AS_OF))
+            old = format_time(NOW - timedelta(minutes=16))
+            await tx.save_github_resource(REPO, "review_threads", "old", refused(401, as_of=old))
+        _, github, *_ = await ledger.snapshot_observation("clerk")
+        assert isinstance(github, GitHubSummary)
+        assert [entry["resource"] for entry in github.unreadable] == [CHECKS]
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def test_refusals_only_take_the_budget_the_lanes_leave() -> None:
+    lane = Lane("lane", "fixture", (), "demo")
+    counts = {"active": 1}
+    entries = tuple(
+        {"resource": f"resource_{index}", "status": 403, "reason": CHECKS_REASON}
+        for index in range(8)
+    )
+    base = GitHubSummary(0, None)
+    plain = render_snapshot("demo", 1, [], counts, 4000, lane_details=[lane], github=base)
+    # The lane fits with a little slack (its paging marker is counted while it is added);
+    # the refusals neither displace it nor raise.
+    budget = estimate_tokens(json.dumps(ok(plain), indent=2)) + 15
+    tight = render_snapshot(
+        "demo", 1, [], counts, budget, lane_details=[lane], github=replace(base, unreadable=entries)
+    )
+    assert tight["lane_details"] == plain["lane_details"]
+    assert "unreadable" not in tight["github"]
+    roomy = render_snapshot(
+        "demo",
+        1,
+        [],
+        counts,
+        budget + 100,
+        lane_details=[lane],
+        github=replace(base, unreadable=entries),
+    )
+    assert roomy["lane_details"] == plain["lane_details"]
+    assert 1 <= len(roomy["github"]["unreadable"]) < 8
+    assert estimate_tokens(json.dumps(ok(roomy), indent=2)) <= budget + 100

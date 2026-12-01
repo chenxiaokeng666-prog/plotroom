@@ -3,7 +3,7 @@ title: 'A refused GitHub read is easy to miss and does not say why (#271)'
 type: bugfix
 ticket: '20'
 created: '2026-11-30'
-status: in-review
+status: built
 baseline_revision: 'fb440a6d8c38583a3b1827376a351e13b2d3003c'
 route: full
 route_source: auto
@@ -75,9 +75,22 @@ context: []
 
 ## Implementation Notes
 
+A 500 after a recorded 403 clears the refusal and logs the generic warning, because a server error is not a credential refusal; 401 updates the record. Standing refusals rewrite their row each poll so the snapshot keeps showing them (15-minute window).
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick lens, pass 1: 6 findings, all verified real (4 medium, 2 low), all routed to patch.
+
+| Verdict | Route | Finding and action |
+|---|---|---|
+| medium | patch | `unreadable` entries ran before the lane loop and could starve lanes and raise; moved after lanes and items, with a lane-wins budget test |
+| medium | patch | rate-limit paths left a stale `refused` attribute; `_mark_incomplete` now always clears it and the log state, with a test |
+| medium | patch | an unchanged refusal froze the row's `as_of`, and the cross-scope newer-row rule hid a standing refusal; repeats now rewrite the row, the query lists refused rows, the ledger keeps those seen within 15 minutes, with poller tests for two scopes |
+| medium | patch | log dedupe was cleared by any scope's success; now pruned only at the end of a pass with no refusal for that resource, with a test |
+| low | patch | on-demand statuses read dropped the refusal; it now carries the `refused` attribute |
+| low | patch | the plan's Verification command omitted the new test file; added |
 
 ## Design Notes
 
@@ -86,5 +99,5 @@ The refusal rides on the existing incomplete resource row (`attributes`), so it 
 ## Verification
 
 **Commands:**
-- `uv run pytest tests/test_github.py tests/test_github_app.py tests/test_github_commit_statuses.py tests/test_github_details.py tests/test_merge_gate_rule1.py tests/test_merge_gate_rule2.py` -- expected: all pass (no xdist here, so one process)
+- `uv run pytest tests/test_github.py tests/test_github_refusal.py tests/test_github_app.py tests/test_github_commit_statuses.py tests/test_github_details.py tests/test_merge_gate_rule1.py tests/test_merge_gate_rule2.py` -- expected: all pass (no xdist here, so one process)
 - `uv run ruff check src tests && uv run pyright` -- expected: clean

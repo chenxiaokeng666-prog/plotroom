@@ -116,14 +116,6 @@ def render_snapshot(
             board["freezes"] = {"deploy": {"reason_omitted": True}}
     if not _fits(board, budget):
         raise LedgerError("unavailable", "snapshot summary exceeds the configured token budget")
-    if github is not None and github.unreadable:
-        unreadable: list[dict[str, Any]] = []
-        cast("dict[str, Any]", board["github"])["unreadable"] = unreadable
-        for entry in github.unreadable:
-            if not _add(board, unreadable, entry, budget):
-                break
-        if not unreadable:
-            del cast("dict[str, Any]", board["github"])["unreadable"]
     if lane_details:
         for index, lane in enumerate(lane_details[lane_offset:], start=lane_offset):
             board["next_lane_offset"] = index + 1
@@ -143,6 +135,15 @@ def render_snapshot(
         if not _add(board, listed, asdict(item), budget):
             board["left_out"] += 1
             break
+    # Refusals take only the budget the lanes and items left over.
+    if github is not None and github.unreadable:
+        unreadable: list[dict[str, Any]] = []
+        cast("dict[str, Any]", board["github"])["unreadable"] = unreadable
+        for entry in github.unreadable:
+            if not _add(board, unreadable, entry, budget):
+                break
+        if not unreadable:
+            del cast("dict[str, Any]", board["github"])["unreadable"]
     return board
 
 

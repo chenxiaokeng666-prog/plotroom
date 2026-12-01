@@ -7,7 +7,7 @@ import copy
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -55,6 +55,8 @@ from plotroom.ports.store import Board, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
 _WAITING_FOR_GITHUB = "waiting for the first GitHub poll"
+# A refusal the poller has not re-observed for this long no longer shows in the snapshot.
+REFUSAL_WINDOW = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -611,13 +613,25 @@ class Ledger:
         board, github, _, _ = await self.read_snapshot(role)
         return board, github
 
+    def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:
+        """Keep only refusals the poller re-observed recently; each entry's as_of is dropped."""
+        if github is None or not github.unreadable:
+            return github
+        cutoff = format_time(self._clock.now() - REFUSAL_WINDOW)
+        current = tuple(
+            {key: value for key, value in entry.items() if key != "as_of"}
+            for entry in github.unreadable
+            if entry["as_of"] >= cutoff
+        )
+        return replace(github, unreadable=current)
+
     async def snapshot_summary(
         self, role: str, *, checklist_lane: str | None = None
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None]:
         board, github, counts, claims, freeze, _ = await self._store.read_snapshot(
             role, self.github_repository, checklist_lane=checklist_lane
         )
-        return board, github, counts, claims, freeze
+        return board, self._current_refusals(github), counts, claims, freeze
 
     async def snapshot_observation(
         self, role: str, *, checklist_lane: str | None = None
@@ -628,6 +642,7 @@ class Ledger:
             checklist_lane=checklist_lane,
             include_github_health=True,
         )
+        github = self._current_refusals(github)
         error = None
         if github is not None:
             error = _WAITING_FOR_GITHUB

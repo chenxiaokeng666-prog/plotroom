@@ -30,6 +30,8 @@ PULL_DETAIL_ATTEMPT_PREFIX = "pull_details/"
 ACTIVE_PULL_DETAIL_BUDGET = 17
 TERMINAL_PULL_DETAIL_BUDGET = 2
 MERGE_SHA_ATTEMPT_PREFIX = "pull_merge_sha/"
+MERGE_SHA_EXHAUSTED = "exhausted:"
+MAX_MERGE_SHA_ATTEMPTS = 5
 PR_OPENED = "github.pr_opened"
 PR_MERGED = "github.pr_merged"
 PR_CLOSED = "github.pr_closed"
@@ -101,19 +103,40 @@ def valid_git_sha(value: object) -> bool:
 
 
 async def apply_merge_sha_backfill(
-    uow: UnitOfWork, target: PullRequest, merge_sha: str | None, as_of: str
-) -> None:
+    uow: UnitOfWork,
+    target: PullRequest,
+    merge_sha: str | None,
+    as_of: str,
+    *,
+    exhaust: bool = True,
+) -> bool:
+    """Record one read attempt; return True when it ends the retries for this revision.
+
+    The attempt count is the cursor generation. An end state rides the watermark and names the
+    revision it was recorded for, so a PR that later changes is selected again with a fresh count.
+    A rate-limited read passes ``exhaust=False``: it is an attempt, but not evidence about the PR.
+    """
     resource = f"{MERGE_SHA_ATTEMPT_PREFIX}{target.number}"
     prior = await uow.fetch_cursor(target.repository, resource)
+    if prior is not None and prior.watermark.startswith(MERGE_SHA_EXHAUSTED):
+        generation = 1  # selected again only because the PR changed since the end state
+    else:
+        generation = prior.generation + 1 if prior else 1
+    found = valid_git_sha(merge_sha)
+    ended = exhaust and not found and generation >= MAX_MERGE_SHA_ATTEMPTS
     await uow.save_fetch_cursor(
         target.repository,
         resource,
         FetchCursor(
-            "", max(as_of, prior.as_of) if prior else as_of, prior.generation + 1 if prior else 1
+            f"{MERGE_SHA_EXHAUSTED}{target.updated_at}:{target.version}" if ended else "",
+            max(as_of, prior.as_of) if prior else as_of,
+            generation,
         ),
     )
-    if merge_sha is None or not valid_git_sha(merge_sha):
-        return
+    if ended:
+        return True
+    if not found:
+        return False
     current = await uow.pull_request(target.repository, target.number)
     if (
         current is None
@@ -122,8 +145,9 @@ async def apply_merge_sha_backfill(
         or current.merge_commit_sha is not None
         or current.head_sha != target.head_sha
     ):
-        return
+        return False
     await uow.save_pull_request(replace(current, merge_commit_sha=merge_sha), merge_sha_only=True)
+    return False
 
 
 async def apply_pull_poll(

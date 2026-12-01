@@ -48,6 +48,7 @@ from plotroom.adapters.github.read import GitHubReadClient, obj, string
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
+    MAX_MERGE_SHA_ATTEMPTS,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     FetchCursor,
@@ -154,6 +155,7 @@ class GitHubDetailPoller:
         self._ask_history_offset = 0
         # The HTTP status each resource was last refused with, so a standing refusal logs once.
         self._refused: dict[str, int] = {}
+        self._refused_this_pass: set[str] = set()
         self._junit_offset = 0
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
@@ -208,6 +210,12 @@ class GitHubDetailPoller:
             statuses = await fetch_commit_statuses(api, client, token, pull.head_sha)
         except GitHubRateLimited:
             raise
+        except GitHubRefused as exc:
+            statuses = GitHubResource(
+                (),
+                complete=False,
+                attributes={REFUSED: {"status": exc.status, "endpoint": exc.endpoint}},
+            )
         except _READ_ERRORS:
             statuses = GitHubResource((), complete=False)
         labels = await fetch_labels(api, client, token, pull)
@@ -288,7 +296,14 @@ class GitHubDetailPoller:
         retry = await self.ledger.fetch_retry(repository, DETAILS)
         try:
             token = await self.credential.token()
+            self._refused_this_pass = set()
             await self._poll_resources(client, token)
+            # Forget a refusal only once a whole pass finishes without it.
+            self._refused = {
+                resource: status
+                for resource, status in self._refused.items()
+                if resource in self._refused_this_pass
+            }
             await self._backfill_merge_shas(client, token)
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
@@ -320,15 +335,23 @@ class GitHubDetailPoller:
                 rate_limit = exc
             except (*_READ_ERRORS, TimeoutError, RecursionError):
                 pass  # Optional evidence remains pending, with no provider payload in logs.
-            await self.ledger.run(
+            exhausted = await self.ledger.run(
                 "system",
                 partial(
                     apply_merge_sha_backfill,
                     target=pull,
                     merge_sha=sha,
                     as_of=as_of,
+                    exhaust=rate_limit is None,
                 ),
             )
+            if exhausted:
+                log.warning(
+                    "No merge commit for %s#%d after %d reads; not retrying until the PR changes",
+                    self.api.repository,
+                    pull.number,
+                    MAX_MERGE_SHA_ATTEMPTS,
+                )
             if rate_limit is not None:
                 raise rate_limit
 
@@ -740,8 +763,9 @@ class GitHubDetailPoller:
         retry_issues: tuple[int, ...] = (),
         pull: PullRequest | None = None,
         refused: dict[str, Any] | None = None,
-        clear_refused: bool = False,
     ) -> None:
+        """Mark the resource incomplete; a read that did not refuse drops any recorded refusal."""
+
         async def write(uow: UnitOfWork) -> None:
             repository = self.api.repository
             if pull is not None and not await _pull_revision_current(uow, pull):
@@ -749,12 +773,12 @@ class GitHubDetailPoller:
             attributes: dict[str, Any] = (
                 {ISSUE_PAGINATION_VERIFIED: False} if resource == ISSUE_TREE else {}
             )
+            previous = await uow.github_resource(repository, resource, scope)
             if refused is not None:
                 attributes[REFUSED] = refused
-            elif clear_refused:
+            elif previous is not None and previous.attributes.get(REFUSED) is not None:
                 attributes[REFUSED] = None
             if retry_issues:
-                previous = await uow.github_resource(repository, resource, scope)
                 pending: set[int] = (
                     set(previous.attributes.get(ISSUE_RELATION_RETRY, [])) if previous else set()
                 )
@@ -773,6 +797,7 @@ class GitHubDetailPoller:
 
     def _note_refusal(self, resource: str, status: int) -> bool:
         """Record the refusal and say whether it is new enough to log."""
+        self._refused_this_pass.add(resource)
         new = self._refused.get(resource) != status
         self._refused[resource] = status
         return new
@@ -808,6 +833,7 @@ class GitHubDetailPoller:
         try:
             result = await read(previous)
         except IssueRelationshipReadError as exc:
+            self._refused.pop(resource, None)
             await self._mark_incomplete(resource, scope, pulls, retry_issues=exc.numbers)
             if isinstance(exc.cause, GitHubRateLimited):
                 raise exc.cause from exc
@@ -817,17 +843,19 @@ class GitHubDetailPoller:
             )
             return None
         except GitHubRateLimited:
+            self._refused.pop(resource, None)
             await self._mark_incomplete(resource, scope, pulls, pull=pull)
             raise
         except GitHubRefused as exc:
             self._log_refusal(resource, exc)
-            refused = {"status": exc.status, "endpoint": exc.endpoint}
-            if (
-                resource in (ISSUE_TREE, KODUS_REVIEW)
-                or previous is None
-                or previous.attributes.get(REFUSED) != refused
-            ):
-                await self._mark_incomplete(resource, scope, pulls, pull=pull, refused=refused)
+            # Rewrite a standing refusal too, so the row's as_of shows it is still observed.
+            await self._mark_incomplete(
+                resource,
+                scope,
+                pulls,
+                pull=pull,
+                refused={"status": exc.status, "endpoint": exc.endpoint},
+            )
             return None
         except _READ_ERRORS:
             self._refused.pop(resource, None)
@@ -843,17 +871,15 @@ class GitHubDetailPoller:
                 or previous.complete
                 or was_refused
             ):
-                await self._mark_incomplete(
-                    resource, scope, pulls, pull=pull, clear_refused=was_refused
-                )
+                await self._mark_incomplete(resource, scope, pulls, pull=pull)
             return None
-        self._refused.pop(resource, None)
 
         statuses = None
         if read_statuses is not None:
             try:
                 statuses = await read_statuses()
             except GitHubRateLimited:
+                self._refused.pop(COMMIT_STATUSES, None)
                 await self._mark_incomplete(COMMIT_STATUSES, scope)
                 raise
             except GitHubRefused as exc:
@@ -880,8 +906,6 @@ class GitHubDetailPoller:
                         "GitHub projection refresh failed",
                         extra={"project": self.ledger.project_id, "resource": COMMIT_STATUSES},
                     )
-            else:
-                self._refused.pop(COMMIT_STATUSES, None)
 
         async def write(uow: UnitOfWork) -> None:
             if (
