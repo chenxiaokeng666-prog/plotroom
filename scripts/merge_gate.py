@@ -57,7 +57,9 @@ RELEASE_FILES = frozenset(
 )
 PENDING_LABEL = "autorelease: pending"
 RELEASE_WORKFLOW = "release.yml"
-LIVE_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")  # not completed
+# Every status short of completed, read in the order a run moves through them, so a run that moves
+# on between two reads is still seen by the later one.
+LIVE_STATUSES = ("requested", "pending", "queued", "waiting", "in_progress")
 RELEASE_TITLE = re.compile(r"^Release (finalize|publish)\b")
 VERSION = r'"\d+\.\d+\.\d+"'
 VERSION_LINE = re.compile(rf"^[+-]version = {VERSION}$")
@@ -334,8 +336,9 @@ def version_only(name: str, patch: str) -> bool:
     changes = changed_lines(patch)
     if len(changes) != 2:
         return False
-    (old, before), (new, _) = changes
-    if not (old.startswith("-") and new.startswith("+")):
+    (old, before), (new, after) = changes
+    # One replacement at one place: the added line directly follows the removed one.
+    if not (old.startswith("-") and new.startswith("+") and after == old):
         return False
     if name == ".release-please-manifest.json":
         return bool(MANIFEST_LINE.match(old) and MANIFEST_LINE.match(new))

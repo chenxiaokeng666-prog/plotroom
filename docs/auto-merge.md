@@ -68,7 +68,10 @@ hold is not in force:
    `Release preview` workflow) re-evaluates every open PR, because the Actions token's relabel
    starts no workflow. A hold that cannot end, such as a release commit that is red and needs a fix
    PR, is cleared by the owner removing the `autorelease: pending` label from the merged release PR
-   or cancelling the run, or bypassed with the ruleset bypass.
+   or cancelling the run, or bypassed with the ruleset bypass. A removed label starts no
+   workflow either, so afterwards run
+   `GITHUB_TOKEN=$(gh auth token) python3 scripts/merge_gate_rerun.py --repo mgd43b/plotroom --all-open`
+   to re-evaluate the open PRs.
    Known gap: a PR whose gate was already green stays mergeable when a standalone `publish` or
    recovery run starts, because that moves neither main nor the PR (finalize follows a merge, which
    puts every PR behind). Pause auto-merge or merging while such a run is live.

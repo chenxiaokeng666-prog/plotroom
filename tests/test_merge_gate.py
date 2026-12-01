@@ -470,6 +470,16 @@ def test_release_exemption_needs_the_exact_branch_in_this_repository(
     assert "wait for Kody" in reasons[0]
 
 
+def test_a_version_swap_across_hunks_is_not_a_replacement(gate: Any) -> None:
+    split = (
+        '@@ -1,3 +1,3 @@\n [project]\n name = "plotroom"\n-version = "0.1.1"\n description = "x"\n'
+        '@@ -20,3 +20,3 @@\n [tool.x]\n+version = "0.1.2"\n other = 1'
+    )
+    reasons = judge(gate, release_fake(release_files(pyproject__toml=split)))
+    assert len(reasons) == 1
+    assert "wait for Kody" in reasons[0]
+
+
 def test_release_exemption_needs_all_four_release_files(gate: Any) -> None:
     for kept in (["CHANGELOG.md"], ["CHANGELOG.md", "pyproject.toml"]):
         files = [f for f in release_files() if f["filename"] in kept]
@@ -639,6 +649,7 @@ def test_every_live_status_is_read_and_a_long_listing_fails_closed(gate: Any) ->
     assert len(judge(gate, fake)) == 1  # the same run seen under every status counts once
     statuses = [p.split("status=")[1].split("&")[0] for p in fake.paths if "release.yml" in p]
     assert statuses == list(gate.LIVE_STATUSES)
+    assert statuses[-1] == "in_progress"  # earlier states first: a run moving on is still seen
     fake = reviewed_fake()
     fake.rest_answers[RELEASE_RUNS] = {
         "total_count": 101,
