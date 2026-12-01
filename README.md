@@ -1,124 +1,273 @@
 # Plotroom
 
-**Run parallel coding sessions with shared project state.**
+**One shared board for all your Claude Code and Codex sessions.**
 
-Plotroom is an MCP server for developers using Claude Code or Codex across
-chats and worktrees. Assign work, catch overlapping file claims, and see what
-still needs verification after a PR merges. Fresh sessions can pick up from
-the same project ledger.
+[![PyPI](https://img.shields.io/pypi/v/plotroom)](https://pypi.org/project/plotroom/)
+[![Python 3.14](https://img.shields.io/badge/python-3.14-blue)](https://pypi.org/project/plotroom/)
+[![CI](https://github.com/mgd43b/plotroom/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mgd43b/plotroom/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/pypi/l/plotroom)](LICENSE)
 
-**[Try the local quickstart →](#try-it-in-a-minute)** · No accounts or API keys needed.
+Running several coding agents on one project? Plotroom is an MCP server they all connect to. It
+keeps one ledger for the project: who owns which lane, which files each lane has claimed, what
+needs attention next, whether a PR is safe to merge, and what still has to happen after it
+merges. The state lives in the ledger, not in any chat, so it survives compaction, restarts and
+new sessions.
 
-![Selected output from a local Plotroom run. Both the api and tests lanes claim tests/fixtures/user.json. The orchestrator's next call returns an open claim_overlap item.](docs/assets/claim-overlap.png)
+```mermaid
+flowchart LR
+    you(["You"]) -->|decisions, goals| orch
+    subgraph sessions ["Your coding sessions"]
+        orch["Orchestrator<br/>Claude Code"]
+        w1["Worker<br/>Claude Code"]
+        w2["Worker<br/>Codex"]
+    end
+    orch <-->|MCP| ledger
+    w1 <-->|MCP| ledger
+    w2 <-->|MCP| ledger
+    ledger[("Plotroom ledger<br/>lanes · claims · next · merge gate")]
+    github["GitHub<br/>PRs · checks · CI · issues"] -->|polled| ledger
+```
 
-## Why
+**[Quick start →](#quick-start)** · Runs locally with no accounts. GitHub reads are optional.
 
-Assign work before agents spread across worktrees. Deal with overlapping claims before
-review. Pick up a lane after a chat restart and see which checks still need an owner.
+## The problem
 
-The project ledger gives each session the tools to do that:
+Once two or three agents work on one repository at the same time, the trouble is rarely the
+code. It's the coordination:
 
-- **Lanes with owners.** The orchestrator gives each worker a lane (a branch and its work items)
-  with `lane_start`. `snapshot()` summarizes the board and pages through lane details.
-- **File claims that catch collisions early.** Workers `claim` the paths they plan to change, with
-  a reason. Overlapping claims, and PRs that touch another lane's claims, become items for the
-  orchestrator before the work collides.
-- **One attention queue.** `next()` pages through ranked items visible to your role, including
-  overlaps, lanes waiting on someone, PRs ready to merge, stale questions and missing action routes.
-  `wait()` blocks until a visible change or a timeout. On timeout, `data.item` is `null`;
-  pass `data.cursor` to the next `wait()` call to keep watching.
-- **Merge readiness you can check.** `merge_gate(pr)` returns an advisory verdict for the exact PR
-  head using checks, review threads, main's CI, base freshness and closing keywords. The controller
-  separately routes actionable refusals to the owning worker or, for an unowned PR, the orchestrator.
-  A person or a clerk session does the merge. Automatic controller merges and branch
-  updates run only with injected test fixtures.
-- **Post-merge steps that stay on the board.** `lane_ready` attaches a checklist to a PR and its
-  head. After that head merges, the lane stays open until every step is recorded.
-- **Briefs written from the ticket.** `brief` drafts a worker's handoff from the ticket's full text
-  and the paths other lanes have claimed.
-- **Your words, kept exactly.** `decide` records a decision word for word, with where you said it.
-  `ask` tracks questions tied to an existing GitHub issue comment and flags stale ones. `goal`
-  checks a rule such as "every open issue in milestone 1 has an owner" against projected GitHub data.
-- **Triggers.** `trigger` can fire once or recur when a condition becomes true, such as a PR
-  merging or main going green with its images built. It can message a worker, notify the
-  orchestrator, mark a lane or propose archiving it.
-- **Budget thresholds.** `budget_open` records a run's cap. With usage meter readings, Plotroom
-  raises orchestrator items at 50%, 80%, and 100%. At 100% it queues a stop request for an active
-  lane. Delivery depends on its route. Bridged lane-pinned stops surface as failed actions for
-  operator attention. OpenRouter is the first live usage meter.
-- **Search.** `search` covers messages, turn reports, decisions, asks, issue comments and PR bodies,
-  with full-text search by default and search by meaning when you configure an embedding endpoint.
+- **They collide.** Two sessions both edit `tests/fixtures/user.json`. You find out at merge
+  time.
+- **Handoffs vanish.** A session compacts or you open a new chat, and "tests is waiting on api
+  for the fixture" is gone with the old context.
+- **Promises get dropped.** "Verify CI after merge" was in the plan. The session that promised it
+  ended, so nobody did it.
+- **Your decisions get buried.** You settled something in one chat an hour ago. The agent that
+  needs it is in another window and never saw it.
+- **Merges are guesswork.** Is this PR's head the one that passed? Is main green right now? Did
+  anyone read the review threads?
 
-Local Claude Code and Codex clients reach Plotroom through `plotroom connect --stdio`. Hosted
-instances serve MCP over HTTP. Workers on a Switchboard relay reach it through `plotroom bridge`.
+Plotroom gives every session the same answers, from one place.
 
-## What it looks like
+## What you get
 
-In the local run pictured above, an orchestrator started an `api` lane and a
-`tests` lane. Each worker claimed `tests/fixtures/user.json`. The orchestrator's
-`next()` call returned this item before either lane opened a PR.
+**Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
+with `lane_start`. Workers `claim` the paths they plan to change, with a reason. Overlapping
+claims, and PRs that touch another lane's claims, become items for the orchestrator before the
+work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
+waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
+`wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
+so a fresh chat picks up where the last one stopped.
+*Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `lane_archive`.*
+
+**Merge safely.** `merge_gate(pr)` returns `MERGE` or `REFUSE` for the exact PR head, with its
+reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base
+freshness, overlaps and closing keywords, and can require a completed Kodus review. The verdict
+is advisory: a person or a clerk session does the merge. A refusal someone can act on goes to
+the owning worker, or to the orchestrator for a PR no lane owns. `freeze` and `unfreeze` hold
+every PR for a deploy window.
+*On main, coming in the next release:* `prs` lists the project's PRs with their merge state, who
+merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
+failing jobs with log excerpts, and `ci_log` pages through each job's kept log.
+
+**Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
+head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
+fires once or every time a condition comes true, such as a PR merging, main going green with its
+images built, or a checklist emptying. It can message a worker, notify the orchestrator, mark a
+lane or propose archiving it.
+*On main, coming in the next release:* when a lane's PR merges, its worker is told once, in its
+own channel ([lane merge notices](docs/lane-merge-notices.md)).
+
+**Keep your word, exactly.** `decide` records a decision word for word, with where you said it
+and the tickets it governs, and `decisions` lists them. `ask` tracks a question tied to a GitHub
+issue comment and flags it when it goes stale. `goal_set` saves a rule such as "every open issue
+in milestone 1 has an owner", and `goal` checks it against GitHub's issues and lists what is
+missing.
+
+**And the rest.**
+- `brief` drafts a worker's handoff from the ticket's full text and the paths other lanes have
+  claimed.
+- `search` covers messages, turn reports, decisions, asks, issue comments and PR bodies. It uses
+  full-text search by default, and search by meaning when you configure an embedding endpoint.
+- `budget_open` records a run's spend cap. With a usage meter (OpenRouter is the first), Plotroom
+  raises items at 50%, 80% and 100%, and queues a stop request for the lane at 100%.
+- *On main, coming in the next release:* the GitHub token can be a 1Password reference
+  ([`token_ref`](docs/secret-manager-reference.md)), so it sits in neither the environment nor a
+  file.
+
+Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
+`drain` or `bridge`. Every role sees every tool. Each call is checked against the caller's role,
+and anything not allowed is refused with `forbidden`.
+
+## A session, in a few calls
+
+This is a real run against a local daemon, trimmed to the fields that matter. The orchestrator
+starts two lanes, and both workers reach for the same fixture.
+
+```text
+orchestrator  lane_start(lane="api",   worker="api",   branch="feat/user-endpoint", work_items=["#12"], request_id="start-api")
+orchestrator  lane_start(lane="tests", worker="tests", branch="test/user-fixtures", work_items=["#13"], request_id="start-tests")
+api           claim(lane="api",   globs=["src/api/users.py", "tests/fixtures/user.json"], reason="add the email field", request_id="claim-api")
+tests         claim(lane="tests", globs=["tests/fixtures/user.json"], reason="regenerate fixtures", request_id="claim-tests")
+```
+
+Before either lane has opened a PR, the orchestrator's `next()` has the collision at the top:
 
 ```json
 {
-  "kind": "claim_overlap",
-  "state": "open",
-  "context": {
-    "claims": [
-      {"lane": "api", "glob": "tests/fixtures/user.json"},
-      {"lane": "tests", "glob": "tests/fixtures/user.json"}
+  "ok": true,
+  "data": {
+    "cursor": 5,
+    "items": [
+      {
+        "id": "item_4",
+        "kind": "claim_overlap",
+        "state": "open",
+        "context": {
+          "lanes": ["api", "tests"],
+          "claims": [
+            {"lane": "api", "glob": "tests/fixtures/user.json", "reason": "add the email field"},
+            {"lane": "tests", "glob": "tests/fixtures/user.json", "reason": "regenerate fixtures"}
+          ]
+        },
+        "suggested_actions": ["Coordinate the lane claims"]
+      }
     ]
   }
 }
 ```
 
-These are selected fields from the MCP response.
-The [claims test](tests/test_claims_e2e.py) also checks that the item clears
-after the conflicting claims are released.
+You settle it, the orchestrator records your words, and the tests lane steps back. The overlap
+clears on its own, and the next `next()` returns `"items": []`.
 
-Reuse the same `request_id` to retry a command for the same role. The orchestrator can settle
-who owns the fixture before either PR exists. If a chat is compacted or replaced,
-`snapshot(lane="api")` recovers that lane and what it is waiting on, and
-`claims(lane="api")` lists its path claims.
+```text
+orchestrator  decide(who="maintainer", exact_words="api owns user.json; tests waits for it",
+                     where_ref={"kind": "chat", "ref": "fixture-chat-1"}, governs=["#13"], settles=[],
+                     request_id="decide-fixture")
+              → {"decision_id": "dec_01a23059-…"}
+tests         release(lane="tests", globs=["tests/fixtures/user.json"], request_id="release-tests")
+```
 
-Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
-`drain` or `bridge`. Each command declares which roles may call it, and anything undeclared is
-refused. A worker that tries to start a lane, or to claim paths in another worker's lane, gets
-`forbidden`.
+Later the tests worker needs an answer. The orchestrator is blocked in `wait(cursor=9)`, and it
+wakes the moment the worker asks:
 
-## Status
+```text
+tests         lane_update(lane="tests", waiting_on="orchestrator", request_id="ask-orch")
+orchestrator  wait(cursor=9) → {"cursor": 10, "item": {"kind": "lane_waiting", "subject_ref": "tests",
+                                 "suggested_actions": ["Reply to the worker"]}}
+```
 
-Plotroom is usable from a checkout today. Start sessions in Claude Code or Codex,
-then connect them to a local Plotroom daemon to assign lanes, record claims and
-decisions, and track follow-up work. Start with the credential-free tour below, or
-[connect your own sessions](#run-your-own).
+If nothing changes before the timeout, `wait` returns `"item": null` and a cursor to pass to the
+next call.
 
-- **Verified so far.** The GitHub poller was exercised against a dedicated live test
-  repository ([#29](https://github.com/mgd43b/plotroom/issues/29)). A local daemon
-  refreshed a GitHub App installation token using a mounted key
-  ([#39](https://github.com/mgd43b/plotroom/issues/39)). The local daemon, isolated
-  Docker Compose run, and available integrated CI checks passed
-  ([#46](https://github.com/mgd43b/plotroom/issues/46)). CI also exercises the Helm
-  chart on disposable kind clusters, where Claude Code and Codex connections
-  have also been verified ([#123](https://github.com/mgd43b/plotroom/issues/123)).
-- **Live acceptance still open.** Hosted GitHub App refresh, hosted Switchboard
-  bridge delivery, and live deployment evidence remain in
-  [Epic #2](https://github.com/mgd43b/plotroom/issues/2). The live pilot for
-  coordinating Plotroom's own development is deferred
-  ([#110](https://github.com/mgd43b/plotroom/issues/110)).
-- **Public releases.** Plotroom 0.1.1 is available as a [GitHub release],
-  a [PyPI package], and a [GHCR image] with native `linux/amd64` and
-  `linux/arm64` variants. The public
-  [Helm OCI chart 0.1.1](https://github.com/users/mgd43b/packages/container/charts%2Fplotroom/1666409399)
-  pins that multi-platform image.
+Then the orchestrator's chat compacts. A fresh one recovers the lane and your exact words:
 
-[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.1
-[PyPI package]: https://pypi.org/project/plotroom/0.1.1/
-[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1666102245
+```text
+orchestrator  snapshot(lane="tests") → {"id": "tests", "branch": "test/user-fixtures", "work_items": ["#13"],
+                                        "state": "active", "waiting_on": "orchestrator", "pr": null}
+orchestrator  decisions()            → [{"who": "maintainer", "exact_words": "api owns user.json; tests waits for it",
+                                         "where_ref": {"kind": "chat", "ref": "fixture-chat-1"}, "governs": ["#13"]}]
+```
 
-## Try it in a minute
+And a worker can't take the orchestrator's job:
 
-On macOS or Linux, with Git and uv 0.13.8 or newer. The tests play the orchestrator and the
-workers against temporary local daemons, so no credentials, agents or live repository are needed.
+```text
+api           lane_start(...) → {"ok": false, "error": {"code": "forbidden",
+                                  "message": "role 'worker:api' may not execute lane_start"}}
+```
+
+Every write takes a `request_id`. Retrying a call with the same `request_id` for the same role
+is safe. `claims(lane="api")` lists a lane's path claims.
+
+![Selected output from a local Plotroom run. Both the api and tests lanes claim tests/fixtures/user.json. The orchestrator's next call returns an open claim_overlap item.](docs/assets/claim-overlap.png)
+
+## Quick start
+
+You need macOS or Linux, [uv](https://docs.astral.sh/uv/) 0.13.8 or newer, and Python 3.14.
+Plotroom needs SQLite 3.51.3 or newer, and `--managed-python` gives you a uv-managed Python that
+has it.
+
+**1. Install.**
+
+```sh
+uv tool install --python 3.14 --managed-python plotroom
+```
+
+Or run it without installing, with `uvx --python 3.14 --managed-python plotroom <command>`. If
+uv already has an older Python 3.14, `uv python install 3.14 --upgrade` gets the latest patch
+release.
+
+**2. Describe your project.** Save this as `~/.config/plotroom/config.toml`, the default config
+location. Add one `workers` table for each worker session.
+
+```toml
+[projects.myapp.workers.claude-1]
+[projects.myapp.workers.codex-1]
+```
+
+The ledger goes in `~/.local/share/plotroom`, and the daemon listens on `127.0.0.1:8765`. To
+change the port, set `port` at the top of the file. `port = 0` picks a free one, and local
+clients still find it. GitHub reads, which `merge_gate`, `prs`, checklists and goals need, are
+set up in [Features and configuration](docs/features.md#local-github-reads).
+
+**3. Start the daemon** and leave it running:
+
+```sh
+plotroom serve
+```
+
+**4. Issue a token for each role.**
+
+```sh
+plotroom token issue --project myapp --role orchestrator
+plotroom token issue --project myapp --role worker:claude-1
+plotroom token issue --project myapp --role worker:codex-1
+```
+
+Each command prints `{"token_id": "…", "token": "…"}` once. Plotroom saves the bearer `token` in
+`~/.config/plotroom/tokens.json` for local clients. Keep it private. Clients only need the
+`token_id`.
+
+**5. Connect Claude Code.** In the session's working directory, run:
+
+```sh
+claude mcp add plotroom -- plotroom connect --stdio --existing-local --token-id <orchestrator-token-id>
+```
+
+**6. Connect Codex.** Add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.plotroom]
+command = "plotroom"
+args = ["connect", "--stdio", "--existing-local", "--token-id", "<codex-1-token-id>"]
+default_tools_approval_mode = "approve"
+```
+
+Codex needs an approval mode for Plotroom's tools. Without one, `codex exec` refuses every call
+with `MCP tool call requires approval, but approval policy is never`. To approve tools one at a
+time instead, give each tool its own table:
+
+```toml
+[mcp_servers.plotroom.tools.claim]
+approval_mode = "approve"
+```
+
+To start a second Codex worker with its own token, override the arguments when you launch it:
+`codex -c 'mcp_servers.plotroom.args=["connect", "--stdio", "--existing-local", "--token-id", "<id>"]'`.
+
+**7. Check it.** Ask each session to call `snapshot`. `data.project` should be `myapp`.
+
+About the `connect` flags:
+- `--existing-local` connects only to a daemon that is already running on this machine, with a
+  token stored locally. It never starts one, so start `plotroom serve` first. Without the flag,
+  `connect` starts a daemon on demand. The flag is not yet listed in `plotroom connect --help`.
+- `--token-id` picks the client's token. You can leave it out only when this data directory has
+  a single local token.
+- If your client can't find `plotroom`, use the absolute path that `command -v plotroom` prints.
+
+### Try it without credentials
+
+The test suite plays an orchestrator and its workers against temporary local daemons. You need
+no agents, credentials or live repository.
 
 ```sh
 git clone https://github.com/mgd43b/plotroom.git
@@ -130,230 +279,83 @@ uv run --locked --python 3.14 python -m pytest -v \
   tests/test_epic6_e2e.py
 ```
 
-You should see **7 passed**:
-- [The lane smoke test](tests/test_lanes.py): a worker marks its lane as waiting, and the
-  orchestrator recovers that state after a daemon restart.
-- [The claims test](tests/test_claims_e2e.py): an overlap opens, then clears as the workers change
-  scope.
-- [The brief and checklist tests](tests/test_epic6_e2e.py): a handoff that lists other lanes'
-  claims, and a merge that keeps its lane open until the post-merge check is recorded.
+You should see **7 passed**. [The lane smoke test](tests/test_lanes.py) has a worker mark its lane
+as waiting and the orchestrator recover that state after a daemon restart.
+[The claims test](tests/test_claims_e2e.py) opens an overlap and clears it as the workers change
+scope. [The brief and checklist tests](tests/test_epic6_e2e.py) draft a handoff that lists other
+lanes' claims, and keep a merged lane open until its post-merge check is recorded.
 
-## Run your own
+### Other ways to run it
 
-Save this two-worker config as `plotroom.toml`:
+- **From a checkout**, to run the code on `main`: see [Running Plotroom](docs/running.md#run-your-own-local-instance).
+- **Hosted**, as a container or on Kubernetes. Hosted instances serve MCP over HTTP with a
+  project-scoped bearer. See [Running Plotroom](docs/running.md) for Docker Compose and the Helm
+  chart on kind.
 
-```toml
-data_dir = "plotroom-data"
-port = 0
+  ```sh
+  docker pull ghcr.io/mgd43b/plotroom:0.1.1
+  helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.1
+  ```
 
-[projects.example.workers.agent]
-[projects.example.workers.tester]
-```
+- **Over a Switchboard relay**, for workers that talk through one: `plotroom bridge`. See
+  [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
+- **`plotroom watch --existing-local --token-id <id>`** waits for the next board change you can
+  see and prints it. It's a way for a session to sleep until there is something to do.
 
-### Run the PyPI release
+## Status
 
-On macOS or Linux, use uv 0.13.8 or later. Run `uv python install 3.14 --upgrade`
-to get the latest uv-managed Python 3.14 patch release with compatible SQLite.
-Start the daemon in the directory containing `plotroom.toml`.
+Plotroom is young and usable today. Version 0.1.1 is a [GitHub release], a [PyPI package], a
+[GHCR image] with native `linux/amd64` and `linux/arm64` variants, and a public
+[Helm OCI chart](https://github.com/users/mgd43b/packages/container/charts%2Fplotroom/1666409399)
+that pins that image.
 
-```sh
-uvx --python 3.14 --from plotroom==0.1.1 --managed-python plotroom serve --config ./plotroom.toml
-```
+**Works in 0.1.1:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, post-merge
+checklists, triggers, decisions, asks and goals, briefs, search and spend caps.
 
-In a second terminal, issue an orchestrator token. Use the absolute path to
-the daemon's config in both commands. Configure your MCP client to run the
-proxy with the returned `token_id`. Keep the bearer `token` private.
+**On main, coming in the next release:** `prs` and merge records, red-main reports with `ci_log`,
+lane merge notices, and the 1Password `token_ref`. They were built in
+[#290](https://github.com/mgd43b/plotroom/pull/290). Their issues stay open until each is
+verified.
 
-```sh
-uvx --python 3.14 --from plotroom==0.1.1 --managed-python plotroom token issue \
-  --config /path/to/plotroom.toml --project example --role orchestrator
-uvx --python 3.14 --from plotroom==0.1.1 --managed-python plotroom connect --stdio \
-  --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
-```
+**Verified so far:**
+- The GitHub poller was exercised against a dedicated live test repository
+  ([#29](https://github.com/mgd43b/plotroom/issues/29)).
+- A local daemon refreshed a GitHub App installation token using a mounted key
+  ([#39](https://github.com/mgd43b/plotroom/issues/39)).
+- The local daemon, an isolated Docker Compose run and the available integrated CI checks passed
+  ([#46](https://github.com/mgd43b/plotroom/issues/46)).
+- CI exercises the Helm chart on disposable kind clusters, where Claude Code and Codex
+  connections have also been verified ([#123](https://github.com/mgd43b/plotroom/issues/123)).
 
-### Run from a checkout
+**Not done yet:**
+- The merge gate advises, and a person or a clerk session merges. Plotroom's own merges and
+  branch updates run only against injected test fixtures. Stale CI and the automatic branch
+  update are [#67](https://github.com/mgd43b/plotroom/issues/67).
+- A live `MERGE` verdict on a private repository is
+  [#278](https://github.com/mgd43b/plotroom/issues/278).
+- Hosted GitHub App refresh, hosted Switchboard bridge delivery and live deployment evidence are
+  in [Epic #2](https://github.com/mgd43b/plotroom/issues/2).
+- Running this repository's own clerk on Plotroom's tools is
+  [#110](https://github.com/mgd43b/plotroom/issues/110), and the live pilot for coordinating
+  Plotroom's own development is deferred.
+- Fuller setup and client documentation from the 0.1.1 trial is
+  [#283](https://github.com/mgd43b/plotroom/issues/283).
 
-Put `plotroom.toml` next to the checkout, then start the daemon from the checkout directory.
+[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.1
+[PyPI package]: https://pypi.org/project/plotroom/0.1.1/
+[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1666102245
 
-```sh
-uv run --locked plotroom serve --config ../plotroom.toml
-```
+## Documentation
 
-In a second terminal, from the same checkout, issue a token for each role:
-
-```sh
-uv run --locked plotroom token issue --config ../plotroom.toml --project example --role orchestrator
-uv run --locked plotroom token issue --config ../plotroom.toml --project example --role worker:agent
-uv run --locked plotroom token issue --config ../plotroom.toml --project example --role worker:tester
-```
-
-Configure each MCP client to launch the stdio proxy. Set `--directory` to the absolute checkout
-path so uv finds the project even when the client starts elsewhere. Set `--config` to the absolute
-TOML path and replace `YOUR_TOKEN_ID` with the ID for that client's role.
-
-```sh
-uv --directory /path/to/plotroom run --locked plotroom connect --stdio \
-  --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
-```
-
-Call `snapshot()` in each connected MCP client. The response should show
-`data.project` as `example`. The token commands generate the credentials locally. Use
-the returned `token_id` in the client command and keep the bearer `token` private.
-
-### Pull the container image or Helm chart
-
-Pull the current application image for your platform or its companion Helm chart.
-
-```sh
-docker pull ghcr.io/mgd43b/plotroom:0.1.1
-helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.1
-```
-
-See [Running Plotroom](docs/running.md) for Docker Compose and kind setup.
-
-### Prepare and publish the Helm chart
-
-The chart release workflow reads the version, image digest, and platforms from
-the [committed chart target](deploy/chart_release_target.json) and packages the
-chart for `oci://ghcr.io/mgd43b/charts/plotroom`. The package pins the public
-image by digest. The chart under `deploy/helm` defaults to the local fixture image.
-
-1. On the latest reviewed `main`, manually run **Chart release** in
-   `candidate` mode with `reviewed_sha`, `reviewed_version` from the target,
-   and `ci_run` (the successful push CI run ID for that SHA). The read-only
-   candidate verifies the public image and release tag, then packages once on
-   native amd64. It checks the archive through a local OCI round trip and a
-   credential-free kind install with `/readyz`, then uploads the archive,
-   `SHA256SUMS`, and `provenance.json`. For a two-platform target, the same
-   archive must also pass those checks on native arm64.
-2. Download and review the candidate artifact. Independently compute the
-   SHA-256 of `plotroom-<version>.tgz` and compare it with `SHA256SUMS` and the
-   provenance. With explicit owner authorization, the repository owner
-   can run **Chart release** in `promote` mode on the same current `main`.
-   Reuse the three reviewed inputs and supply `candidate_run`,
-   `candidate_attempt`, `candidate_artifact` (the artifact ID), and
-   `package_sha256` (the lowercase archive checksum). Promotion verifies
-   the candidate and current CI again. An existing version is accepted only
-   if its chart layer matches the reviewed archive. Use this workflow as the
-   sole publisher for this chart coordinate so another publisher cannot
-   race the registry check and push.
-3. After publication, confirm the chart package is public. Match the public
-   version tag to the promotion digest and install anonymously on a fresh,
-   disposable kind cluster on each required native architecture. Use
-   Helm 4.3.2, kind 0.33.0, and kubectl 1.37.0.
-
-For the historical chart `0.1.0`, the recorded anonymous install passed readiness on a
-native ARM64 kind control plane with Docker emulating the pinned amd64 image.
-The earlier emulated amd64 control plane failed during bootstrap. See the
-[verified publication and install evidence](_bmad-output/initiative-orchestration-control-plane/tickets/epic-helm-chart/tickets/story-publish-the-chart.md#public-oci-chart-acceptance-2026-11-29).
-Use the promoted chart version and manifest digest with an empty registry
-configuration. Run this recipe on a standard native release runner with Docker
-available on its default local socket.
-
-```bash
-(
-set -euo pipefail
-fixture=$(mktemp -d)
-cluster="plotroom-oci-$(basename "$fixture" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')"
-export KUBECONFIG="$fixture/kubeconfig"
-export DOCKER_CONFIG="$fixture/docker"
-export HELM_CONFIG_HOME="$fixture/helm"
-export HELM_REGISTRY_CONFIG="$HELM_CONFIG_HOME/registry.json"
-export KIND_EXPERIMENTAL_PROVIDER=docker
-unset DOCKER_HOST DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM HELM_KUBEAPISERVER HELM_KUBETOKEN
-mkdir "$DOCKER_CONFIG" "$HELM_CONFIG_HOME"
-printf '{"auths": {}}\n' > "$DOCKER_CONFIG/config.json"
-cp "$DOCKER_CONFIG/config.json" "$HELM_REGISTRY_CONFIG"
-trap 'kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; rm -rf -- "$fixture"' EXIT
-
-# Use the version and digest from the reviewed promotion receipt.
-chart_version='REPLACE_WITH_PROMOTED_CHART_VERSION'
-manifest_digest='sha256:REPLACE_WITH_PROMOTION_MANIFEST_DIGEST'
-target_platform='linux/REPLACE_WITH_REQUIRED_ARCH' # amd64 or arm64
-chart='oci://ghcr.io/mgd43b/charts/plotroom'
-
-architecture() {
-  case "$1" in
-    amd64|x86_64) printf 'amd64\n' ;;
-    arm64|aarch64) printf 'arm64\n' ;;
-    *) return 1 ;;
-  esac
-}
-
-target_arch=${target_platform#linux/}
-test "$target_platform" = "linux/$(architecture "$target_arch")"
-test "$(architecture "$(uname -m)")" = "$target_arch"
-read -r docker_os docker_arch <<< "$(docker info --format '{{.OSType}} {{.Architecture}}')"
-test "$docker_os/$(architecture "$docker_arch")" = "$target_platform"
-
-receipt=$(helm pull "$chart" --version "$chart_version" --destination "$fixture" 2>&1)
-tag_digest=$(sed -n 's/^Digest: //p' <<< "$receipt")
-if [[ "$tag_digest" != "$manifest_digest" ]]; then
-  printf 'Public chart tag resolves to %s, expected %s\n' "$tag_digest" "$manifest_digest" >&2
-  exit 1
-fi
-kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
-kube=(kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster")
-node_platform=$("${kube[@]}" get nodes -o \
-  jsonpath='{.items[0].status.nodeInfo.operatingSystem}/{.items[0].status.nodeInfo.architecture}')
-test "$node_platform" = "$target_platform"
-helm install plotroom "$chart@$manifest_digest" \
-  --kubeconfig "$KUBECONFIG" --kube-context "kind-$cluster" \
-  --namespace plotroom-oci --create-namespace --wait --timeout 4m
-"${kube[@]}" -n plotroom-oci exec deployment/plotroom -c plotroom -- \
-  python -c '
-import platform
-import sys
-from urllib.request import urlopen
-
-aliases = {"x86_64": "amd64", "aarch64": "arm64"}
-machine = platform.machine()
-assert platform.system() == "Linux" and aliases.get(machine, machine) == sys.argv[1]
-with urlopen("http://localhost:8765/readyz", timeout=10) as response:
-    assert response.status == 200
-    print(response.read().decode())
-' "$target_arch"
-)
-```
-
-The response should show `status: ready` and `projects.helm-fixture: ready`.
-
-### Track OpenRouter spend
-
-Add a binding for the exact run ID you will pass to `budget_open`. Use a dedicated inference
-key with a positive, non-resetting OpenRouter USD cap and shared OpenRouter billing. Use a
-new key per run and keep inference for that run on that key for its lifetime.
-
-```toml
-[projects.example.openrouter.trial]
-key_file = "/run/secrets/openrouter-trial"
-key_sha256 = "<SHA-256 of the trimmed mounted key>"
-```
-
-Compute the SHA-256 from the key text after trimming surrounding whitespace, without printing
-the key. Keep the digest in private configuration and the key in an owner-controlled mounted
-file. Relative paths are based on the configuration file. Keep the binding and key dedicated
-to the same run across restarts. A replacement key requires a new run ID. A changed file
-fails the configured digest check. Plotroom keeps an opaque reservation in the project ledger
-to prevent reassigning an existing budget or reusing its key for a different run in the same
-daemon data directory, including inactive projects. Across separate data directories, keep the
-key dedicated to its original run.
-
-Open a budget for `run="trial"` with `provider="openrouter"`, the active lane,
-a `cap_usd` at least as high as the provider cap, and a `key_scope` of `staging`
-or `production`. Budget registration checks the mounted key and provider cap before reserving
-the key. The daemon reads lifetime `data.usage` in USD on the project tick.
-`budget_status(run="trial")` shows accepted spend and when Plotroom saw it.
-Provider accounting may lag. Equal, lower, incomplete, and BYOK readings preserve the previous
-spend and as-of. The provider key cap supplies the spend boundary during reporting delay.
-After a lane archives, its budgets can reconcile for two minutes. The key remains reserved
-when polling stops.
-[OpenRouter current-key API](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key)
-
-- [Running Plotroom](docs/running.md): the local daemon, Docker Compose, the Helm chart on kind, and
-  the Switchboard bridge.
-- [Features and configuration](docs/features.md): GitHub reads, the merge gate, briefs, checklists,
-  operator goals and search.
+| Doc | What's in it |
+|---|---|
+| [Running Plotroom](docs/running.md) | From a checkout, Docker Compose, the Helm chart on kind, backups, the Switchboard bridge |
+| [Features and configuration](docs/features.md) | GitHub reads, the merge gate, Kodus review, briefs, checklists, operator goals, search |
+| [Lane merge notices](docs/lane-merge-notices.md) | Telling a worker its PR merged, and the routes to reach it |
+| [Secret-manager references](docs/secret-manager-reference.md) | Naming the GitHub token by a 1Password reference |
+| [OpenRouter spend](docs/openrouter-spend.md) | Metering a run's spend against its cap |
+| [Releasing and publishing](docs/releasing.md) | Maintainers: publishing and checking the Helm chart |
+| [Auto-merge and the Merge gate](docs/auto-merge.md) | How this repository's own PRs reach `main` |
 
 ## How it's built
 
