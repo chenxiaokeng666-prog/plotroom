@@ -112,7 +112,7 @@ from plotroom.ports.clock import Clock
 log = logging.getLogger("plotroom.github")
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
-MAX_MERGE_SHA_READS = 2
+MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
 MAX_LOG_ATTEMPTS = 3  # reads of one failing job's log per daemon run
 KODUS_REVIEW_READ_TIMEOUT = 5.0
 MERGE_SHA_READ_TIMEOUT = 3
@@ -402,14 +402,17 @@ class GitHubDetailPoller:
 
     async def _backfill_merge_shas(self, client: httpx.AsyncClient, token: str) -> None:
         as_of = format_time(self.clock.now())
-        timeout = min(
-            MERGE_SHA_READ_TIMEOUT,
-            self.ledger.merge_gate_policy.max_age.total_seconds() / (4 * MAX_MERGE_SHA_READS),
-        )
+        # The reads share a quarter of the evidence window, so a long history cannot make the
+        # next poll late; whatever the window leaves is read on the next poll.
+        deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
         pending = await self.ledger.github_pending_merge_shas(
             self.api.repository, as_of, MAX_MERGE_SHA_READS
         )
         for pull in pending:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            timeout = min(MERGE_SHA_READ_TIMEOUT, remaining)
             record = None
             rate_limit = None
             conclusive = True  # False when the failure says nothing about this PR

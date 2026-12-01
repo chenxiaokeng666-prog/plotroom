@@ -1,0 +1,56 @@
+---
+title: "A restart reconciles open PRs at once, and merge-fact backfill moves in batches"
+type: bugfix
+ticket: 'bug-after-a-restart-the-merge-gate-is-stale-until-the-first-walk'
+created: '2026-12-01'
+status: built
+baseline_revision: '6f1684c0ecab5df6e4e0bacc1d4f5c1370fa0153'
+route: full
+route_source: auto
+risk: low
+review: quick
+review_source: auto
+lenses_ran: []
+review_loop_iteration: 0
+context: ['AGENTS.md']
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** After a restart the merge gate calls open PRs `pr_stale` until the next scheduled full walk, and the merge-fact backfill reads two PRs per poll, so 760 merged PRs would take hours.
+
+**Approach:** The first poll of every process is a full walk, so each row is as fresh as that poll; the backfill reads up to ten PRs per poll within a quarter of the gate's freshness window.
+
+## Boundaries & Constraints
+
+**Always:** Keep the cursor, retry and rate-limit rules of #273 and #272 (a walk that fails leaves the next poll owing one). Keep the backfill's order (recent merges first), attempt caps and exhaustion rules.
+
+**Never:** Let the backfill outlast the freshness window it protects, or widen the 14-day bound on the merger read without asking.
+
+</frozen-after-approval>
+
+## Code Map
+
+- `src/plotroom/adapters/github/__init__.py` -- `GitHubPoller._reconciled`, `poll`, `_walk`
+- `src/plotroom/adapters/github/details.py` -- `MAX_MERGE_SHA_READS`, `_backfill_merge_shas`
+- `tests/test_github_first_walk.py`, `tests/test_merge_sha_backfill.py`
+
+## Tasks & Acceptance
+
+**Refined acceptance (settled here; the bug is `refined: false`):**
+- **Cause, found by reading the code.** An incremental poll reads only rows updated since the watermark, so an open PR nobody touched keeps the `as_of` of the last full walk. The gate accepts a row that old for `pull_max_age` (62 polls) because a walk runs every 60th poll; a restart after downtime leaves such rows older than that, and the next walk may be an hour away. The backfill read two PRs per poll (about 6 hours for 760 PRs at 60 seconds).
+- Given a restart after downtime, when the first poll finishes, then every open PR's `as_of` is that poll's time; the poll after it is incremental again. Given a first walk that fails, then the next poll walks again.
+- Given a long merge history, then each poll reads at most 10 merge records, none read twice once whole, and a history of `n` PRs finishes in `ceil(n / 10)` polls (760 PRs: 76 polls, about 76 minutes at the default 60 seconds, 600 reads an hour at most).
+
+## Implementation Notes
+
+- `checks_stale` after a restart clears with the first details pass, which runs right after the first poll commits; no separate change was needed there.
+- The backfill shares a quarter of `max_age` (half a poll interval) across its reads, as the job-log reads do; what the window leaves waits for the next poll.
+- Left as is: the merger read stays bound to PRs updated in the last 14 days (#281's decision). Older merged PRs get their merge commit but not a merger.
+
+## Verification
+
+**Commands:**
+- `uv run pytest -q tests/test_github_first_walk.py tests/test_merge_sha_backfill.py tests/test_github.py tests/test_github_details.py` -- expected: pass

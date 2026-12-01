@@ -355,6 +355,7 @@ class GitHubPoller:
         self._seconds = seconds
         self._retry_at: datetime | None = None
         self._marker_swept = False
+        self._reconciled = False  # a full walk has finished since this process started
 
     async def poll(self, client: httpx.AsyncClient) -> bool:
         if not self._marker_swept:
@@ -376,7 +377,15 @@ class GitHubPoller:
         mark = None
         if baseline and baseline.watermark:
             mark = format_time(datetime.fromisoformat(baseline.watermark) - POLL_OVERLAP)
-        full = not (baseline and baseline.watermark and baseline.generation % RECONCILE_EVERY)
+        # The first poll of a process is a full walk: rows nobody touched while it was down are
+        # as old as the downtime, and an incremental poll never reads them, so the merge gate
+        # would call their pull requests stale until the next scheduled reconciliation.
+        full = not (
+            baseline
+            and baseline.watermark
+            and baseline.generation % RECONCILE_EVERY
+            and self._reconciled
+        )
         if not full:
             return await self._poll_incremental(client, baseline, mark, retry)
         return await self._walk(client, baseline, mark, retry)
@@ -450,6 +459,7 @@ class GitHubPoller:
                     crossed = True
                 if page.final:
                     self._retry_at = None
+                    self._reconciled = True
                     return True
         except (GitHubUnavailable, httpx.RequestError) as exc:
             # Pages already projected stay; the cursor is as the last commit left it.

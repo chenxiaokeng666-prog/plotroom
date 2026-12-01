@@ -369,6 +369,7 @@ async def test_bounded_attempts_rotate_across_restart_and_honor_cooldown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(github_details, "MAX_MERGE_SHA_READS", 2)  # a small batch to see the order
     # Provider timestamps are ahead of the local process clock throughout the test.
     clock = FixedClock(datetime.fromisoformat("2026-11-27T09:00:00Z"))
     calls: list[tuple[str, int]] = []
@@ -549,7 +550,9 @@ async def test_optional_read_budget_scales_to_fast_poll_freshness(
         with monkeypatch.context() as patched:
             patched.setattr(github_details.asyncio, "timeout", record_timeout)
             await poller.poll(client)
-    assert observed == [0.25, 0.25]
+    # Two reads share a quarter of the two-second window: neither may outlast it.
+    assert len(observed) == 2
+    assert all(delay is not None and 0 < delay <= 0.5 for delay in observed)
 
 
 def attempt_resource(number: int) -> str:
@@ -560,6 +563,7 @@ async def test_first_pass_reads_the_newest_merged_prs_first(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(github_details, "MAX_MERGE_SHA_READS", 2)  # a small batch to see the order
     clock = FixedClock(datetime.fromisoformat(NOW))
     calls: list[int] = []
 
@@ -649,6 +653,7 @@ async def test_failed_prs_retry_after_fresh_ones_least_recently_attempted_first(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(github_details, "MAX_MERGE_SHA_READS", 2)  # a small batch to see the order
     clock = FixedClock(datetime.fromisoformat(NOW))
     calls: list[int] = []
 
@@ -940,3 +945,47 @@ async def test_other_graphql_errors_still_count_toward_the_end_state(
         assert cursor is not None
         assert cursor.watermark.startswith("exhausted:")
         assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()
+
+
+async def test_the_backfill_reads_a_bounded_batch_each_poll_and_finishes_a_long_history(
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return graph(graph_record(calls[-1]))
+
+    total = 3 * github_details.MAX_MERGE_SHA_READS + 4
+    async with (
+        running(tmp_path, clock, policy=GatePolicy(max_age=timedelta(seconds=120))) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await poll_pulls(ledger, *(merged(n) for n in range(1, total + 1)))
+        await poll_pulls(ledger, replace(opened(999), updated_at=NEWER))
+        poller = GitHubDetailPoller(
+            ledger,
+            clock,
+            GitHubReadClient(API, REPO),
+            LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+        )
+
+        async def nothing(_client: httpx.AsyncClient, _token: str) -> None:
+            return None
+
+        poller._poll_resources = nothing  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+        polls = 0
+        while len(set(calls)) < total:
+            before = len(calls)
+            await poller.poll(client)
+            assert 0 < len(calls) - before <= github_details.MAX_MERGE_SHA_READS
+            polls += 1
+            assert polls <= 4  # ceil(total / batch): it finishes, at the documented rate
+        for number in (1, total):
+            row = await ledger.pull_request(REPO, number)
+            assert row is not None
+            assert row.merge_commit_sha == MERGE_SHA
+            assert row.merged_by == "fixture-merger"
+        await poller.poll(client)
+        assert len(calls) == total  # nothing is read twice once the record is whole

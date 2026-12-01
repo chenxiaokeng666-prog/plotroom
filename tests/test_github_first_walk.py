@@ -539,6 +539,68 @@ async def test_a_restart_mid_walk_ends_where_an_uninterrupted_walk_does(
         await close_rig(restarted)
 
 
+async def test_the_first_poll_after_a_restart_reconciles_every_row_and_later_polls_do_not(
+    tmp_path: Path, paged_github: PagedGitHub
+) -> None:
+    # Three seconds apart, so the oldest rows lie far below an incremental poll's floor.
+    paged_github.rows = [row(number, spacing=3) for number in range(1, TOTAL + 1)]
+    oldest_open = TOTAL - 1  # on page 3, and never touched by an incremental poll
+    first = await open_rig(tmp_path, paged_github.url)
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert await first.poller.poll(client)
+        before = await first.ledger.pull_request(REPO, oldest_open)
+        assert before is not None
+        cursor = await first.ledger.fetch_cursor(REPO, PULL_REQUESTS)
+        assert cursor is not None
+        assert cursor.generation % RECONCILE_EVERY != 0
+    finally:
+        await close_rig(first)
+
+    paged_github.requested.clear()
+    restarted = await open_rig(tmp_path, paged_github.url, lane=False)
+    try:
+        restarted.clock.advance(3600)  # the downtime
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert await restarted.poller.poll(client)
+            assert paged_github.requested == [1, 2, 3]
+            row_after = await restarted.ledger.pull_request(REPO, oldest_open)
+            assert row_after is not None
+            # The row is as fresh as the restart's own poll, not as old as the downtime.
+            assert row_after.as_of == format_time(restarted.clock.now()) != before.as_of
+            paged_github.requested.clear()
+            restarted.clock.advance(1)
+            assert await restarted.poller.poll(client)
+            assert 3 not in paged_github.requested  # incremental again: the floor stops it
+    finally:
+        await close_rig(restarted)
+
+
+async def test_a_restart_whose_first_walk_fails_walks_again_on_the_next_poll(
+    tmp_path: Path, paged_github: PagedGitHub
+) -> None:
+    first = await open_rig(tmp_path, paged_github.url)
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert await first.poller.poll(client)
+    finally:
+        await close_rig(first)
+
+    paged_github.requested.clear()
+    paged_github.fail_page = 2
+    restarted = await open_rig(tmp_path, paged_github.url, lane=False)
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert not await restarted.poller.poll(client)
+            paged_github.fail_page = None
+            paged_github.requested.clear()
+            restarted.clock.advance(1)
+            assert await restarted.poller.poll(client)
+            assert paged_github.requested == [1, 2, 3]  # still owed a full walk
+    finally:
+        await close_rig(restarted)
+
+
 async def test_a_tick_and_a_merge_command_between_pages_wake_nobody(
     tmp_path: Path, paged_github: PagedGitHub
 ) -> None:
