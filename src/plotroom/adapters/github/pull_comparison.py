@@ -1,7 +1,6 @@
 """Read net file changes for a pinned pull head and default branch tip."""
 
 from datetime import datetime
-from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -10,13 +9,35 @@ from plotroom.adapters.github.ci import comparison_paths
 from plotroom.adapters.github.read import GitHubReadClient, Row, obj, rows, string
 from plotroom.core.events import format_time
 from plotroom.core.github import PullRequest
-from plotroom.core.github_projection import GitHubResource
+from plotroom.core.github_projection import UNREADABLE, GitHubResource
 from plotroom.core.merge_overlap import full_sha
+
+# GitHub's compare lists at most 300 changed files, on its first page only.
+FILE_LIMIT = 300
+# A comparison that fails the same way until the PR head or the main tip changes.
+STANDING_CAUSES = frozenset({"files_cap", "not_ahead"})
+
+
+class ComparisonUnreadable(Exception):
+    """GitHub served the comparison but it cannot be read to a verdict."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
+def _unreadable(cause: str, head_sha: str, main_tip: str) -> GitHubResource:
+    return GitHubResource(
+        (),
+        complete=False,
+        attributes={UNREADABLE: cause, "head_sha": head_sha, "main_tip": main_tip},
+    )
 
 
 async def _compare(
     api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
 ) -> Row:
+    # `page` and `per_page` page the commits; the file list rides on the first page only.
     comparison = obj(
         await api.get(client, token, f"/compare/{base}...{head}", {"page": 1, "per_page": 1})
     )
@@ -25,14 +46,18 @@ async def _compare(
     return comparison
 
 
-def _net_paths(comparison: Row, base: str) -> list[str]:
-    files: Any = comparison["files"]
-    if (
-        comparison["status"] != "ahead"
-        or obj(comparison["merge_base_commit"])["sha"] != base
-        or len(rows(files)) >= 300
-    ):
+async def _net_paths(
+    api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
+) -> list[str]:
+    comparison = await _compare(api, client, token, base, head)
+    if comparison["status"] != "ahead":
+        raise ComparisonUnreadable("not_ahead")
+    if obj(comparison["merge_base_commit"])["sha"] != base:
         raise ValueError("incomplete comparison files")
+    files = rows(comparison["files"])
+    # A full list may be truncated, and exactly 300 cannot be told from more.
+    if len(files) >= FILE_LIMIT:
+        raise ComparisonUnreadable("files_cap")
     return sorted(comparison_paths(files))
 
 
@@ -53,8 +78,20 @@ async def fetch_pull_comparison(
     ):
         return GitHubResource((), complete=False)
     pinned = previous.attributes if previous is not None and previous.complete else {}
+    if previous is not None and not previous.complete:
+        standing = previous.attributes.get(UNREADABLE)
+        if (
+            standing in STANDING_CAUSES
+            and previous.attributes.get("head_sha") == pr.head_sha
+            and previous.attributes.get("main_tip") == main_tip
+        ):
+            # Reading again cannot change the answer until the head or the main tip moves.
+            return _unreadable(standing, pr.head_sha, main_tip)
     if pinned.get("head_sha") != pr.head_sha or pinned.get("main_tip") != main_tip:
-        pinned = await _file_pair(api, client, token, pr.head_sha, main_tip)
+        try:
+            pinned = await _file_pair(api, client, token, pr.head_sha, main_tip)
+        except ComparisonUnreadable as exc:
+            return _unreadable(exc.cause, pr.head_sha, main_tip)
     # A comparison is immutable, but the refs that make it relevant can move
     # while GitHub serves it. Confirm both and the PR's current base target.
     current = obj(await api.get(client, token, f"/pulls/{pr.number}"))
@@ -70,7 +107,7 @@ async def fetch_pull_comparison(
         or string(obj(base["repo"])["full_name"]).lower() != api.repository.lower()
         or obj(branch["commit"])["sha"] != main_tip
     ):
-        return GitHubResource((), complete=False)
+        return _unreadable("moved", pr.head_sha, main_tip)
     return GitHubResource(
         (),
         attributes={
@@ -99,7 +136,7 @@ async def _file_pair(
     async def paths(head: str) -> list[str]:
         if head == merge_base:
             return []
-        return _net_paths(await _compare(api, client, token, merge_base, head), merge_base)
+        return await _net_paths(api, client, token, merge_base, head)
 
     return {
         "merge_base": merge_base,

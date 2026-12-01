@@ -404,12 +404,13 @@ class SqliteStore:
         *,
         checklist_lane: str | None = None,
         include_github_health: bool = False,
+        refusals_since: str | None = None,
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None, FetchCursor | None]:
         async with self._engine.connect() as connection:
             board, github = (
                 (await self._board(connection, role), None)
                 if repository is None
-                else await self._github_board(connection, role, repository)
+                else await self._github_board(connection, role, repository, refusals_since)
             )
             if checklist_lane is not None:
                 _, _, _, lanes = board
@@ -428,16 +429,24 @@ class SqliteStore:
             )
             return board, github, trigger_counts, claim_count, freeze_reason, health
 
-    async def read_github_board(self, role: str, repository: str) -> tuple[Board, GitHubSummary]:
+    async def read_github_board(
+        self, role: str, repository: str, refusals_since: str | None = None
+    ) -> tuple[Board, GitHubSummary]:
         async with self._engine.connect() as connection:
-            return await self._github_board(connection, role, repository)
+            return await self._github_board(connection, role, repository, refusals_since)
 
     async def _github_board(
-        self, connection: AsyncConnection, role: str, repository: str
+        self,
+        connection: AsyncConnection,
+        role: str,
+        repository: str,
+        refusals_since: str | None = None,
     ) -> tuple[Board, GitHubSummary]:
         cursor, items, counts, lanes = await self._board(connection, role)
         projected = await github_sql.project_lane_heads(connection, repository, lanes)
-        return (cursor, items, counts, projected), await github_sql.summary(connection, repository)
+        return (cursor, items, counts, projected), await github_sql.summary(
+            connection, repository, refusals_since
+        )
 
     async def read_claims(
         self, role: str, lane: str | None, offset: int, limit: int

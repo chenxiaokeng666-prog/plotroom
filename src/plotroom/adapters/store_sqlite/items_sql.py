@@ -118,12 +118,21 @@ async def open_overlaps(
     return [_item(row) for row in rows]
 
 
-async def save_item(connection: AsyncConnection, item: Item) -> None:
+async def save_item(connection: AsyncConnection, item: Item, *, record_change: bool = True) -> None:
     fields = asdict(item)
     serialized = json.dumps(fields, allow_nan=False)
     fields["context"] = json.dumps(item.context, allow_nan=False)
     fields["suggested_actions"] = json.dumps(item.suggested_actions)
     await connection.execute(_SAVE, fields)
+    if record_change:
+        await _record(connection, item, serialized)
+
+
+async def record_item_change(connection: AsyncConnection, item: Item) -> None:
+    await _record(connection, item, json.dumps(asdict(item), allow_nan=False))
+
+
+async def _record(connection: AsyncConnection, item: Item, serialized: str) -> None:
     await connection.execute(
         _INSERT_CHANGE, {"seq": item.seq, "role": item.role, "item": serialized}
     )

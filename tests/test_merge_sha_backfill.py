@@ -13,13 +13,20 @@ import httpx
 import pytest
 
 from fakes import FixedClock
-from plotroom.adapters.github import LocalGitHubCredential
+from plotroom.adapters.github import GitHubServerError, GitHubUnavailable, LocalGitHubCredential
 from plotroom.adapters.github import details as github_details
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
-from plotroom.core.github import DETAILS, PULL_REQUESTS, ObservedPull, apply_pull_poll
+from plotroom.core.github import (
+    DETAILS,
+    MAX_MERGE_SHA_ATTEMPTS,
+    MERGE_SHA_ATTEMPT_PREFIX,
+    PULL_REQUESTS,
+    ObservedPull,
+    apply_pull_poll,
+)
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_OBSERVATION_PENDING, MERGE_OBSERVED, MERGE_READY
 from plotroom.core.merge_gate import GatePolicy
@@ -31,6 +38,7 @@ HEAD = "a" * 40
 MERGE_SHA = "b" * 40
 OTHER_SHA = "c" * 40
 OLD = "2026-11-27T10:00:00.000000Z"
+MID = "2026-11-27T10:10:00.000000Z"
 NEWER = "2026-11-27T10:20:00.000000Z"
 NOW = "2026-11-27T11:00:00.000000Z"
 SECRET_PAYLOAD_MARKER = "fixture-provider-payload-should-not-appear-in-logs"
@@ -380,7 +388,8 @@ async def test_bounded_attempts_rotate_across_restart_and_honor_cooldown(
     ):
         await seed(ledger, 1, 2, 3, 4, 5)
         await details(ledger, clock, monkeypatch).poll(client)
-        assert calls == [("POST", 1), ("GET", 1), ("POST", 2), ("GET", 2)]
+        # Never-attempted PRs are read newest first (by updated_at, then number), not oldest first.
+        assert calls == [("POST", 5), ("GET", 5), ("POST", 4), ("GET", 4)]
 
     async with (
         running(tmp_path, clock) as (ledger, _),
@@ -533,3 +542,393 @@ async def test_optional_read_budget_scales_to_fast_poll_freshness(
             patched.setattr(github_details.asyncio, "timeout", record_timeout)
             await poller.poll(client)
     assert observed == [0.25, 0.25]
+
+
+def attempt_resource(number: int) -> str:
+    return f"{MERGE_SHA_ATTEMPT_PREFIX}{number}"
+
+
+async def test_first_pass_reads_the_newest_merged_prs_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return graph(graph_record(calls[-1]))
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        numbers = range(1, 51)
+        await poll_pulls(
+            ledger, *(replace(merged(n), updated_at=MID if n == 7 else OLD) for n in numbers)
+        )
+        await poll_pulls(ledger, replace(opened(99), updated_at=NEWER))
+        poller = details(ledger, clock, monkeypatch)
+        await poller.poll(client)
+        # updated_at first, then the higher number.
+        assert calls == [7, 50]
+        newest = await ledger.pull_request(REPO, 7)
+        assert newest is not None
+        assert newest.merge_commit_sha == MERGE_SHA
+        await poller.poll(client)
+        assert calls == [7, 50, 49, 48]
+
+
+async def test_always_failing_read_ends_after_bounded_attempts_and_the_rest_drain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        number = requested_pr(request)
+        calls.append(number)
+        if number == 3:
+            return httpx.Response(
+                404, json={"message": SECRET_PAYLOAD_MARKER}
+            )  # the newest, so it is read first
+        return graph(graph_record(number))
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1, 2, 3)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS):
+            clock.advance(1)
+            await poller.poll(client)
+        assert calls.count(3) == MAX_MERGE_SHA_ATTEMPTS
+        for number in (1, 2):
+            row = await ledger.pull_request(REPO, number)
+            assert row is not None
+            assert row.merge_commit_sha == MERGE_SHA
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(3))
+        assert cursor is not None
+        assert cursor.generation == MAX_MERGE_SHA_ATTEMPTS
+        failing = await ledger.pull_request(REPO, 3)
+        assert failing is not None
+        assert cursor.watermark == f"exhausted:{failing.updated_at}:{failing.version}"
+        warnings = [r for r in caplog.records if "No merge commit" in r.getMessage()]
+        assert len(warnings) == 1
+        assert warnings[0].levelname == "WARNING"
+        assert SECRET_PAYLOAD_MARKER not in caplog.text
+        calls.clear()
+        for _ in range(3):
+            clock.advance(1)
+            await poller.poll(client)
+        assert calls == []
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        # The attempt count and the end state survive a restart.
+        await details(ledger, clock, monkeypatch).poll(client)
+        assert calls == []
+        assert await ledger.fetch_cursor(REPO, attempt_resource(3)) == cursor
+    assert len([r for r in caplog.records if "No merge commit" in r.getMessage()]) == 1
+
+
+async def test_failed_prs_retry_after_fresh_ones_least_recently_attempted_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return httpx.Response(404)
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        poller = details(ledger, clock, monkeypatch)
+        await poll_pulls(ledger, merged(1))
+        await poll_pulls(ledger, replace(opened(99), updated_at=NEWER))
+        await poller.poll(client)
+        assert calls == [1]
+        clock.advance(1)
+        await poll_pulls(ledger, merged(2), merged(3))
+        await poller.poll(client)
+        assert calls[1:] == [3, 2]  # never attempted, newest first
+        clock.advance(1)
+        calls.clear()
+        await poller.poll(client)
+        # PR 1 was attempted longest ago, though 3 has the higher number.
+        assert calls == [1, 3]
+
+
+async def test_found_after_failures_is_applied_without_an_end_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    reads = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal reads
+        reads += 1
+        number = requested_pr(request)
+        if reads < MAX_MERGE_SHA_ATTEMPTS:
+            return httpx.Response(404)
+        return graph(graph_record(number))
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS):
+            clock.advance(1)
+            await poller.poll(client)
+        row = await ledger.pull_request(REPO, 1)
+        assert row is not None
+        assert row.merge_commit_sha == MERGE_SHA
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert (cursor.watermark, cursor.generation) == ("", MAX_MERGE_SHA_ATTEMPTS)
+        assert "No merge commit" not in caplog.text
+
+
+async def test_exhausted_pr_is_selected_again_with_a_fresh_count_once_it_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return httpx.Response(404)
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS + 1):
+            clock.advance(1)
+            await poller.poll(client)
+        assert len(calls) == MAX_MERGE_SHA_ATTEMPTS
+        before = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert before is not None
+        assert before.watermark.startswith("exhausted:")
+        await poll_pulls(ledger, replace(merged(1), updated_at=NOW))
+        clock.advance(1)
+        await poller.poll(client)
+        assert len(calls) == MAX_MERGE_SHA_ATTEMPTS + 1
+        after = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert after is not None
+        assert (after.watermark, after.generation) == ("", 1)
+
+
+async def test_rate_limited_read_is_an_attempt_but_never_an_end_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    limited = False
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        if limited:
+            return httpx.Response(
+                200,
+                headers={"Retry-After": "10"},
+                json={"errors": [{"type": "RATE_LIMITED", "message": SECRET_PAYLOAD_MARKER}]},
+            )
+        return httpx.Response(404)
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1, 2)
+        poller = details(ledger, clock, monkeypatch)
+        limited = True
+        await poller.poll(client)
+        assert calls == [2]  # the limit stopped the pass after one read
+        first = await ledger.fetch_cursor(REPO, attempt_resource(2))
+        assert first is not None
+        assert (first.watermark, first.generation) == ("", 1)
+        assert await ledger.fetch_retry(REPO, DETAILS) is not None
+        limited = False
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS * 2):
+            clock.advance(11)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        # Rate limits count toward the bound, so PR 2 ended sooner than five failed reads.
+        assert calls.count(2) == MAX_MERGE_SHA_ATTEMPTS
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(2))
+        assert cursor is not None
+        assert cursor.watermark.startswith("exhausted:")
+        assert cursor.generation == MAX_MERGE_SHA_ATTEMPTS
+
+
+@pytest.mark.parametrize("failure", ["refused", "server-error", "transport", "timeout"])
+async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    plain = False
+    calls: list[int] = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        if plain:
+            return httpx.Response(404)
+        if failure == "refused":
+            return httpx.Response(401, json={"message": SECRET_PAYLOAD_MARKER})
+        if failure == "server-error":
+            return httpx.Response(503, json={"message": SECRET_PAYLOAD_MARKER})
+        if failure == "transport":
+            raise httpx.ConnectError(SECRET_PAYLOAD_MARKER)
+        await asyncio.sleep(5)
+        return graph(graph_record(1))
+
+    attempts = MAX_MERGE_SHA_ATTEMPTS + 1
+    async with (
+        running(tmp_path, clock, policy=GatePolicy(max_age=timedelta(seconds=0.4))) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(attempts):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert calls == [1] * attempts
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert (cursor.watermark, cursor.generation) == ("", attempts)
+        assert [pull.number for pull in await ledger.github_pending_merge_shas(REPO, NOW, 2)] == [1]
+        assert "No merge commit" not in caplog.text
+        # A later conclusive failure (a 404), at or past the bound, does end it.
+        plain = True
+        clock.advance(1)
+        await ledger.set_github_error(None)
+        await poller.poll(client)
+        ended = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert ended is not None
+        assert ended.watermark.startswith("exhausted:")
+        assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()
+        assert len([r for r in caplog.records if "No merge commit" in r.getMessage()]) == 1
+        assert SECRET_PAYLOAD_MARKER not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "server_error"),
+    [(500, True), (502, True), (503, True), (404, False), (400, False)],
+)
+async def test_only_server_errors_raise_github_server_error(
+    status: int, server_error: bool
+) -> None:
+    client = GitHubReadClient(API, REPO)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status))
+    ) as http:
+        with pytest.raises(GitHubUnavailable) as raised:
+            await client.get(http, "TOKEN", f"/repos/{REPO}/pulls/1")
+    assert isinstance(raised.value, GitHubServerError) is server_error
+
+
+def graph_errors(*errors: dict[str, str]) -> httpx.Response:
+    return httpx.Response(200, json={"data": None, "errors": list(errors)})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"type": "FORBIDDEN", "message": "denied"},
+        {"type": "UNAUTHORIZED", "message": "denied"},
+        {"type": "OTHER", "message": "Resource not accessible by personal access token"},
+        {"message": "Forbidden"},
+    ],
+    ids=["forbidden", "unauthorized", "not-accessible", "forbidden-message"],
+)
+async def test_graphql_authorization_errors_never_end_the_retries_and_recover_on_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: dict[str, str],
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    granted = False
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        number = requested_pr(request)
+        calls.append(number)
+        if granted:
+            return graph(graph_record(number))
+        return graph_errors(error)
+
+    attempts = MAX_MERGE_SHA_ATTEMPTS + 2
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(attempts):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert calls == [1] * attempts
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert (cursor.watermark, cursor.generation) == ("", attempts)
+        assert [pull.number for pull in await ledger.github_pending_merge_shas(REPO, NOW, 2)] == [1]
+        assert "No merge commit" not in caplog.text
+        granted = True
+        clock.advance(1)
+        await ledger.set_github_error(None)
+        await poller.poll(client)
+        row = await ledger.pull_request(REPO, 1)
+        assert row is not None
+        assert row.merge_commit_sha == MERGE_SHA
+
+
+async def test_other_graphql_errors_still_count_toward_the_end_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return graph_errors({"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest"})
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS + 1):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert len(calls) == MAX_MERGE_SHA_ATTEMPTS
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert cursor.watermark.startswith("exhausted:")
+        assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()

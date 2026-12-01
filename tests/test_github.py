@@ -26,6 +26,7 @@ from plotroom.core import ledger as ledger_module
 from plotroom.core.catalog import build_catalog
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import (
+    GITHUB_AS_OF_IS,
     PR_CLOSED,
     PR_HEAD_CHANGED,
     PR_MERGED,
@@ -296,6 +297,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             assert startup["github"] == {
                 "available": False,
                 "as_of": None,
+                "as_of_is": GITHUB_AS_OF_IS,
                 "error": "waiting for the first GitHub poll",
             }
 
@@ -325,7 +327,11 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             assert first["github"] == startup["github"]
             assert first["open_prs"] == startup["open_prs"]
             synced = tool_json(await client.call_tool("snapshot"))["data"]
-            assert synced["github"] == {"available": True, "as_of": format_time(clock.now())}
+            assert synced["github"] == {
+                "available": True,
+                "as_of": format_time(clock.now()),
+                "as_of_is": GITHUB_AS_OF_IS,
+            }
             assert synced["open_prs"] == (0 if first_empty else 1)
 
             status = 401
@@ -334,6 +340,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             assert failed["github"] == {
                 "available": False,
                 "as_of": synced["github"]["as_of"],
+                "as_of_is": GITHUB_AS_OF_IS,
                 "error": "GitHub denied access to the configured repository",
             }
             assert failed["open_prs"] == synced["open_prs"]
@@ -343,7 +350,11 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             current_rows = [pull(state="open" if first_empty else "closed", seconds=1)]
             assert await poller.poll(http)
             recovered = tool_json(await client.call_tool("snapshot"))["data"]
-            assert recovered["github"] == {"available": True, "as_of": format_time(clock.now())}
+            assert recovered["github"] == {
+                "available": True,
+                "as_of": format_time(clock.now()),
+                "as_of_is": GITHUB_AS_OF_IS,
+            }
             assert recovered["open_prs"] == (1 if first_empty else 0)
     finally:
         released.set()

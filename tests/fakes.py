@@ -29,6 +29,7 @@ from plotroom.core.events import Event as StoredEvent
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
     MERGE_SHA_ATTEMPT_PREFIX,
+    MERGE_SHA_EXHAUSTED,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     SNAPSHOT_HEALTH,
@@ -639,9 +640,14 @@ class _MemoryTransaction:
             )
         )
 
-    async def save_item(self, item: Item) -> None:
+    async def save_item(self, item: Item, *, record_change: bool = True) -> None:
         self._live()
         self.items[item.id] = copy.deepcopy(item)
+        if record_change:
+            self.changes.append(copy.deepcopy(item))
+
+    async def record_item_change(self, item: Item) -> None:
+        self._live()
         self.changes.append(copy.deepcopy(item))
 
     async def allocate_seq(self) -> int:
@@ -828,6 +834,7 @@ class MemoryStore:
         *,
         checklist_lane: str | None = None,
         include_github_health: bool = False,
+        refusals_since: str | None = None,
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None, FetchCursor | None]:
         board, github = (
             (await self.read_board(role), None)
@@ -1010,25 +1017,26 @@ class MemoryStore:
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
     ) -> tuple[PullRequest, ...]:
-        def priority(row: PullRequest) -> tuple[str, int, int]:
+        fresh: list[PullRequest] = []
+        retries: list[tuple[PullRequest, FetchCursor]] = []
+        for row in self._pulls.values():
+            if not (
+                row.repository == repository
+                and row.complete
+                and row.state == "merged"
+                and row.merge_commit_sha is None
+            ):
+                continue
             attempt = self._fetch_cursors.get(
                 (repository, f"{MERGE_SHA_ATTEMPT_PREFIX}{row.number}")
             )
-            return (
-                min(attempt.as_of if attempt else row.updated_at, as_of),
-                attempt.generation if attempt else 0,
-                row.number,
-            )
-
-        rows = [
-            row
-            for row in self._pulls.values()
-            if row.repository == repository
-            and row.complete
-            and row.state == "merged"
-            and row.merge_commit_sha is None
-        ]
-        return tuple(sorted(rows, key=priority)[:limit])
+            if attempt is None:
+                fresh.append(row)
+            elif attempt.watermark != f"{MERGE_SHA_EXHAUSTED}{row.updated_at}:{row.version}":
+                retries.append((row, attempt))
+        fresh.sort(key=lambda row: (row.updated_at, row.number), reverse=True)
+        retries.sort(key=lambda item: (item[1].as_of, item[1].generation, -item[0].number))
+        return (*fresh, *(row for row, _ in retries))[:limit]
 
     async def fetch_cursor(self, repository: str, resource: str) -> FetchCursor | None:
         return self._fetch_cursors.get((repository, resource))
@@ -1047,7 +1055,11 @@ class MemoryStore:
         return copy.deepcopy(item)
 
     async def first_item_change(self, role: str, cursor: int) -> tuple[int, dict[str, Any] | None]:
-        found = next((i for i in self._changes if i.seq > cursor and visible(i, role)), None)
+        found = min(
+            (i for i in self._changes if i.seq > cursor and visible(i, role)),
+            key=lambda i: i.seq,
+            default=None,
+        )
         return self._seq, asdict(found) if found is not None else None
 
     async def pending_action(self) -> Action | None:

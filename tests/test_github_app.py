@@ -37,6 +37,7 @@ PERMISSIONS = {
     "deployments": "read",
     "issues": "read",
     "pull_requests": "read",
+    "statuses": "read",
 }
 MAIN = "b" * 40
 

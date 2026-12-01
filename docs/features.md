@@ -16,6 +16,25 @@ poll_seconds = 60
 image_jobs = ["build image"]
 ```
 
+The first poll of a busy repository reads every pull request page and commits each page as it
+arrives. While it runs, `snapshot().github.backfill` shows `pages_done`, `pages_total` (null when
+GitHub sends no last page) and `pulls_seen`; it disappears when the walk ends. The first walk
+raises its next items together at the end, so a client waiting with `wait` wakes a bounded number
+of times (about once for each role that received items), not once per item.
+`snapshot().github.as_of_is` says that `as_of` is the time of the last pull request list poll;
+a later full reconciliation advances it when it passes the point an incremental poll would have
+read, before the walk finishes.
+
+When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rate limit, such as
+check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
+once, `snapshot().github.unreadable` lists the resource with its status (refusals only, for about
+fifteen minutes after the last refused read), and `merge_gate` says the credential cannot read it.
+A compare that cannot be read for the overlap check records why (the file list reached GitHub's
+300-file compare limit, the PR was not ahead, or head or main moved during the read); the cause appears in
+the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. A failed check is
+not a flake candidate when it is in `ignore_checks`, and an annotation inside `.github/` is never
+an unchanged-path test candidate.
+
 ### GitHub App credentials
 
 For a project using an installed GitHub App, add its public client ID and
@@ -35,8 +54,9 @@ The path is relative to the config file. App mode uses the mounted key and
 keeps installation tokens in memory until refresh. App authentication uses
 the GitHub HTTPS API. Projects without this
 table use the PAT configuration above. The App needs the repository selected
-in its installation and read access to Actions, Checks, Contents, Deployments,
-Issues, and Pull requests. Plotroom requests those permissions for the configured
+in its installation and read access to Actions, Checks, Commit statuses, Contents,
+Deployments, Issues, and Pull requests. An installation created before Commit statuses read was
+requested must be granted it by the App owner before token requests succeed. Plotroom requests those permissions for the configured
 repository only. Keep private-key bytes out of TOML and the project data directory.
 
 To mirror work items, select one source in the project table. A local BMad tree
@@ -60,7 +80,8 @@ tickets. The daemon preserves the last mirror when a source refresh fails.
 
 The orchestrator and clerk can call `merge_gate(pr)` for an advisory verdict
 with the checked PR head, the evidence watermark, and the first reason for a
-refusal. Configure the gate in the project's GitHub table.
+refusal. Its `as_of_is` names what the watermark measures: the oldest observation the verdict
+used. Configure the gate in the project's GitHub table.
 
 ```toml
 [projects.example.github]

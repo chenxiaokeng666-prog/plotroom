@@ -14,6 +14,7 @@ from plotroom.core.github_projection import (
     CHECKS,
     COMMIT_STATUS_BUCKETS,
     COMMIT_STATUSES,
+    COMPARISON_CAUSES,
     KODUS_REVIEW,
     LABELS,
     MAIN,
@@ -24,6 +25,9 @@ from plotroom.core.github_projection import (
     GitHubRecord,
     GitHubResource,
     checks_for_head,
+    recorded_refusal,
+    recorded_unreadable,
+    refusal_reason,
     unresolved_threads,
 )
 from plotroom.core.kodus_review import KodusReviewPolicy, trusted_current_check
@@ -103,6 +107,13 @@ class GateReason:
     exit_class: ExitClass = 2
 
 
+# What GateVerdict.as_of measures.
+GATE_AS_OF_IS = (
+    "the oldest observation the verdict used: the pull request, the pull request list poll "
+    "and each piece of evidence the rules read"
+)
+
+
 @dataclass(frozen=True)
 class GateVerdict:
     verdict: VerdictKind
@@ -110,6 +121,7 @@ class GateVerdict:
     exit_class: ExitClass
     head_sha: str | None
     as_of: str | None
+    as_of_is: str = GATE_AS_OF_IS
 
 
 @dataclass(frozen=True)
@@ -209,17 +221,27 @@ def _commit_status_buckets(statuses: GitHubResource) -> list[tuple[str, str]] | 
     return list(latest.values())
 
 
+def _unreadable_message(resource: str, evidence: GitHubResource | None, plain: str) -> str:
+    refused = recorded_refusal(evidence)
+    if refused is not None:
+        return refusal_reason(resource, refused["status"])
+    return f"could not read {plain}"
+
+
 def _rule_checks(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     pull, checks = snapshot.pull, snapshot.checks
     if pull is None or checks is None or not checks.complete:
-        return GateReason("checks_unreadable", "could not read the checks")
+        return GateReason("checks_unreadable", _unreadable_message(CHECKS, checks, "the checks"))
     if not fresh(checks.as_of, now, policy.max_age):
         return GateReason("checks_stale", "check evidence is stale")
     buckets = _check_buckets(checks, pull.head_sha)
     if buckets is None:
         return GateReason("checks_unreadable", "could not read the checks")
     statuses = snapshot.commit_statuses
-    unreadable = GateReason("commit_statuses_unreadable", "could not read the commit statuses")
+    unreadable = GateReason(
+        "commit_statuses_unreadable",
+        _unreadable_message(COMMIT_STATUSES, statuses, "the commit statuses"),
+    )
     if (
         statuses is None
         or not statuses.complete
@@ -526,6 +548,17 @@ def _rule_overlap(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> 
         return unreadable
     overlap = pinned_overlap(comparison, pull, branch, tip)
     if overlap is None:
+        # Name the cause only when the comparison itself is the reason and the recorded cause
+        # belongs to this head and this tip.
+        cause = recorded_unreadable(comparison)
+        if (
+            cause is not None
+            and comparison.attributes.get("head_sha") == pull.head_sha
+            and comparison.attributes.get("main_tip") == tip
+        ):
+            return GateReason(
+                "overlap_unreadable", f"{unreadable.detail}: {COMPARISON_CAUSES[cause]}"
+            )
         return unreadable
     merge_base, paths = overlap
     if not paths:

@@ -11,15 +11,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
     MERGE_SHA_ATTEMPT_PREFIX,
+    MERGE_SHA_EXHAUSTED,
+    PULL_BACKFILL,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     TERMINAL_PULL_DETAIL_BUDGET,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
+    PullBackfill,
     PullRequest,
 )
-from plotroom.core.github_projection import GitHubRecord, GitHubResource
+from plotroom.core.github_projection import GitHubRecord, GitHubResource, refusal_reason
 from plotroom.core.lanes import Lane, with_projected_pr
 
 PULL = text(
@@ -191,10 +194,47 @@ async def save_fetch_retry(
         await connection.execute(SAVE_RETRY, {**keys, **asdict(retry)})
 
 
-async def summary(connection: AsyncConnection, repository: str) -> GitHubSummary:
+MAX_UNREADABLE = 8
+# Incomplete rows that carry a refusal, newest first. The poller rewrites a standing refusal
+# every poll, so a refusal that is no longer re-read has an old as_of; ``since`` drops those in SQL.
+UNREADABLE = text("""
+    SELECT resource, json_extract(attributes, '$.refused.status') AS status,
+           MAX(as_of) AS as_of
+    FROM github_resources
+    WHERE repository = :repository AND NOT complete
+      AND json_type(attributes, '$.refused') = 'object'
+      AND (:since IS NULL OR as_of >= :since)
+    GROUP BY resource, status
+    ORDER BY as_of DESC, resource, status
+    LIMIT :limit
+""")
+
+
+async def summary(
+    connection: AsyncConnection, repository: str, refusals_since: str | None = None
+) -> GitHubSummary:
     opened = (await connection.execute(OPEN_COUNT, {"repository": repository})).scalar_one()
     cursor = await fetch_cursor(connection, repository, PULL_REQUESTS)
-    return GitHubSummary(int(opened), cursor.as_of if cursor is not None else None)
+    refused = await connection.execute(
+        UNREADABLE,
+        {"repository": repository, "limit": MAX_UNREADABLE, "since": refusals_since},
+    )
+    unreadable = tuple(
+        {
+            "resource": row.resource,
+            "status": row.status,
+            "reason": refusal_reason(row.resource, row.status),
+            "as_of": row.as_of,
+        }
+        for row in refused
+    )
+    marker = await fetch_cursor(connection, repository, PULL_BACKFILL)
+    return GitHubSummary(
+        int(opened),
+        cursor.as_of if cursor is not None else None,
+        unreadable,
+        PullBackfill.decode(marker.watermark) if marker is not None else None,
+    )
 
 
 RESOURCE = text("""
@@ -240,10 +280,14 @@ PENDING_MERGE_SHAS = text("""
       ON attempt.repository = pr.repository AND attempt.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete AND pr.state = 'merged'
       AND pr.merge_commit_sha IS NULL
-    ORDER BY MIN(COALESCE(attempt.as_of, pr.updated_at), :as_of),
-             COALESCE(attempt.generation, 0), pr.number
+      AND (attempt.watermark IS NULL
+           OR attempt.watermark != :exhausted || pr.updated_at || ':' || pr.version)
+    ORDER BY (attempt.generation IS NULL) DESC,
+             CASE WHEN attempt.generation IS NULL THEN pr.updated_at END DESC,
+             attempt.as_of, attempt.generation, pr.number DESC
     LIMIT :limit
 """)
+
 OPEN_PULLS = text(
     "SELECT * FROM github_pull_requests WHERE repository = :repository "
     "AND complete AND state = 'open' ORDER BY number"
@@ -324,7 +368,7 @@ async def github_pending_merge_shas(
         {
             "repository": repository,
             "prefix": MERGE_SHA_ATTEMPT_PREFIX,
-            "as_of": as_of,
+            "exhausted": MERGE_SHA_EXHAUSTED,
             "limit": limit,
         },
     )

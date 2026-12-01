@@ -26,3 +26,7 @@ Verify: A fixture policy job that fails on an untouched workflow path opens no f
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-merge-controller/epic-merge-controller.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/284

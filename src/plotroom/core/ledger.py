@@ -7,7 +7,7 @@ import copy
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -28,13 +28,17 @@ from plotroom.core.events import (
     validate_fields,
 )
 from plotroom.core.github import (
+    PULL_REQUESTS,
     SNAPSHOT_HEALTH,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
     ObservedPull,
+    PullBackfill,
     PullRequest,
+    apply_pull_page,
     apply_pull_poll,
+    save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
@@ -55,6 +59,8 @@ from plotroom.ports.store import Board, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
 _WAITING_FOR_GITHUB = "waiting for the first GitHub poll"
+# A refusal the poller has not re-observed for this long no longer shows in the snapshot.
+REFUSAL_WINDOW = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -129,6 +135,10 @@ class Ledger:
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self._github_error_revision = 0
+        # True from a first walk's first deferred page until the pull request list cursor exists
+        # (the final page saved it). A provider error, a rate limit or a cancel leaves it set: the
+        # board is still half projected, so no transaction reconciles it until a walk ends.
+        self._first_walk_open = False
         # A reopened ledger does not inherit the previous daemon's health.
         self._github_snapshot_epoch = uuid4().hex
         self.session_workers = dict(session_workers or {})
@@ -241,7 +251,10 @@ class Ledger:
 
             async def publish(uow: UnitOfWork) -> None:
                 await uow.save_fetch_cursor(repository, SNAPSHOT_HEALTH, marker)
-                uow.all_merge_pulls = True
+                # Until the first walk finishes its pages are only partly projected; its final
+                # page and the recovery commit do the one reconcile.
+                if await uow.fetch_cursor(repository, PULL_REQUESTS) is not None:
+                    uow.all_merge_pulls = True
 
             publication = self._enqueue_work("system", publish)
         else:
@@ -269,12 +282,90 @@ class Ledger:
         pulls: tuple[ObservedPull, ...],
         as_of: str,
     ) -> bool:
+        return await self._commit_pull_observation(
+            lambda uow: apply_pull_poll(uow, repository, baseline, pulls, as_of),
+            repository,
+            as_of,
+            saves_cursor=True,
+        )
+
+    async def commit_github_pull_page(
+        self,
+        repository: str,
+        expected: FetchCursor | None,
+        pulls: tuple[ObservedPull, ...],
+        as_of: str,
+        *,
+        first: bool,
+        final: bool,
+        progress: PullBackfill | None,
+        cursor: FetchCursor | None,
+    ) -> bool:
+        """Commit one page of a full walk; ``cursor`` is saved with it when it is not None.
+
+        The first walk raises no next items until its final page, and that transaction records
+        one change for all of them, so a waiting client wakes once rather than once per item.
+        """
+
+        async def commit_page(uow: UnitOfWork) -> bool:
+            if first:
+                self._first_walk_open = not final
+            if first and final:
+                uow.quiet_items()
+                uow.pull_overlaps_changed()
+                uow.all_merge_pulls = True
+            return await apply_pull_page(
+                uow,
+                repository,
+                expected,
+                pulls,
+                as_of,
+                initial=first,
+                cursor=cursor,
+                progress=progress,
+            )
+
+        return await self._commit_pull_observation(
+            commit_page,
+            repository,
+            as_of,
+            saves_cursor=cursor is not None,
+            quiet_refresh=first,
+        )
+
+    async def _first_walk_deferring(self, uow: UnitOfWork) -> bool:
+        """True while the initial projection is incomplete; clears a flag the cursor outlived."""
+        if (
+            self._first_walk_open
+            and self.github_repository is not None
+            and await uow.fetch_cursor(self.github_repository, PULL_REQUESTS) is not None
+        ):
+            self._first_walk_open = False  # the final page, or another commit, saved the cursor
+        return self._first_walk_open
+
+    async def clear_github_pull_backfill(self, repository: str) -> None:
+        """Drop the progress marker of a walk that ended without finishing."""
+
+        async def clear(uow: UnitOfWork) -> None:
+            await save_pull_backfill(uow, repository, None, format_time(uow.now()))
+
+        await self.run("system", clear)
+
+    async def _commit_pull_observation(
+        self,
+        apply: Callable[[UnitOfWork], Awaitable[bool]],
+        repository: str,
+        as_of: str,
+        *,
+        saves_cursor: bool,
+        quiet_refresh: bool = False,
+    ) -> bool:
         error_revision = self._github_error_revision
         refresh: asyncio.Future[None] | None = None
 
         async def commit_observation(uow: UnitOfWork) -> bool:
-            committed = await apply_pull_poll(uow, repository, baseline, pulls, as_of)
-            if committed:
+            committed = await apply(uow)
+            if committed and saves_cursor:
                 await uow.save_fetch_cursor(
                     repository, SNAPSHOT_HEALTH, self._snapshot_health_cursor(None, as_of)
                 )
@@ -284,13 +375,19 @@ class Ledger:
             nonlocal refresh
             if (
                 not committed
+                or not saves_cursor
                 or self.github_error is None
                 or self._github_error_revision != error_revision
             ):
                 return
             self.github_error = None
             if self._live_merge_controller and self._writer.running:
-                refresh = self._enqueue_work("system", self._mark_all_merge_pulls)
+                refresh = self._enqueue_work(
+                    "system",
+                    self._mark_all_merge_pulls_quietly
+                    if quiet_refresh
+                    else self._mark_all_merge_pulls,
+                )
                 # A canceled active poll still commits and queues its refresh.
                 refresh.add_done_callback(_consume_write_failure)
 
@@ -303,19 +400,29 @@ class Ledger:
     async def _mark_all_merge_pulls(uow: UnitOfWork) -> None:
         uow.all_merge_pulls = True
 
+    @staticmethod
+    async def _mark_all_merge_pulls_quietly(uow: UnitOfWork) -> None:
+        uow.quiet_items()
+        uow.all_merge_pulls = True
+
     async def refresh_merge_controller(self) -> None:
         if self._live_merge_controller:
             await self.run("system", self._mark_all_merge_pulls)
 
     async def _refresh_merge_controller(self, uow: UnitOfWork) -> None:
+        deferred = await self._first_walk_deferring(uow)
         if (
             self._live_merge_controller
             and self.github_repository is not None
             and (
-                uow.all_merge_pulls
-                or uow.merge_pull_numbers
-                or uow.merge_check_heads
-                or uow.merge_observations
+                uow.merge_observations
+                if deferred
+                else (
+                    uow.all_merge_pulls
+                    or uow.merge_pull_numbers
+                    or uow.merge_check_heads
+                    or uow.merge_observations
+                )
             )
         ):
             clerk = await self._merge_clerk() if self._merge_clerk is not None else False
@@ -327,6 +434,7 @@ class Ledger:
                 clerk=clerk,
                 stage_fixture_merges=self._fixture_merge_enabled,
                 branch_updates=self._fixture_branch_updates,
+                observations_only=deferred,
             )
 
     async def _evaluate_triggers(self, tx: Transaction) -> None:
@@ -370,10 +478,15 @@ class Ledger:
                 search=self._search,
             )
             result = await work(uow)
-            await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
+            await uow.refresh_overlaps(
+                self.github_repository,
+                self._github_tree_path,
+                defer_pulls=await self._first_walk_deferring(uow),
+            )
             await self._refresh_merge_controller(uow)
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             await self._evaluate_triggers(tx)
+            await uow.flush_item_changes()
             return result
 
         return self._writer.enqueue(in_transaction, after_commit=after_commit)
@@ -464,7 +577,11 @@ class Ledger:
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
-            await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
+            await uow.refresh_overlaps(
+                self.github_repository,
+                self._github_tree_path,
+                defer_pulls=await self._first_walk_deferring(uow),
+            )
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             if registered.record_if is not None and not registered.record_if(result):
                 await tx.insert_noop_receipt(
@@ -611,13 +728,31 @@ class Ledger:
         board, github, _, _ = await self.read_snapshot(role)
         return board, github
 
+    def _refusal_cutoff(self) -> str:
+        return format_time(self._clock.now() - REFUSAL_WINDOW)
+
+    def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:
+        """Keep only refusals the poller re-observed recently; each entry's as_of is dropped."""
+        if github is None or not github.unreadable:
+            return github
+        cutoff = self._refusal_cutoff()
+        current = tuple(
+            {key: value for key, value in entry.items() if key != "as_of"}
+            for entry in github.unreadable
+            if entry["as_of"] >= cutoff
+        )
+        return replace(github, unreadable=current)
+
     async def snapshot_summary(
         self, role: str, *, checklist_lane: str | None = None
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None]:
         board, github, counts, claims, freeze, _ = await self._store.read_snapshot(
-            role, self.github_repository, checklist_lane=checklist_lane
+            role,
+            self.github_repository,
+            checklist_lane=checklist_lane,
+            refusals_since=self._refusal_cutoff(),
         )
-        return board, github, counts, claims, freeze
+        return board, self._current_refusals(github), counts, claims, freeze
 
     async def snapshot_observation(
         self, role: str, *, checklist_lane: str | None = None
@@ -627,7 +762,9 @@ class Ledger:
             self.github_repository,
             checklist_lane=checklist_lane,
             include_github_health=True,
+            refusals_since=self._refusal_cutoff(),
         )
+        github = self._current_refusals(github)
         error = None
         if github is not None:
             error = _WAITING_FOR_GITHUB

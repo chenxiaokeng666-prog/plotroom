@@ -26,3 +26,7 @@ Verify: With a fixture GitHub that answers 403 for check runs, the daemon logs t
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/epic-one-inbox.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/284

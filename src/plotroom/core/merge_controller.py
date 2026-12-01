@@ -9,6 +9,7 @@ from plotroom.core.actions import CONTROLLER_MERGE
 from plotroom.core.branch_updates import eligible_branch_update, stage_branch_update
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github import PullRequest
+from plotroom.core.github_projection import recorded_refusal
 from plotroom.core.merge_gate import (
     GatePolicy,
     GateSnapshot,
@@ -47,6 +48,7 @@ MERGE_EVENTS = {
         FieldSpec("reasons", "array"),
         FieldSpec("exit_class", "int"),
         FieldSpec("as_of", "str", required=False),
+        FieldSpec("as_of_is", "str", required=False),
         FieldSpec("supersedes_head_sha", "str", required=False),
     ),
     MERGE_OBSERVED: (
@@ -75,6 +77,8 @@ MERGE_ITEMS = (
     ItemKind(OUTSIDE_GATE_MERGE, 10, False, ("Inspect the merge observed outside the gate",)),
 )
 _QUIET_REFUSALS = {"checks_pending", "checks_below_minimum"}
+_EVIDENCE_GAPS = {"checks_unreadable", "pr_unavailable"}
+_UNREAD_PREFIX = "could not read"  # The gate's wording when no provider refusal is recorded.
 
 
 def pull_fields(pull: PullRequest) -> dict[str, Any]:
@@ -143,6 +147,7 @@ async def log_verdict(
             fields["supersedes_head_sha"] = prior_head
     if verdict.as_of is not None:
         fields["as_of"] = verdict.as_of
+        fields["as_of_is"] = verdict.as_of_is
     revision = previous.seq if previous is not None else 0
     key = f"{pull.repository}#{pull.number}:{revision}"
     result = await uow.append(
@@ -216,36 +221,64 @@ async def _merge_item(
             )
 
 
+def _transient_gap(code: str, snapshot: GateSnapshot) -> bool:
+    """A momentary evidence gap; a recorded provider refusal is an ordinary, lasting reason."""
+    return code == "pr_unavailable" or (
+        code == "checks_unreadable" and recorded_refusal(snapshot.checks) is None
+    )
+
+
+def _was_gap(reason: dict[str, Any]) -> bool:
+    """Whether an item's stored reason was itself a transient gap (see ``_transient_gap``)."""
+    return reason["code"] == "pr_unavailable" or (
+        reason["code"] == "checks_unreadable" and reason["detail"].startswith(_UNREAD_PREFIX)
+    )
+
+
 async def _refusal_item(
     uow: UnitOfWork, pull: PullRequest, snapshot: GateSnapshot, verdict: GateVerdict
 ) -> None:
     lane = snapshot.lane
     subject = str(pull.number)
     reason = verdict.reasons[0]
-    if reason.code in _QUIET_REFUSALS or (
-        snapshot.checks is None and reason.code in {"checks_unreadable", "pr_unavailable"}
+    shown = asdict(reason)
+    current = await uow.active_item(MERGE_REFUSAL, subject)
+    role = f"worker:{lane.worker}" if lane else "orchestrator"
+    if (
+        current is not None
+        and _transient_gap(reason.code, snapshot)
+        and not _was_gap(current.context["reason"])
+        and current.context["head_sha"] == pull.head_sha
+    ):
+        # Evidence is momentarily missing: the open item keeps its reason until a clear verdict,
+        # and a new owner is told that reason, not the gap.
+        if current.role == role:
+            return
+        shown = current.context["reason"]
+    elif reason.code in _QUIET_REFUSALS or (
+        snapshot.checks is None and reason.code in _EVIDENCE_GAPS
     ):
         await uow.clear_item(MERGE_REFUSAL, subject)
         return
-    context = {**pull_fields(pull), "reason": asdict(reason), "lane": lane.id if lane else None}
-    current = await uow.active_item(MERGE_REFUSAL, subject)
-    role = f"worker:{lane.worker}" if lane else "orchestrator"
+    context = {**pull_fields(pull), "reason": shown, "lane": lane.id if lane else None}
     if current is not None:
         if (current.context, current.role) == (context, role):
             return
-        await uow.clear_item(MERGE_REFUSAL, subject)
-    fingerprint = sha256(reason.detail.encode()).hexdigest()
-    key = f"{pull.repository}#{pull.number}@{pull.head_sha}:{reason.code}:{fingerprint}"
+        if current.role != role:
+            # The item is addressed to a role; a new owner gets a new item.
+            await uow.clear_item(MERGE_REFUSAL, subject)
+    fingerprint = sha256(shown["detail"].encode()).hexdigest()
+    key = f"{pull.repository}#{pull.number}@{pull.head_sha}:{shown['code']}:{fingerprint}"
     reported = await uow.append(
         NewEvent(
             "core",
             MERGE_REFUSAL_REPORTED,
             key,
-            {**pull_fields(pull), "reason": asdict(reason)},
+            {**pull_fields(pull), "reason": shown},
             lane_id=lane.id if lane else None,
         )
     )
-    delivered = await uow.append(
+    await uow.append(
         NewEvent(
             "core",
             MERGE_REFUSAL_DELIVERED,
@@ -254,8 +287,8 @@ async def _refusal_item(
             lane_id=lane.id if lane else None,
         )
     )
-    if delivered.created:
-        await uow.raise_item(MERGE_REFUSAL, subject, role, context)
+    # A reason that returns has its events already; the item still follows the refusal.
+    await uow.raise_item(MERGE_REFUSAL, subject, role, context)
 
 
 async def reconcile_merge_controller(
@@ -267,7 +300,19 @@ async def reconcile_merge_controller(
     clerk: bool,
     stage_fixture_merges: bool,
     branch_updates: bool,
+    observations_only: bool = False,
 ) -> None:
+    """Record merge observations, then reconcile each affected pull request's gate and items.
+
+    ``observations_only`` stops after the observations: a first pull request walk defers the
+    per-PR reconcile until its last page, but an open-to-merged transition is seen only once.
+    """
+    for number in sorted(uow.merge_observations):
+        pull, transition = uow.merge_observations[number]
+        if pull.repository == repository:
+            await observe_merge(uow, pull, transition=transition)
+    if observations_only:
+        return
     numbers = set(uow.merge_pull_numbers)
     pulls = None
     if uow.all_merge_pulls or uow.merge_check_heads or len(numbers) > 1:
@@ -280,10 +325,6 @@ async def reconcile_merge_controller(
     lane_index = (
         MergeLaneIndex(await uow.active_lanes(), pulls) if pulls is not None and numbers else None
     )
-    for number in sorted(uow.merge_observations):
-        pull, transition = uow.merge_observations[number]
-        if pull.repository == repository:
-            await observe_merge(uow, pull, transition=transition)
     for number in sorted(numbers):
         snapshot = replace(
             await load_gate_snapshot(uow, repository, number, lane_index=lane_index),

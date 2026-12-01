@@ -26,3 +26,7 @@ Verify: On a fixture repository with hundreds of PRs, snapshot() shows backfill 
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/epic-one-inbox.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/284

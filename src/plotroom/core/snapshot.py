@@ -6,12 +6,12 @@ import json
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
-from typing import Any
+from typing import Any, cast
 
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError
-from plotroom.core.github import GitHubSummary
+from plotroom.core.github import GITHUB_AS_OF_IS, GitHubSummary
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.ports.search import SearchPage
@@ -101,9 +101,16 @@ def render_snapshot(
         board["triggers"] = trigger_counts
     if github is not None:
         board["open_prs"] = github.open_prs
-        board["github"] = {"available": github_error is None, "as_of": github.as_of}
+        summary: dict[str, Any] = {
+            "available": github_error is None,
+            "as_of": github.as_of,
+            "as_of_is": GITHUB_AS_OF_IS,
+        }
+        if github.backfill is not None:
+            summary["backfill"] = github.backfill.render()
         if github_error is not None:
-            board["github"]["error"] = github_error
+            summary["error"] = github_error
+        board["github"] = summary
     page: list[dict[str, Any]] = []
     if lane_details:
         board["lane_details"] = page
@@ -134,6 +141,15 @@ def render_snapshot(
         if not _add(board, listed, asdict(item), budget):
             board["left_out"] += 1
             break
+    # Refusals take only the budget the lanes and items left over.
+    if github is not None and github.unreadable:
+        unreadable: list[dict[str, Any]] = []
+        cast("dict[str, Any]", board["github"])["unreadable"] = unreadable
+        for entry in github.unreadable:
+            if not _add(board, unreadable, entry, budget):
+                break
+        if not unreadable:
+            del cast("dict[str, Any]", board["github"])["unreadable"]
     return board
 
 
