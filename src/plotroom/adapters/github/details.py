@@ -58,6 +58,7 @@ from plotroom.core.github import (
     apply_ask_comment_history,
     apply_comments,
     apply_merge_sha_backfill,
+    valid_git_sha,
 )
 from plotroom.core.github_projection import (
     ASK_COMMENT_HISTORY,
@@ -116,6 +117,7 @@ MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
 MAX_LOG_ATTEMPTS = 3  # reads of one failing job's log per daemon run
 KODUS_REVIEW_READ_TIMEOUT = 5.0
 MERGE_SHA_READ_TIMEOUT = 3
+PULL_HEAD_READ_TIMEOUT = 5
 _READ_ERRORS = (
     GitHubUnavailable,
     httpx.RequestError,
@@ -193,6 +195,26 @@ class GitHubDetailPoller:
             TypeError,
             OverflowError,
         ):
+            return None
+
+    async def read_pull_head(self, number: int) -> str | None:
+        """The head GitHub reports for an open PR right now; None when it cannot say."""
+        try:
+            async with (
+                asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
+                repository_client(self.credential) as client,
+            ):
+                if await self.cooling_down():
+                    return None
+                current = obj(
+                    await self.api.get(client, await self.credential.token(), f"/pulls/{number}")
+                )
+                head = string(obj(current["head"])["sha"])
+                return head if current["state"] == "open" and valid_git_sha(head) else None
+        except GitHubRateLimited as exc:
+            await self.record_rate_limit(exc)
+            return None
+        except (*_READ_ERRORS, TimeoutError):
             return None
 
     async def read_gate_snapshot(

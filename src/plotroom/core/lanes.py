@@ -17,9 +17,24 @@ from plotroom.core.work_items import refresh_idle_workers
 
 if TYPE_CHECKING:
     from plotroom.core.actions import Action
+    from plotroom.core.github import PullRequest
     from plotroom.core.unit_of_work import UnitOfWork
 
 LANE_WAITING = "lane_waiting"
+PROJECTION_REFUSAL = "the PR and head must match the open GitHub projection"
+
+
+class HeadMismatch(LedgerError):
+    """The projection holds another head for the PR than the one given.
+
+    The projection trails a push by up to a poll, so the head given may be right. The ledger
+    asks GitHub, outside the transaction, and adds to the message only what that read confirms.
+    """
+
+    def __init__(self, message: str, *, pr: int, given: str) -> None:
+        super().__init__("conflict", message)
+        self.pr = pr
+        self.given = given
 
 
 @dataclass(frozen=True)
@@ -168,11 +183,45 @@ async def ready_lane(
     if repository is not None:
         pr = await uow.open_branch_pull(repository, lane.branch)
         if pr is None or pr.number != args["pr"] or pr.head_sha != args["head_sha"]:
-            raise LedgerError("conflict", "the PR and head must match the open GitHub projection")
+            raise await _projection_mismatch(uow, repository, lane, args, pr)
     await declare_checklist(uow, lane, repository, args)
     return await _save(
         uow, replace(lane, state="ready", waiting_on=None, pr=args["pr"], head_sha=args["head_sha"])
     )
+
+
+async def _projection_mismatch(
+    uow: UnitOfWork,
+    repository: str,
+    lane: Lane,
+    args: dict[str, Any],
+    open_pull: PullRequest | None,
+) -> LedgerError:
+    """The refusal, saying what the projection holds for the PR and as of when."""
+    from plotroom.core.github import PULL_REQUESTS
+
+    cursor = await uow.fetch_cursor(repository, PULL_REQUESTS)
+    number, given = args["pr"], args["head_sha"]
+    held = await uow.pull_request(repository, number)
+    as_of = cursor.as_of if cursor is not None else held.as_of if held is not None else None
+    when = f" as of {as_of}" if as_of is not None else ""
+    if held is None:
+        seen = f"the projection has no PR #{number}{when}"
+    elif held.state != "open":
+        seen = f"the projection holds PR #{number} as {held.state}{when}"
+    elif open_pull is not None and open_pull.number != number:
+        seen = (
+            f"the projection holds PR #{open_pull.number} on the lane's branch{when}, not #{number}"
+        )
+    elif held.branch != lane.branch:
+        seen = f"the projection holds PR #{number} on branch {held.branch}{when}, not the lane's"
+    else:
+        message = (
+            f"{PROJECTION_REFUSAL}: the projection holds head {held.head_sha} for PR #{number}"
+            f"{when}, not the given {given}"
+        )
+        return HeadMismatch(message, pr=number, given=given)
+    return LedgerError("conflict", f"{PROJECTION_REFUSAL}: {seen}")
 
 
 async def refresh_ready_lanes(uow: UnitOfWork, repository: str, branch: str) -> None:
