@@ -27,13 +27,68 @@ references = [".claude/skills/clerk/templates/ledger.md"]
 unknown = "What live clerk ledgers hold beyond the template; the clerk spike (epic 1 entry 1, #12) answers."
 
 [[entry]]
+id = 9
+type = "story"
+title = "Merge records with the merger and auto-merge"
+description = "Per R3, each observed merge records its merge commit, merge time, the merger's login and whether GitHub auto-merge was armed, by whom and when, read within one poll of the merge."
+verify = "For fixture merges by hand and by auto-merge, each record shows the merge commit, time, merger and auto-merge fields within one poll, and a merge whose fields GitHub returns late is completed on a later poll."
+covers = ["R3"]
+after = ["2.21"]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 10
+type = "story"
+title = "One call lists the project's PRs"
+description = "Per R4, a prs tool returns the project's PRs, paged within the token budget, with number, title, head SHA and branch, state, draft, merge state, labels, merge time, merge commit, merger, auto-merge and owning lane."
+verify = "On a fixture repository, prs returns every listed field for open and merged PRs, pages within the budget, filters by state, and shows the owning lane from the lane table."
+covers = ["R4"]
+after = [9]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 11
+type = "story"
+title = "A red main reports its failing jobs with log excerpts"
+description = "Per R5, when main's latest completed CI run goes red, the orchestrator gets one item naming the run, the failing jobs and tests and a short log excerpt for each failing test; the full job logs are kept where the orchestrator can read them."
+verify = "A fixture red run on main opens one item with the run, jobs, tests and a three-line excerpt each, the full logs can be read through the server, and a second poll of the same run opens nothing new."
+covers = ["R5"]
+after = ["4.2"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 12
+type = "story"
+title = "Tell a lane its PR merged"
+description = "Per R6, when a lane's PR merges its worker is told once through its configured channel (switchboard send for Codex, the outbox and drain for Claude), and the documentation shows how to configure both routes."
+verify = "For a fixture merge of a Codex lane's PR and a Claude lane's PR, each worker receives one message with the PR and merge commit, a restart sends no duplicate, and a lane with no route opens an item for the orchestrator."
+covers = ["R6"]
+after = ["3.6", "3.7", 9]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 13
+type = "story"
+title = "Setup and client documentation from the 0.1.1 trial"
+description = "The README and docs cover what the trial had to discover: which GitHub token reads a private repository (R2) and the permissions the App needs; plotroom connect --existing-local, shown in --help and used in the client snippets; that lane_ready needs the PR open at that head; the fixed local tokens file and what plotroom token issue writes there; watcher_not_running items and how a long-running plotroom watch clears them; that every role sees every tool and calls are checked; goal_set's text argument; a copy-paste Codex configuration with per-tool approval; the default port and how to change it; Python 3.14 and uvx --managed-python; one lane per worker and archiving; how long the first poll takes. Found in a trial of 0.1.1 on a private repository (2026-11-30) and checked against the code on main fa26935."
+verify = "Every item above appears in the README or docs with a working example, plotroom connect --help lists --existing-local, and a person following only the docs sets up a Claude Code and a Codex worker against a local daemon."
+covers = ["R6"]
+after = [9, 10, 11, 12, "2.20", "2.21", "2.22", "2.23", "4.21", "4.22", "4.23"]
+hitl = true
+risk = "low"
+
+[[entry]]
 id = 3
 type = "story"
 title = "The clerk runs on plotroom's tools"
 description = "A clerk goal and procedure for plotroom (coordination/goals/clerk-plotroom.txt): the clerk wakes with plotroom watch, executes MERGE items from merge_gate, and leaves triggers to plotroom; epic 6's checklists replace the clerk's 'any other open PR merges' trigger. A person copies the live ledger.md and triggers.md from the clerk's state folder, runs plotroom import, keeps a drain session running, and runs the clerk this way for a working day with the sweep scripts stopped."
 verify = "For one working day the clerk merges only through MERGE items, every imported trigger whose condition held fired once and none fired twice, and the day's log shows no sweep.sh run and no missed or double merge."
 covers = ["R2"]
-after = [2, "4.5", "1.9", "3.6", "3.7", "6.3", "6.4"]
+after = [2, "4.5", "1.9", "3.6", "3.7", "6.3", "6.4", 9, 10, 11, 12, 13]
 hitl = true
 risk = "high"
 notes = ["Check beyond its criteria: a merge made by hand during the day is logged outside_gate and reaches the orchestrator."]
@@ -56,7 +111,7 @@ title = "Refactor sweep"
 description = "Cleanup only, scoped at its start from the plans and review findings the epic deferred."
 verify = "Deferred findings are resolved or re-filed, and CI passes."
 covers = []
-after = [1, 2, 3, 4]
+after = [1, 2, 3, 4, 9, 10, 11, 12, 13]
 hitl = false
 risk = "low"
 

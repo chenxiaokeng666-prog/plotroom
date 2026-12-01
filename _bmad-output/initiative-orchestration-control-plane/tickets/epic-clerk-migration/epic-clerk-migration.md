@@ -27,6 +27,10 @@ The clerk moves from markdown files onto plotroom without a cutover day.
 
 - R1 (parent R23; spine AD-3, AD-15): plotroom import loads the clerk's triggers.md and ledger.md through the running server's commands as orchestrator, fired triggers as fired, prose triggers as items to bind, and a second import changes nothing.
 - R2 (parent R23): The clerk runs its merges and triggers on plotroom's tools for a working day, after which the hand-run clerk is retired from the repository.
+- R3 (parent R23; decision 2026-11-30): Each observed merge is recorded with its merge commit, merge time, the merger's login and whether GitHub auto-merge was armed, by whom and when, within one poll of the merge.
+- R4 (parent R23; decision 2026-11-30): One call lists the project's PRs with number, title, head SHA and branch, state, draft, merge state, labels, merge time, merge commit, merger, auto-merge and owning lane.
+- R5 (parent R23; decision 2026-11-30): When main's latest completed CI run goes red, the orchestrator gets one item naming the run, the failing jobs and tests and a short log excerpt for each failing test, with the full job logs kept where the orchestrator can read them.
+- R6 (parent R23; decision 2026-11-30): When a lane's PR merges, the lane's worker is told once through its configured channel, and the route for Claude and Codex workers is set up from documented configuration.
 
 ## Constraints
 
@@ -58,3 +62,4 @@ The clerk moves from markdown files onto plotroom without a cutover day.
 - Decision: 2026-11-22, build order 1 (triggers import, the tracer), 2 (ledger import, waiting on the clerk spike for what live ledgers hold), 3 (a person runs the clerk on plotroom for a working day), 4 (retire the hand-run clerk), with a refactor sweep (5) and an end-to-end suite (6). Prerequisites are story by story, with no whole-epic gate.
 - Decision: 2026-11-22, from the set check: imported FIRED triggers use an orchestrator-only imported_fired argument and imported checklist rows an orchestrator-only checklist_import; fire-time message fields import as fixed text; epic 6's checklists replace the clerk's catch-all merge trigger; retiring the clerk keeps a pinned safemerge.sh under tests/fixtures.
 - Native acceptance dependency: #110 supplies the working-day clerk evidence required by R2 and the working-day Done-when criterion.
+- Decision: 2026-11-30, mgd43b chose "Add to epic 9" for the clerk-parity gaps found in a trial of 0.1.1 (R3-R6). Entries 9-12 build them, and entry 13 documents what the trial had to discover; all five come before the working-day pilot (entry 3, #110), which now waits on them.

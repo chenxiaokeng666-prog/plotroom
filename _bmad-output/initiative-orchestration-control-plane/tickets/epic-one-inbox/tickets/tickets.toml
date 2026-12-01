@@ -219,3 +219,47 @@ covers = ["R1"]
 after = [2, "1.6"]
 hitl = false
 risk = "medium"
+
+[[entry]]
+id = 20
+type = "bug"
+title = "A refused GitHub read is easy to miss and does not say why"
+description = "When GitHub refuses a resource (for example check runs, which a fine-grained PAT cannot read on a private repository), the poller logs one warning per head without the HTTP status, marks the resource incomplete, and the snapshot still reports GitHub as available; every merge_gate then answers checks_unreadable. The GitHub App path also requests no commit-status permission although the gate reads statuses. Found in a trial of 0.1.1 on a private repository (2026-11-30) and checked against the code on main fa26935."
+verify = "With a fixture GitHub that answers 403 for check runs, the daemon logs the endpoint, status and resource once per resource, snapshot() names the unreadable resource and the reason, and merge_gate's reason says the credential cannot read it; the App credential requests every permission the gate reads, commit statuses included."
+covers = ["R1", "R2"]
+after = [2]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 21
+type = "bug"
+title = "Recently merged PRs wait a long time for their merge commit"
+description = "The merge-commit backfill takes up to two PRs per detail pass, oldest first, and a PR whose read fails is retried forever with no end state, so on a repository with many merged PRs the newest can show merged with no merge commit for hours. Found in a trial of 0.1.1 on a private repository (2026-11-30) and checked against the code on main fa26935."
+verify = "With a fixture of many merged PRs missing merge commits, the newest is filled within one detail pass, a PR whose read keeps failing reaches a recorded end state after a bounded number of attempts, and the rest still drain."
+covers = ["R1"]
+after = [2]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 22
+type = "bug"
+title = "The first poll of a busy repository floods the board and shows no progress"
+description = "The first full PR walk commits only when it ends, so merge_gate says pr_stale for minutes and its as_of stays at the first poll while snapshot().github.as_of moves; the backfill then emits thousands of events, so wait() and plotroom watch wake constantly, and nothing says how far the backfill has got. Found in a trial of 0.1.1 on a private repository (2026-11-30) and checked against the code on main fa26935."
+verify = "On a fixture repository with hundreds of PRs, snapshot() shows backfill progress until it ends, a waiting client wakes a bounded number of times during the backfill, and merge_gate's as_of and snapshot()'s GitHub as_of are each labeled with what they measure."
+covers = ["R1"]
+after = [2]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 23
+type = "story"
+title = "Name the GitHub credential by a secret-manager reference"
+description = "Per R12, a project's GitHub credential can be given as a secret-manager reference (a 1Password op:// URI first), resolved by the daemon, so neither the environment nor a plain file holds the token and serve needs no password-manager wrapper. The setup and the resolver's own approval prompt are confirmed with a person's password manager."
+verify = "With a fixture resolver, a project configured with a reference polls GitHub with the resolved token, a credential scan finds the token in no record or log, and a failed resolution leaves the project unready with a clear reason; a person confirms the 1Password path starts serve with one approval."
+covers = ["R12"]
+after = [2, 6]
+hitl = true
+risk = "medium"
