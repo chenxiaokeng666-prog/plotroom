@@ -26,7 +26,7 @@ Every signal the orchestrator used to collect from four channels arrives in one 
 ## Requirements
 
 - R1 (parent R7; spine AD-2, AD-16): A GitHub poller turns one repository's PRs, head SHAs, checks per head (main's image-build checks included), workflow runs on main, review threads, changed files, labels with who applied them, issues and comments into typed `github.*` events, each fact once, and core keeps them in one projection.
-- R2 (parent R7; decision 2026-11-22): GitHub is reached with a fine-grained PAT in local mode and a GitHub App installation token when hosted, both behind one credential provider; each project names one repository.
+- R2 (parent R7; decisions 2026-11-22, 2026-11-30): GitHub is reached through one credential provider: locally, a fine-grained PAT for a public repository, or a classic token with repo scope or a GitHub App installation for a private one; hosted, a GitHub App installation token; each project names one repository. A resource the credential is refused is reported, never silently left incomplete.
 - R3 (parent R7, R24; spine AD-10; decision 2026-11-22): plotroom joins the Codex switchboard as an MCP client participant; Codex messages become `switchboard.message` events, and sends go out through the same participant.
 - R4 (parent R9; spine AD-10): Each switchboard delivery is acknowledged upstream with its own receipt once its event commits, a duplicate included.
 - R5 (parent R24; spine AD-10): `plotroom bridge` runs on the switchboard's machine and carries both directions between the switchboard and a hosted instance with a `bridge` token.
@@ -36,6 +36,7 @@ Every signal the orchestrator used to collect from four channels arrives in one 
 - R9 (parent R7; decision 2026-11-22): Deploy status comes from GitHub Deployments and from a deploy lane's own reports, read-only, as typed events.
 - R10 (parent R7, R3, R8): An unhandled message from a worker, or a Claude turn report, raises a next item that `ack` closes and that wakes `plotroom watch`.
 - R11 (parent R7; spine AD-16): Each inbound event names its lane when one can be inferred: from a PR's branch, or from a switchboard sender's configured channel address.
+- R12 (parent R7; decision 2026-11-30): The GitHub credential can be named by a secret-manager reference that the daemon resolves, so the token sits in neither the environment nor a plain file.
 
 ## Constraints
 
@@ -90,3 +91,6 @@ The owner's decision in [#46](https://github.com/mgd43b/plotroom/issues/46) acce
 - A recorded GitHub deployment and an owned lane deploy report, each appearing once. The dedicated fixture had no recorded deployments and the integrated suite exercised synthetic deployment cases.
 
 Live pilot, deployment, and publishing remain deferred.
+- Decision: 2026-11-30, mgd43b chose "Allow classic token" for local mode. A fine-grained PAT cannot read check runs on a private repository, since GitHub offers no Checks permission for it, so R2 now allows a classic token with repo scope or a GitHub App installation for a private repository. Found in a trial of 0.1.1 on a private repository.
+- Decision: 2026-11-30, mgd43b chose "Plan it now" for secret-manager references to the GitHub credential (R12): running serve under a password-manager wrapper needs an approval on every start.
+- Decision: 2026-11-30, entries 20-23 come from the 0.1.1 trial and follow the epic's done refactor sweep (12) and end-to-end suite (13). They get no second sweep; each batch's combined review and Kodus review cover cleanup.
