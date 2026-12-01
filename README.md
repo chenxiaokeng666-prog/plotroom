@@ -43,7 +43,9 @@ Plotroom gives every session the same answers, from one place.
 </p>
 
 Every call and result in the replay comes from a run against a local daemon, shortened to fit.
-The full transcript, with the JSON, is in [A session, call by call](docs/walkthrough.md).
+If you'd rather read than watch, [A session, call by call](docs/walkthrough.md) has the same run
+as an abridged walkthrough, with its key results as JSON. The image also holds still when your
+system asks for reduced motion.
 
 ## What you get
 
@@ -53,14 +55,14 @@ The full transcript, with the JSON, is in [A session, call by call](docs/walkthr
 | **Merge safely** | `merge_gate`, `freeze`, `prs`\*, `ci_log`\* | Returns `MERGE` or `REFUSE` for the exact PR head, from its checks, review threads, main's CI, base freshness and overlaps. Lists every PR with who merged it, and reports a red main with its failing jobs\*. |
 | **Keep promises** | `lane_ready`, `checklist_done`, `trigger` | Keeps a lane open after its PR merges until every post-merge step is recorded. Fires an action when a condition comes true, and tells a worker its PR merged\*. |
 | **Keep your word** | `decide`, `ask`, `goal_set`, `goal` | Records your decisions word for word with where you said them, tracks questions tied to an issue comment and flags the stale ones, and checks goals like "every open issue in milestone 1 has an owner". |
-| **And the rest** | `brief`, `search`, `budget_open`, `token_ref`\* | Drafts handoffs from the ticket, searches messages, decisions, asks, issue comments and PR bodies, caps a run's spend, and reads the GitHub token from 1Password\*. |
+| **And the rest** | `brief`, `search`, `budget_open`, `token_ref`\* | Drafts handoffs from the ticket, searches messages, decisions, asks, issue comments and PR bodies, tracks a run's spend against its cap and queues a stop request when it gets there, and reads the GitHub token from 1Password\*. |
 
 \* On main, coming in the next release.
 
 Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
 `drain` or `bridge`. Each call is checked against the caller's role, and anything not allowed is
 refused with `forbidden`. The merge gate advises, and a person or a clerk session does the merge.
-[Every tool, by job →](docs/tools.md)
+[The main tools, by job →](docs/tools.md)
 
 ## Quick start
 
@@ -248,8 +250,8 @@ that pins that image.
 
 | Doc | What's in it |
 |---|---|
-| [What Plotroom does](docs/tools.md) | Every tool, grouped by job |
-| [A session, call by call](docs/walkthrough.md) | The demo's run, with each call and its JSON result |
+| [What Plotroom does](docs/tools.md) | The main tools, grouped by job |
+| [A session, call by call](docs/walkthrough.md) | The demo's run as text, abridged, with its key results as JSON |
 | [Running Plotroom](docs/running.md) | From a checkout, Docker Compose, the Helm chart on kind, backups, the Switchboard bridge |
 | [Features and configuration](docs/features.md) | GitHub reads, the merge gate, Kodus review, briefs, checklists, operator goals, search |
 | [Lane merge notices](docs/lane-merge-notices.md) | Telling a worker its PR merged, and the routes to reach it |

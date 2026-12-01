@@ -16,6 +16,7 @@ FONT = 13.5
 # (pane, appear_at, text, style, hide_at)
 # pane 0 orchestrator, 1 worker api, 2 worker tests. hide_at None means until the loop ends.
 COMPACT = 15.2
+STILL = 6.6  # the frame shown when the viewer asks for reduced motion
 events: list[tuple[int, float, str, str, float | None]] = []
 
 
@@ -75,8 +76,8 @@ for n, (pane, t, text, style, hide) in enumerate(events):
         f"{pct(end + 0.35)}, 100% {{ opacity: 0; }} }}"
         f" .{key} {{ animation: {key} {LOOP}s linear infinite; }}"
     )
-    # Without motion, show the moment the overlap is caught: everything before the compaction.
-    still = 1 if (hide is not None or t < COMPACT) else 0
+    # Without motion, freeze on the moment the overlap is caught.
+    still = 1 if t <= STILL < (hide if hide is not None else LOOP) else 0
     weight = ' font-weight="700"' if style == "warn" else ""
     italic = ' font-style="italic"' if style == "quote" else ""
     body.append(
@@ -164,5 +165,6 @@ svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewB
   {chr(10).join("  " + c for c in caps)}
 </svg>
 '''
-open(OUT, "w").write(svg)
+with open(OUT, "w", encoding="utf-8") as output:
+    output.write(svg)
 print("rows", rows)

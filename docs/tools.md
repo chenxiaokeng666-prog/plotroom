@@ -1,6 +1,6 @@
 # What Plotroom does
 
-Every tool, grouped by the job it does. Back to the [README](../README.md).
+The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
 with `lane_start`. Workers `claim` the paths they plan to change, with a reason. Overlapping

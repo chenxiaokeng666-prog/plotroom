@@ -110,20 +110,20 @@
   <text x="52" y="310" class="mono line l12" xml:space="preserve" fill="#c9d1e3" opacity="1">  lanes   api, tests</text>
   <text x="52" y="331" class="mono line l13" xml:space="preserve" fill="#c9d1e3" opacity="1">  glob    tests/fixtures/user.json</text>
   <text x="52" y="352" class="mono line l14" xml:space="preserve" fill="#949db6" opacity="1">  →  Coordinate the lane claims</text>
-  <text x="52" y="373" class="mono line l15" xml:space="preserve" fill="#d6dcea" opacity="1">› decide &quot;api owns user.json;</text>
-  <text x="52" y="394" class="mono line l16" xml:space="preserve" fill="#d6dcea" opacity="1">          tests waits for it&quot;</text>
-  <text x="52" y="415" class="mono line l17" xml:space="preserve" fill="#6fcf97" opacity="1">✓ decision dec_01a2…</text>
-  <text x="892" y="247" class="mono line l18" xml:space="preserve" fill="#d6dcea" opacity="1">› release tests/fixtures/user.json</text>
-  <text x="892" y="268" class="mono line l19" xml:space="preserve" fill="#6fcf97" opacity="1">✓ changed: true</text>
-  <text x="52" y="436" class="mono line l20" xml:space="preserve" fill="#d6dcea" opacity="1">› next()</text>
-  <text x="52" y="457" class="mono line l21" xml:space="preserve" fill="#6fcf97" opacity="1">✓ cursor 8, nothing open</text>
-  <text x="52" y="478" class="mono line l22" xml:space="preserve" fill="#d6dcea" opacity="1">› wait(cursor=8)</text>
-  <text x="52" y="499" class="mono line l23" xml:space="preserve" fill="#949db6" opacity="1">  waiting for a change…</text>
-  <text x="892" y="289" class="mono line l24" xml:space="preserve" fill="#d6dcea" opacity="1">› lane_update waiting_on=orchestrator</text>
-  <text x="892" y="310" class="mono line l25" xml:space="preserve" fill="#6fcf97" opacity="1">✓ lane tests waiting</text>
-  <text x="52" y="520" class="mono line l26" xml:space="preserve" fill="#8fa8ff" opacity="1">↳ lane_waiting  tests</text>
-  <text x="52" y="541" class="mono line l27" xml:space="preserve" fill="#949db6" opacity="1">  →  Reply to the worker</text>
-  <text x="472" y="247" class="mono line l28" xml:space="preserve" fill="#949db6" opacity="1">  …working on src/api/users.py</text>
+  <text x="52" y="373" class="mono line l15" xml:space="preserve" fill="#d6dcea" opacity="0">› decide &quot;api owns user.json;</text>
+  <text x="52" y="394" class="mono line l16" xml:space="preserve" fill="#d6dcea" opacity="0">          tests waits for it&quot;</text>
+  <text x="52" y="415" class="mono line l17" xml:space="preserve" fill="#6fcf97" opacity="0">✓ decision dec_01a2…</text>
+  <text x="892" y="247" class="mono line l18" xml:space="preserve" fill="#d6dcea" opacity="0">› release tests/fixtures/user.json</text>
+  <text x="892" y="268" class="mono line l19" xml:space="preserve" fill="#6fcf97" opacity="0">✓ changed: true</text>
+  <text x="52" y="436" class="mono line l20" xml:space="preserve" fill="#d6dcea" opacity="0">› next()</text>
+  <text x="52" y="457" class="mono line l21" xml:space="preserve" fill="#6fcf97" opacity="0">✓ cursor 8, nothing open</text>
+  <text x="52" y="478" class="mono line l22" xml:space="preserve" fill="#d6dcea" opacity="0">› wait(cursor=8)</text>
+  <text x="52" y="499" class="mono line l23" xml:space="preserve" fill="#949db6" opacity="0">  waiting for a change…</text>
+  <text x="892" y="289" class="mono line l24" xml:space="preserve" fill="#d6dcea" opacity="0">› lane_update waiting_on=orchestrator</text>
+  <text x="892" y="310" class="mono line l25" xml:space="preserve" fill="#6fcf97" opacity="0">✓ lane tests waiting</text>
+  <text x="52" y="520" class="mono line l26" xml:space="preserve" fill="#8fa8ff" opacity="0">↳ lane_waiting  tests</text>
+  <text x="52" y="541" class="mono line l27" xml:space="preserve" fill="#949db6" opacity="0">  →  Reply to the worker</text>
+  <text x="472" y="247" class="mono line l28" xml:space="preserve" fill="#949db6" opacity="0">  …working on src/api/users.py</text>
   <text x="52" y="184" class="mono line l29" xml:space="preserve" fill="#d6dcea" opacity="0">› snapshot(lane=&quot;tests&quot;)</text>
   <text x="52" y="205" class="mono line l30" xml:space="preserve" fill="#c9d1e3" opacity="0">  waiting_on  orchestrator</text>
   <text x="52" y="226" class="mono line l31" xml:space="preserve" fill="#c9d1e3" opacity="0">  branch      test/user-fixtures</text>
