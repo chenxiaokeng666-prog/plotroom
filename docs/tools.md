@@ -1,0 +1,52 @@
+# What Plotroom does
+
+The main tools, grouped by the job they do. Back to the [README](../README.md).
+
+**Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
+with `lane_start`. Workers `claim` the paths they plan to change, with a reason. Overlapping
+claims, and PRs that touch another lane's claims, become items for the orchestrator before the
+work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
+waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
+`wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
+so a fresh chat picks up where the last one stopped.
+*Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `lane_archive`.*
+
+**Merge safely.** `merge_gate(pr)` returns `MERGE` or `REFUSE` for the exact PR head, with its
+reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base
+freshness, overlaps and closing keywords, and can require a completed Kodus review. The verdict
+is advisory: a person or a clerk session does the merge. A refusal someone can act on goes to
+the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
+`freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
+advice: it does not stop anyone from merging outside the gate.
+*On main, coming in the next release:* `prs` lists the project's PRs with their merge state, who
+merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
+failing jobs with log excerpts, and `ci_log` pages through each job's kept log.
+
+**Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
+head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
+fires once or every time a condition comes true, such as a PR merging, main going green with its
+images built, or a checklist emptying. It can message a worker, notify the orchestrator, mark a
+lane or propose archiving it.
+*On main, coming in the next release:* when a lane's PR merges, its worker is told once, in its
+own channel ([lane merge notices](lane-merge-notices.md)).
+
+**Keep your word, exactly.** `decide` records a decision word for word, with where you said it
+and the tickets it governs, and `decisions` lists them. `ask` tracks a question tied to a GitHub
+issue comment and flags it when it goes stale. `goal_set` saves a rule such as "every open issue
+in milestone 1 has an owner", and `goal` checks it against GitHub's issues and lists what is
+missing.
+
+**And the rest.**
+- `brief` drafts a worker's handoff from the ticket's full text and the paths other lanes have
+  claimed.
+- `search` covers messages, turn reports, decisions, asks, issue comments and PR bodies. It uses
+  full-text search by default, and search by meaning when you configure an embedding endpoint.
+- `budget_open` records a run's spend cap. With a usage meter (OpenRouter is the first), Plotroom
+  raises items at 50%, 80% and 100%, and queues a stop request for the lane at 100%.
+- *On main, coming in the next release:* the GitHub token can be a 1Password reference
+  ([`token_ref`](secret-manager-reference.md)), so it sits in neither the environment nor a
+  file.
+
+Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
+`drain` or `bridge`. Every role sees every tool. Each call is checked against the caller's role,
+and anything not allowed is refused with `forbidden`.
