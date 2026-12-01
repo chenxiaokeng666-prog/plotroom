@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="660" viewBox="0 0 1280 660" role="img" aria-labelledby="title desc">
+  <title id="title">Plotroom catches two agents claiming the same file</title>
+  <desc id="desc">Three coding sessions, an orchestrator in Claude Code, a worker in Claude Code and a worker in Codex, connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's next call returns a claim_overlap item. The ledger also shows the lanes, a merge gate verdict, a post-merge checklist that keeps the lane open, and the human's decision recorded word for word. GitHub is polled into the ledger.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="1" stop-color="#121a33"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3b5bdb" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#3b5bdb" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.045"/>
+    </pattern>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5b6b99"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .label { font-size: 11px; letter-spacing: 1.6px; fill: #949db6; font-weight: 600; }
+      .card { fill: #141b2e; stroke: #263052; }
+      .role { font-size: 15px; font-weight: 700; fill: #e8ecf5; }
+      .tag { font-size: 11.5px; fill: #aab3cc; }
+      .cmd { font-size: 13.5px; fill: #c9d1e3; }
+      .prompt { fill: #5b6b99; }
+      .ok { fill: #6fcf97; }
+      .muted { fill: #8b93a7; }
+      .warn { fill: #f5b041; }
+      .wire { stroke: #5b6b99; stroke-width: 1.5; fill: none; }
+      .wirelabel { font-size: 11px; fill: #949db6; letter-spacing: 1px; }
+      .alert { animation: pulse 2.6s ease-in-out infinite; }
+      @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.35; } }
+      @media (prefers-reduced-motion: reduce) { .alert { animation: none; } }
+    </style>
+  </defs>
+
+  <rect width="1280" height="660" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="660" rx="24" fill="url(#dots)"/>
+  <ellipse cx="700" cy="334" rx="420" ry="320" fill="url(#glow)"/>
+
+  <!-- Column labels -->
+  <text x="48" y="74" class="sans label">YOUR SESSIONS</text>
+
+  <!-- Orchestrator, Claude Code -->
+  <g transform="translate(48 96)">
+    <rect width="330" height="156" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#e8875b"/>
+    <text x="36" y="33" class="sans role">Orchestrator</text>
+    <rect x="226" y="14" width="88" height="24" rx="12" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="270" y="30" text-anchor="middle" class="sans tag">Claude Code</text>
+    <text x="22" y="76" class="mono cmd"><tspan class="prompt">›</tspan> next()</text>
+    <text x="22" y="102" class="mono cmd warn" font-weight="700"><tspan class="prompt">↳</tspan> claim_overlap</text>
+    <text x="40" y="126" class="mono cmd muted">api and tests, one file</text>
+  </g>
+
+  <!-- Worker api, Claude Code -->
+  <g transform="translate(48 276)">
+    <rect width="330" height="156" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#e8875b"/>
+    <text x="36" y="33" class="sans role">Worker <tspan class="mono" font-weight="400" fill="#aab3cc">api</tspan></text>
+    <rect x="226" y="14" width="88" height="24" rx="12" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="270" y="30" text-anchor="middle" class="sans tag">Claude Code</text>
+    <text x="22" y="76" class="mono cmd"><tspan class="prompt">›</tspan> claim tests/fixtures/user.json</text>
+    <text x="22" y="102" class="mono cmd ok">✓ claimed for lane api</text>
+    <text x="22" y="126" class="mono cmd muted">"add the email field"</text>
+  </g>
+
+  <!-- Worker tests, Codex -->
+  <g transform="translate(48 456)">
+    <rect width="330" height="156" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#4fd1c5"/>
+    <text x="36" y="33" class="sans role">Worker <tspan class="mono" font-weight="400" fill="#aab3cc">tests</tspan></text>
+    <rect x="226" y="14" width="88" height="24" rx="12" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="270" y="30" text-anchor="middle" class="sans tag">Codex</text>
+    <text x="22" y="76" class="mono cmd"><tspan class="prompt">›</tspan> claim tests/fixtures/user.json</text>
+    <text x="22" y="102" class="mono cmd ok">✓ claimed for lane tests</text>
+    <text x="22" y="126" class="mono cmd muted">"regenerate fixtures"</text>
+  </g>
+
+  <!-- Wires: sessions to the ledger -->
+  <line x1="384" y1="174" x2="444" y2="174" class="wire" marker-start="url(#head)" marker-end="url(#head)"/>
+  <line x1="384" y1="354" x2="444" y2="354" class="wire" marker-start="url(#head)" marker-end="url(#head)"/>
+  <line x1="384" y1="534" x2="444" y2="534" class="wire" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text x="414" y="164" text-anchor="middle" class="sans wirelabel">MCP</text>
+  <text x="414" y="344" text-anchor="middle" class="sans wirelabel">MCP</text>
+  <text x="414" y="524" text-anchor="middle" class="sans wirelabel">MCP</text>
+
+  <!-- The ledger -->
+  <g transform="translate(450 56)">
+    <rect width="500" height="556" rx="18" fill="#10172a" stroke="#3a4777" stroke-width="1.5"/>
+    <text x="26" y="40" class="sans" font-size="21" font-weight="800" fill="#ffffff">Plotroom</text>
+    <text x="474" y="39" text-anchor="end" class="sans" font-size="12.5" fill="#8b93a7">one ledger for the project</text>
+    <line x1="26" y1="58" x2="474" y2="58" stroke="#263052"/>
+
+    <text x="26" y="86" class="sans label">LANES</text>
+    <rect x="18" y="98" width="464" height="40" rx="10" fill="#151e36"/>
+    <text x="36" y="123" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">api</text>
+    <text x="96" y="123" class="mono" font-size="12.5" fill="#8b93a7">feat/user-endpoint</text>
+    <rect x="404" y="107" width="64" height="22" rx="11" fill="#173a2a"/>
+    <text x="436" y="122" text-anchor="middle" class="sans" font-size="11.5" fill="#6fcf97">active</text>
+
+    <rect x="18" y="146" width="464" height="40" rx="10" fill="#151e36"/>
+    <text x="36" y="171" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">tests</text>
+    <text x="96" y="171" class="mono" font-size="12.5" fill="#8b93a7">test/user-fixtures</text>
+    <rect x="294" y="155" width="174" height="22" rx="11" fill="#3a2e14"/>
+    <text x="381" y="170" text-anchor="middle" class="sans" font-size="11.5" fill="#f5b041">waiting on orchestrator</text>
+
+    <text x="26" y="220" class="sans label">NEXT FOR THE ORCHESTRATOR</text>
+    <rect x="18" y="232" width="464" height="86" rx="12" fill="#f5b041" fill-opacity="0.07" stroke="#f5b041" stroke-width="1.5" class="alert"/>
+    <rect x="18" y="232" width="5" height="86" rx="2.5" fill="#f5b041"/>
+    <text x="38" y="258" class="mono" font-size="14" font-weight="700" fill="#f5b041">claim_overlap</text>
+    <text x="466" y="258" text-anchor="end" class="sans" font-size="11.5" fill="#b08a45">before either PR exists</text>
+    <text x="38" y="283" class="sans" font-size="14.5" fill="#e8ecf5">api and tests both claim <tspan class="mono" font-size="13.5">tests/fixtures/user.json</tspan></text>
+    <text x="38" y="306" class="sans" font-size="12.5" fill="#8b93a7">Coordinate the lane claims</text>
+
+    <rect x="18" y="326" width="464" height="40" rx="10" fill="#151e36"/>
+    <text x="38" y="351" class="mono" font-size="13" fill="#8fa8ff">lane_waiting</text>
+    <text x="150" y="351" class="sans" font-size="13.5" fill="#c9d1e3">tests is waiting on the orchestrator</text>
+
+    <text x="26" y="400" class="sans label">MERGE GATE</text>
+    <rect x="18" y="412" width="464" height="40" rx="10" fill="#151e36"/>
+    <text x="36" y="437" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">PR #12</text>
+    <text x="110" y="437" class="mono" font-size="12.5" fill="#8b93a7">checked at this exact head</text>
+    <rect x="398" y="421" width="70" height="22" rx="11" fill="#173a2a"/>
+    <text x="433" y="436" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#6fcf97">MERGE</text>
+
+    <text x="26" y="486" class="sans label">YOUR WORDS, KEPT EXACTLY</text>
+    <text x="26" y="516" class="sans" font-size="15" font-style="italic" fill="#e8ecf5">“api owns user.json; tests waits for it”</text>
+    <text x="26" y="538" class="sans" font-size="12" fill="#8b93a7">maintainer, in chat, governs #13</text>
+  </g>
+
+  <!-- You -->
+  <g transform="translate(1010 96)">
+    <rect width="222" height="130" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#ffffff"/>
+    <text x="36" y="33" class="sans role">You</text>
+    <text x="22" y="70" class="sans" font-size="14" font-style="italic" fill="#c9d1e3">“api owns user.json;</text>
+    <text x="22" y="92" class="sans" font-size="14" font-style="italic" fill="#c9d1e3">tests waits for it”</text>
+    <text x="22" y="116" class="sans" font-size="12" fill="#8b93a7">said once, seen by every session</text>
+  </g>
+
+  <!-- After the merge -->
+  <g transform="translate(1010 276)">
+    <rect width="222" height="156" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#8fa8ff"/>
+    <text x="36" y="33" class="sans role">After the merge</text>
+    <text x="22" y="72" class="mono cmd ok">✓ <tspan fill="#c9d1e3">PR #12 merged</tspan></text>
+    <text x="22" y="96" class="mono cmd"><tspan class="prompt">○</tspan> verify CI on main</text>
+    <text x="22" y="120" class="mono cmd"><tspan class="prompt">○</tspan> deploy to staging</text>
+    <text x="22" y="142" class="sans" font-size="12" fill="#8b93a7">lane stays open until done</text>
+  </g>
+
+  <!-- GitHub -->
+  <g transform="translate(1010 456)">
+    <rect width="222" height="156" rx="14" class="card"/>
+    <circle cx="22" cy="28" r="5" fill="#aab3cc"/>
+    <text x="36" y="33" class="sans role">GitHub</text>
+    <text x="22" y="72" class="mono cmd muted">pull requests</text>
+    <text x="22" y="96" class="mono cmd muted">checks and CI</text>
+    <text x="22" y="120" class="mono cmd muted">issues and comments</text>
+  </g>
+
+  <!-- Wires: around it to the ledger -->
+  <line x1="1004" y1="161" x2="956" y2="161" class="wire" marker-end="url(#head)"/>
+  <text x="980" y="151" text-anchor="middle" class="sans wirelabel">decide</text>
+  <line x1="1004" y1="354" x2="956" y2="354" class="wire" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text x="980" y="344" text-anchor="middle" class="sans wirelabel">checklist</text>
+  <line x1="1004" y1="534" x2="956" y2="534" class="wire" marker-end="url(#head)"/>
+  <text x="980" y="524" text-anchor="middle" class="sans wirelabel">polled</text>
+</svg>
