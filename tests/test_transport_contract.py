@@ -50,6 +50,7 @@ TOOL_NAMES = {
     "search",
     "brief",
     "merge_gate",
+    "prs",
     "freeze",
     "unfreeze",
     "ack",
@@ -624,6 +625,9 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert (await call("claim", lane="lane", globs=["src/**"], reason="fixture"))["changed"]
         assert (await call("claims", lane="lane"))["claims"][0]["reason"] == "fixture"
         assert (await call("overlaps", lane="lane"))["items"] == []
+        listed = (await call("prs", state="open"))["pulls"]
+        assert [(row["number"], row["lane"]) for row in listed][:1] == [(1, "lane")]
+        assert listed[0]["state"] == "open"
         assert (await call("release", lane="lane", globs=["src/**"]))["changed"]
         assert (
             await call(

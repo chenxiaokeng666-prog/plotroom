@@ -22,8 +22,9 @@ from plotroom.core.github import (
     PullBackfill,
     PullRequest,
 )
-from plotroom.core.github_projection import GitHubRecord, GitHubResource, refusal_reason
+from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource, refusal_reason
 from plotroom.core.lanes import Lane, with_projected_pr
+from plotroom.core.pulls import PullListing
 
 PULL = text(
     "SELECT * FROM github_pull_requests WHERE repository = :repository AND number = :number"
@@ -32,11 +33,11 @@ SAVE_PULL = text("""
     INSERT INTO github_pull_requests
       (repository, number, branch, head_sha, head_repository, state, updated_at,
        as_of, complete, version, draft, merge_commit_sha, merged_at, merged_by,
-       auto_merge_armed, auto_merge_by, auto_merge_at)
+       auto_merge_armed, auto_merge_by, auto_merge_at, title)
     VALUES (
       :repository, :number, :branch, :head_sha, :head_repository, :state, :updated_at,
       :as_of, :complete, :version, :draft, :merge_commit_sha, :merged_at, :merged_by,
-      :auto_merge_armed, :auto_merge_by, :auto_merge_at
+      :auto_merge_armed, :auto_merge_by, :auto_merge_at, :title
     )
     ON CONFLICT (repository, number) DO UPDATE SET branch = excluded.branch,
       head_sha = excluded.head_sha, state = excluded.state, updated_at = excluded.updated_at,
@@ -45,7 +46,7 @@ SAVE_PULL = text("""
       draft = excluded.draft, merge_commit_sha = excluded.merge_commit_sha,
       merged_at = excluded.merged_at, merged_by = excluded.merged_by,
       auto_merge_armed = excluded.auto_merge_armed, auto_merge_by = excluded.auto_merge_by,
-      auto_merge_at = excluded.auto_merge_at
+      auto_merge_at = excluded.auto_merge_at, title = excluded.title
 """)
 CURSOR = text("""
     SELECT watermark, as_of, generation FROM github_fetch_cursors
@@ -128,6 +129,7 @@ def pull_from_row(row: Row[Any]) -> PullRequest:
         None if row.auto_merge_armed is None else bool(row.auto_merge_armed),
         row.auto_merge_by,
         row.auto_merge_at,
+        row.title,
     )
 
 
@@ -383,3 +385,59 @@ async def github_pending_merge_shas(
         },
     )
     return tuple(pull_from_row(row) for row in rows)
+
+
+LIST_PULLS = text("""
+    SELECT pr.*,
+      (SELECT lane.id FROM lanes AS lane
+        WHERE lane.pr = pr.number
+           OR (pr.head_repository = pr.repository AND lane.branch = pr.branch)
+        ORDER BY (lane.pr = pr.number) DESC, (lane.state = 'archived'), lane.id
+        LIMIT 1) AS lane_id,
+      (SELECT res.attributes FROM github_resources AS res
+        WHERE res.repository = pr.repository AND res.resource = :labels
+          AND res.scope = CAST(pr.number AS TEXT) AND res.complete) AS label_attributes,
+      (SELECT ev.fields FROM merge_verdicts AS verdict
+        JOIN events AS ev ON ev.seq = verdict.event_seq
+        WHERE verdict.repository = pr.repository AND verdict.number = pr.number
+       ) AS verdict_fields
+    FROM github_pull_requests AS pr
+    WHERE pr.repository = :repository AND pr.complete
+      AND (:state IS NULL OR pr.state = :state)
+    ORDER BY pr.number DESC
+    LIMIT :limit OFFSET :offset
+""")
+
+
+async def list_pulls(
+    connection: AsyncConnection, repository: str, state: str | None, offset: int, limit: int
+) -> list[PullListing]:
+    rows = await connection.execute(
+        LIST_PULLS,
+        {
+            "repository": repository,
+            "state": state,
+            "offset": offset,
+            "limit": limit,
+            "labels": LABELS,
+        },
+    )
+    return [_listing(row) for row in rows]
+
+
+def _listing(row: Row[Any]) -> PullListing:
+    pull = pull_from_row(row)
+    labels: tuple[str, ...] | None = None
+    if row.label_attributes is not None:
+        recorded: Any = json.loads(row.label_attributes).get("labels")
+        if isinstance(recorded, dict):
+            labels = tuple(sorted(str(name) for name in recorded))  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+    verdict: str | None = None
+    refusals: tuple[str, ...] = ()
+    if row.verdict_fields is not None:
+        fields: Any = json.loads(row.verdict_fields)
+        if fields.get("head_sha") == pull.head_sha:
+            verdict = fields.get("verdict")
+            if verdict == "REFUSE":
+                refusals = tuple(str(reason.get("code")) for reason in fields.get("reasons", []))
+    return PullListing(pull, row.lane_id, labels, verdict, refusals)

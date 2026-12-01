@@ -64,6 +64,7 @@ class ObservedPull:
     draft: bool | None = False
     merge_commit_sha: str | None = None
     merged_at: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class PullRequest:
     auto_merge_armed: bool | None = None
     auto_merge_by: str | None = None
     auto_merge_at: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -353,6 +355,7 @@ async def _project_pull(
         current.auto_merge_armed if current is not None else None,
         current.auto_merge_by if current is not None else None,
         current.auto_merge_at if current is not None else None,
+        observed.title,
     )
     if current is not None and current.head_sha != projected.head_sha:
         files = await uow.github_resource(repository, FILES, str(projected.number))

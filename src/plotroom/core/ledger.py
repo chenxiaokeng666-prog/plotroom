@@ -45,6 +45,7 @@ from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_c
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, GateVerdict, evaluate_gate
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
+from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
 from plotroom.core.roles import OwnershipView, role_family
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
@@ -813,6 +814,17 @@ class Ledger:
             raise LedgerError("not_found", "work-item text not found in the configured source")
         lane, claims = await self._store.read_brief_claims(worker)
         return self._brief_settings.render(work_item, worker, source_text, lane, claims)
+
+    async def read_pulls(
+        self, role: str, state: str | None, offset: int, limit: int
+    ) -> tuple[int, list[PullListing]]:
+        if _check_role(role) not in PULL_READERS:
+            raise LedgerError("forbidden", "only the clerk and orchestrator may list pull requests")
+        if state is not None and state not in PULL_STATES:
+            raise LedgerError("invalid", "state must be open, closed or merged")
+        if self.github_repository is None:
+            raise LedgerError("unavailable", "no GitHub repository is configured")
+        return await self._store.read_pulls(self.github_repository, state, offset, limit)
 
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int

@@ -79,6 +79,7 @@ from plotroom.core.goal_projection import (
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item
 from plotroom.core.outbox import OutboxReadiness
+from plotroom.core.pulls import PullListing
 from plotroom.core.search import pack_vector
 from plotroom.core.search_sources import EVENT_KINDS
 from plotroom.ports.search import (
@@ -454,6 +455,13 @@ class SqliteStore:
         async with self._engine.connect() as connection:
             cursor = int((await connection.execute(HEAD_SEQ)).scalar_one())
             return cursor, await read_claims(connection, role, lane, offset, limit)
+
+    async def read_pulls(
+        self, repository: str, state: str | None, offset: int, limit: int
+    ) -> tuple[int, list[PullListing]]:
+        async with self._engine.connect() as connection:
+            cursor = int((await connection.execute(HEAD_SEQ)).scalar_one())
+            return cursor, await github_sql.list_pulls(connection, repository, state, offset, limit)
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
         async with self._engine.connect() as connection:

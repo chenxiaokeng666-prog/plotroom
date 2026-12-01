@@ -14,6 +14,7 @@ from plotroom.core.events import LedgerError
 from plotroom.core.github import GITHUB_AS_OF_IS, GitHubSummary
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
+from plotroom.core.pulls import PullListing
 from plotroom.ports.search import SearchPage
 
 DEFAULT_SNAPSHOT_BUDGET = 2000
@@ -187,6 +188,24 @@ def render_claims(
         budget,
         has_more=has_more,
         omit_after_rows=False,
+    )
+
+
+def render_pulls(
+    cursor: int,
+    pulls: list[PullListing],
+    offset: int,
+    budget: int,
+    *,
+    has_more: bool,
+) -> dict[str, Any]:
+    return _render_page(
+        cursor,
+        ((pull.render(), pull.minimal()) for pull in pulls),
+        "pulls",
+        offset,
+        budget,
+        has_more=has_more,
     )
 
 
