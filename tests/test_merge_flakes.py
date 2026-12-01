@@ -345,6 +345,149 @@ async def test_pr_flake_writer_refuses_an_updated_pull_with_the_same_version() -
     uow.append.assert_not_awaited()
 
 
+def _annotation_row(path: str, test_id: str) -> dict[str, str]:
+    return {"path": path, "test_id": test_id, "excerpt": "failed"}
+
+
+async def _recorded_pull_candidates(
+    *rows: tuple[str, tuple[dict[str, str], ...]],
+    changed: tuple[str, ...] = ("src/app.py",),
+    ignored: tuple[str, ...] = (),
+) -> list[tuple[str, str, str]]:
+    observed = PullRequest(REPO, 4, "worker", FIRST, REPO, "open", NOW, NOW, True, 1)
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.pull_request.return_value = observed
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=True)
+    checks = GitHubResource(
+        tuple(
+            GitHubRecord(
+                str(100 + index),
+                "check_run",
+                {**status(100 + index, name, "failure"), "head_sha": FIRST},
+                details={"annotations": list(annotations)},
+            )
+            for index, (name, annotations) in enumerate(rows)
+        )
+    )
+    files = GitHubResource(
+        tuple(GitHubRecord(path, "file", {"path": path, "status": "modified"}) for path in changed),
+        attributes={
+            "head_sha": FIRST,
+            "base_ref": "trunk",
+            "base_sha": MAIN_SHA,
+            "pull_version": observed.version,
+            "pull_updated_at": observed.updated_at,
+        },
+    )
+    await record_pull_flakes(uow, REPO, observed, checks, files, ignored_checks=ignored)
+    return [
+        (event.fields["check_name"], event.fields["path"], event.fields["pattern"])
+        for (event,), _ in uow.append.await_args_list
+    ]
+
+
+POLICY = ("merge-policy", (_annotation_row(".github/workflows/ci.yml", "merge-policy"),))
+REAL = ("tests", (_annotation_row("tests/test_x.py", "test_x"),))
+
+
+@pytest.mark.parametrize("ignored", [(), ("merge-policy",)])
+async def test_a_policy_job_refusing_on_a_workflow_path_is_not_a_flake_candidate(
+    ignored: tuple[str, ...],
+) -> None:
+    assert await _recorded_pull_candidates(POLICY, ignored=ignored) == []
+
+
+async def test_an_ignored_check_is_not_a_candidate_at_any_untouched_path() -> None:
+    row = ("merge-policy", (_annotation_row("tests/test_x.py", "test_x"),))
+    assert await _recorded_pull_candidates(row, ignored=("merge-policy",)) == []
+    assert await _recorded_pull_candidates(row) == [
+        ("merge-policy", "tests/test_x.py", "pr_unchanged_test")
+    ]
+
+
+async def test_a_real_test_failure_outside_the_pull_files_still_opens_a_candidate() -> None:
+    assert await _recorded_pull_candidates(REAL, POLICY, ignored=("other",)) == [
+        ("tests", "tests/test_x.py", "pr_unchanged_test")
+    ]
+
+
+async def test_only_the_test_annotation_of_a_mixed_check_is_a_candidate() -> None:
+    mixed = (
+        "tests",
+        (_annotation_row(".github/workflows/ci.yml", "tests"), *REAL[1]),
+    )
+    assert await _recorded_pull_candidates(mixed) == [
+        ("tests", "tests/test_x.py", "pr_unchanged_test")
+    ]
+
+
+async def test_an_annotation_on_a_changed_path_is_not_a_candidate() -> None:
+    assert await _recorded_pull_candidates(REAL, changed=("tests/test_x.py",)) == []
+
+
+def _failure_and_success(path: str, *, success_sha: str) -> tuple[GitHubRecord, GitHubRecord]:
+    failure = GitHubRecord(
+        "101",
+        "check_run",
+        {**status(101, "test", "failure"), "head_sha": FIRST},
+        details={
+            "app_id": 8,
+            "suite_id": 7,
+            "completed_at": 1,
+            "annotations": [_annotation_row(path, "test_x")],
+        },
+    )
+    success = GitHubRecord(
+        "102",
+        "check_run",
+        {**status(102, "test", "success"), "head_sha": success_sha},
+        details={
+            "app_id": 8,
+            "suite_id": 7,
+            "completed_at": 2,
+            "passed_tests": [{"path": path, "test_id": "test_x"}],
+        },
+    )
+    return failure, success
+
+
+@pytest.mark.parametrize("path", ["tests/test_x.py", ".github/workflows/ci.yml"])
+async def test_same_head_pass_keeps_its_candidates_on_a_workflow_path(path: str) -> None:
+    failure, success = _failure_and_success(path, success_sha=FIRST)
+    checks = GitHubResource(
+        (success,),
+        attributes={
+            "prior_failures": {failure.key: {"fields": failure.fields, "details": failure.details}}
+        },
+    )
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_same_head(uow, REPO, checks)
+    uow.append.assert_awaited_once()
+    candidate = uow.append.await_args.args[0]
+    assert (candidate.fields["pattern"], candidate.fields["path"]) == ("same_head_pass", path)
+
+
+@pytest.mark.parametrize(
+    ("path", "opens"), [("tests/test_x.py", True), (".github/workflows/ci.yml", False)]
+)
+async def test_main_unchanged_test_pass_ignores_only_workflow_paths(path: str, opens: bool) -> None:
+    failure, success = _failure_and_success(path, success_sha=MAIN_SHA)
+    comparison = GitHubResource((), attributes={"paths": ["src/app.py"]})
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_main_flakes(uow, REPO, MainPair(failure, success), comparison)
+    if opens:
+        candidate = uow.append.await_args_list[0].args[0]
+        assert candidate.fields["pattern"] == "main_unchanged_test_pass"
+        assert candidate.fields["path"] == path
+    else:
+        uow.append.assert_not_awaited()
+
+
 SAME_HEAD_RECOVERIES: list[tuple[bool, tuple[dict[str, Any], ...], int | None]] = [
     (True, ({},), None),
     (True, ({"passed_tests": []},), None),

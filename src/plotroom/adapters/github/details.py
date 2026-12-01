@@ -545,6 +545,7 @@ class GitHubDetailPoller:
                         pull=pull,
                         checks=checks,
                         files=files,
+                        ignored_checks=self.ledger.merge_gate_policy.ignore_checks,
                     ),
                 )
             complete = (

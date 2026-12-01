@@ -139,6 +139,10 @@ def has_test_identity(path: str, test_id: str) -> bool:
     return bool(path and test_id) and all(part not in {"", ".", ".."} for part in path.split("/"))
 
 
+def in_workflow_folder(path: str) -> bool:
+    return path.startswith(".github/")
+
+
 @dataclass(frozen=True)
 class Candidate:
     failure: GitHubRecord
@@ -191,7 +195,9 @@ def _candidates(
         path = annotation["path"]
         if not has_test_identity(path, annotation["test_id"]):
             continue
-        if not same_head and (changed_paths is None or path in changed_paths):
+        if not same_head and (
+            changed_paths is None or path in changed_paths or in_workflow_folder(path)
+        ):
             continue
         if passed_tests is not None and (path, annotation["test_id"]) not in passed_tests:
             continue
@@ -260,9 +266,12 @@ async def record_pull_flakes(
     pull: PullRequest,
     checks: GitHubResource,
     files: GitHubResource,
+    *,
+    ignored_checks: Iterable[str] = (),
 ) -> None:
     if not checks.complete or not files.complete:
         return
+    ignored = frozenset(ignored_checks)
     current = await uow.pull_request(repository, pull.number)
     if (
         current is None
@@ -287,7 +296,11 @@ async def record_pull_flakes(
             return
         paths.update(row[key] for key in ("path", "previous_path") if key in row)
     for failure in checks.records:
-        if is_failure(failure) and failure.fields["head_sha"] == pull.head_sha:
+        if (
+            is_failure(failure)
+            and failure.fields["head_sha"] == pull.head_sha
+            and failure.fields["name"] not in ignored
+        ):
             candidates, _ = _candidates(failure, None, number=pull.number, changed_paths=paths)
             await _record_candidates(uow, repository, candidates)
 

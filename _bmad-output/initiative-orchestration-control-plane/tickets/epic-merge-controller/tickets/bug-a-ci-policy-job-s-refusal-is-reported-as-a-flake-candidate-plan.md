@@ -3,14 +3,14 @@ title: "A CI policy job's refusal is reported as a flake candidate (#276)"
 type: bugfix
 ticket: '22'
 created: '2026-11-30'
-status: ready-for-dev
-baseline_revision: ''
+status: built
+baseline_revision: 'a46cd5927f45f9302bcc77d143b3c6db3085042e'
 route: full
 route_source: auto
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -65,6 +65,15 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick lens, pass 1: 4 findings.
+
+| Verdict | Route | Finding and action |
+|---|---|---|
+| medium | patch | the workflow-folder skip also dropped annotations for `same_head_pass`, which the plan forbids touching; it now applies only on the unchanged-path branch (`pr_unchanged_test`, `main_unchanged_test_pass`) |
+| low | patch | no tests pinned the other patterns; added for `same_head_pass` and `main_unchanged_test_pass` |
+| low | none | `ignored_checks` reaches only the PR path; kept, as the plan's Code Map says, because a flaky ignored check recovering on one head is still a real flake candidate |
+| none | none | the ignored-check match is exactly the gate's (exact, case-sensitive); path normalization is already guarded by `has_test_identity` |
 
 ## Verification
 
