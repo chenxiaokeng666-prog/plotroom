@@ -1,0 +1,57 @@
+name: Merge gate rerun
+
+# The Merge gate job in ci.yml runs when CI runs, before Kody finishes its one review. When Kody
+# finishes, a review is submitted or CI completes, re-run only that job if it would now pass.
+# The script comes from the default branch; no pull request code runs here, and the workflow
+# does not use pull_request_target.
+
+on:
+  check_run:
+    types: [completed]
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: >-
+    merge-gate-rerun-${{ github.event.check_run.head_sha || github.event.workflow_run.head_sha ||
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: Re-run the Merge gate
+    if: >-
+      github.repository == 'mgd43b/plotroom' && (
+        (github.event_name == 'check_run' && github.event.check_run.name == 'Kody Code Review') ||
+        (github.event_name == 'pull_request_review' &&
+          github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.conclusion == 'failure')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Re-run the gate where the Kody review now exists
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.check_run.head_sha || github.event.workflow_run.head_sha }}
+        run: |
+          if [ -n "$PR_NUMBER" ]; then
+            python3 scripts/merge_gate_rerun.py --pr "$PR_NUMBER"
+          else
+            python3 scripts/merge_gate_rerun.py --sha "$HEAD_SHA"
+          fi

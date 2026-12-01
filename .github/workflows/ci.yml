@@ -156,3 +156,34 @@ jobs:
             --context "kind-$cluster" --namespace backup-ci --release backups --image-tag helm-ci
           uv run --locked --no-dev python -m deploy.helm.bridge_smoke --kubeconfig "$KUBECONFIG" \
             --context "kind-$cluster" --namespace bridge-ci --release bridge --image-tag helm-ci
+
+  # The one check to require on main in place of "Kody Code Review". Kody reviews a PR's first
+  # head and posts no check on later pushes, so this job passes when any commit of the PR has a
+  # completed success or neutral Kody check run. See docs/merge-gate.md.
+  merge-gate:
+    name: Merge gate
+    needs: [check]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Require the Python checks
+        env:
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          if [ "$CHECK_RESULT" != success ]; then
+            echo "::error::check (python ...) finished as $CHECK_RESULT"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require a completed Kody review on some commit of the PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/merge_gate.py --pr "$PR_NUMBER"
