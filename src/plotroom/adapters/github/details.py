@@ -48,7 +48,6 @@ from plotroom.adapters.github.read import GitHubReadClient, obj, string
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
-    MAX_MERGE_SHA_ATTEMPTS,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     FetchCursor,
@@ -328,12 +327,16 @@ class GitHubDetailPoller:
         for pull in pending:
             sha = None
             rate_limit = None
+            conclusive = True  # False when the failure says nothing about this PR
             try:
                 async with asyncio.timeout(timeout):
                     sha = await self.api.pull_merge_sha(client, token, pull)
             except GitHubRateLimited as exc:
                 rate_limit = exc
-            except (*_READ_ERRORS, TimeoutError, RecursionError):
+                conclusive = False
+            except GitHubRefused, httpx.RequestError, TimeoutError:
+                conclusive = False  # credential, network or deadline: record the attempt only
+            except (*_READ_ERRORS, RecursionError):
                 pass  # Optional evidence remains pending, with no provider payload in logs.
             exhausted = await self.ledger.run(
                 "system",
@@ -342,15 +345,15 @@ class GitHubDetailPoller:
                     target=pull,
                     merge_sha=sha,
                     as_of=as_of,
-                    exhaust=rate_limit is None,
+                    exhaust=conclusive,
                 ),
             )
             if exhausted:
                 log.warning(
-                    "No merge commit for %s#%d after %d reads; not retrying until the PR changes",
+                    "No merge commit for %s#%d after repeated attempts; "
+                    "not retrying until the PR changes",
                     self.api.repository,
                     pull.number,
-                    MAX_MERGE_SHA_ATTEMPTS,
                 )
             if rate_limit is not None:
                 raise rate_limit

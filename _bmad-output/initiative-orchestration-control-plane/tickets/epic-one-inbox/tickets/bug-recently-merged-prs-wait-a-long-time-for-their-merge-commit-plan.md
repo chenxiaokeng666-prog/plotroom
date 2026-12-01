@@ -3,14 +3,14 @@ title: 'Recently merged PRs wait a long time for their merge commit (#272)'
 type: bugfix
 ticket: '21'
 created: '2026-11-30'
-status: in-progress
+status: built
 baseline_revision: '6fb40ebd664ac12a5313bdb85793d5096168b22e'
 route: full
 route_source: auto
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -72,6 +72,14 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick lens, pass 1: 3 findings.
+
+| Verdict | Route | Finding and action |
+|---|---|---|
+| medium | patch | a refusal, transport error or timeout counted toward the bound and could end a PR's retries during an outage; they now record the attempt but cannot write the end state, with a test |
+| low | patch | the end-state log line printed the constant bound as the count; the number is gone from the message |
+| low | none | legacy cursors with five or more attempts end after one more plain failure; accepted, since those are the PRs the bug describes |
 
 ## Design Notes
 

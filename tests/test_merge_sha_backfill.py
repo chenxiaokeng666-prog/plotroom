@@ -777,3 +777,55 @@ async def test_rate_limited_read_is_an_attempt_but_never_an_end_state(
         assert cursor is not None
         assert cursor.watermark.startswith("exhausted:")
         assert cursor.generation == MAX_MERGE_SHA_ATTEMPTS
+
+
+@pytest.mark.parametrize("failure", ["refused", "transport", "timeout"])
+async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    plain = False
+    calls: list[int] = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        if plain:
+            return httpx.Response(503)
+        if failure == "refused":
+            return httpx.Response(401, json={"message": SECRET_PAYLOAD_MARKER})
+        if failure == "transport":
+            raise httpx.ConnectError(SECRET_PAYLOAD_MARKER)
+        await asyncio.sleep(5)
+        return graph(graph_record(1))
+
+    attempts = MAX_MERGE_SHA_ATTEMPTS + 1
+    async with (
+        running(tmp_path, clock, policy=GatePolicy(max_age=timedelta(seconds=0.4))) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(attempts):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert calls == [1] * attempts
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert (cursor.watermark, cursor.generation) == ("", attempts)
+        assert [pull.number for pull in await ledger.github_pending_merge_shas(REPO, NOW, 2)] == [1]
+        assert "No merge commit" not in caplog.text
+        # A later plain failure, at or past the bound, does end it.
+        plain = True
+        clock.advance(1)
+        await ledger.set_github_error(None)
+        await poller.poll(client)
+        ended = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert ended is not None
+        assert ended.watermark.startswith("exhausted:")
+        assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()
+        assert len([r for r in caplog.records if "No merge commit" in r.getMessage()]) == 1
+        assert SECRET_PAYLOAD_MARKER not in caplog.text
