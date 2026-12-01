@@ -23,9 +23,21 @@ uv run --locked plotroom token issue --config ../plotroom.toml --project example
 uv run --locked plotroom token issue --config ../plotroom.toml --project example --role worker:agent
 ```
 
-Configure each MCP client to launch the stdio proxy using the
-[checkout and config paths in the README](../README.md#run-your-own). Use the `token_id`
-returned for that client's role.
+Configure each MCP client to launch the stdio proxy. Set `--directory` to the absolute checkout
+path so uv finds the project even when the client starts elsewhere. Set `--config` to the absolute
+TOML path and replace `YOUR_TOKEN_ID` with the ID for that client's role.
+
+```sh
+uv --directory /path/to/plotroom run --locked plotroom connect --stdio \
+  --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
+```
+
+Call `snapshot()` in each connected MCP client. The response should show
+`data.project` as `example`. The token commands generate the credentials locally. Use
+the returned `token_id` in the client command and keep the bearer `token` private.
+
+The checkout runs the code on `main`, which can be ahead of the latest release. To install the
+release instead, follow the [quick start in the README](../README.md#quick-start).
 
 On macOS and Linux, `plotroom connect --stdio` with a config-derived URL uses a private Unix socket
 to verify the local daemon before sending credentials or MCP requests. Restart any `plotroom serve`
@@ -36,8 +48,7 @@ For an explicit HTTPS URL with a bearer token, Plotroom verifies the certificate
 Set `SSL_CERT_FILE` to a PEM CA bundle or `SSL_CERT_DIR` to an OpenSSL hashed CA directory to
 configure trust. These bearer connections go directly to the endpoint and bypass environment proxies.
 
-Hosted container and Kubernetes setup are tracked in the project plan.
-See the [local server and ledger design](../_bmad-output/initiative-orchestration-control-plane/tickets/epic-server-and-ledger/epic-server-and-ledger.md)
+Docker Compose and the Helm chart are covered below. See the [local server and ledger design](../_bmad-output/initiative-orchestration-control-plane/tickets/epic-server-and-ledger/epic-server-and-ledger.md)
 and the [architecture notes](../_bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md).
 
 ## Run locally with Docker Compose
