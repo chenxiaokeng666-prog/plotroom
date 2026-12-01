@@ -46,7 +46,7 @@ context: ['AGENTS.md']
 
 ## Implementation Notes
 
-- `checks_stale` after a restart clears with the first details pass, which runs right after the first poll commits; no separate change was needed there.
+- `checks_stale` after a restart is read from the code, not reproduced: the details pass that follows the first poll refreshes the active PRs' checks (oldest first, 17 a poll), so the evidence is fresh a pass later. The restart's full walk now delays that pass by the walk's length; the backfill no longer delays the next poll. No separate change was made for checks.
 - The backfill shares a quarter of `max_age` (half a poll interval) across its reads, as the job-log reads do; what the window leaves waits for the next poll.
 - Left as is: the merger read stays bound to PRs updated in the last 14 days (#281's decision). Older merged PRs get their merge commit but not a merger.
 
