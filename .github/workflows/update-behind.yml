@@ -1,0 +1,46 @@
+name: Update behind pull requests
+
+# After every push to main (and when auto-merge is turned on for a PR), brings each open pull
+# request that has auto-merge on and is behind main up to date (a merge of main into its branch,
+# never a force-push), so its CI runs again on code that contains main before GitHub merges it
+# (the ruleset's "require branches to be up to date"; docs/auto-merge.md).
+# A push made with GITHUB_TOKEN starts no workflow, so this uses the repository secret
+# UPDATE_BEHIND_TOKEN (a fine-grained personal access token for this repository with Contents:
+# read and write and Pull requests: read and write; or a GitHub App's token). Until it exists the
+# job updates nothing and passes with a warning that names it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [auto_merge_enabled]  # a PR that was behind at the last push to main and gets auto-merge later
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, the newest push's pass last: it sees every pull request the older ones would have.
+concurrency:
+  group: update-behind
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: Update behind pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The default branch, never the event's own ref: on `pull_request` the default checkout is the
+      # PR's merge ref, so a PR that edited scripts/update_behind.sh would run its own script with
+      # UPDATE_BEHIND_TOKEN, a token with write access to the repository. The script that
+      # runs is main's.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/update_behind.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Update each open pull request that is behind and has auto-merge on
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_BEHIND_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: scripts/update_behind.sh

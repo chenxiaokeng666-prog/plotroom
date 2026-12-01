@@ -157,33 +157,47 @@ jobs:
           uv run --locked --no-dev python -m deploy.helm.bridge_smoke --kubeconfig "$KUBECONFIG" \
             --context "kind-$cluster" --namespace bridge-ci --release bridge --image-tag helm-ci
 
-  # The one check to require on main in place of "Kody Code Review". Kody reviews a PR's first
-  # head and posts no check on later pushes, so this job passes when any commit of the PR has a
-  # completed success or neutral Kody check run. See docs/merge-gate.md.
+  # The last job of a pull request's run: it runs once the others are done, so Kody has usually
+  # posted its review, and it is the one check that answers for Kody. Kody reviews a PR's first
+  # head and posts no check on later pushes, so "Kody Code Review" cannot be required; this job
+  # passes when some commit of the PR has a completed success or neutral Kody run
+  # (scripts/merge_gate.py, docs/auto-merge.md). It reads the PR's live state, so Kody finishing,
+  # a review or main's CI ending re-runs just this job (merge-gate-rerun.yml). It follows the
+  # `check` jobs but does not need them to pass: the ruleset requires those on their own.
+  # The judge is the default branch's copy of the script; the PR's tree is never run. Only until
+  # the script first exists there (the PR that adds it) does the PR's own copy judge.
   merge-gate:
     name: Merge gate
     needs: [check]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
       checks: read
     steps:
-      - name: Require the Python checks
-        env:
-          CHECK_RESULT: ${{ needs.check.result }}
-        run: |
-          if [ "$CHECK_RESULT" != success ]; then
-            echo "::error::check (python ...) finished as $CHECK_RESULT"
-            exit 1
-          fi
-      - uses: actions/checkout@v7
+      - name: The default branch's gate, the judge
+        uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: base
+          persist-credentials: false
+      - name: The PR's own tree, used only until the default branch has a gate
+        uses: actions/checkout@v7
+        with:
+          path: head
           persist-credentials: false
       - name: Require a completed Kody review on some commit of the PR
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 scripts/merge_gate.py --pr "$PR_NUMBER"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -f base/scripts/merge_gate.py ]; then
+            judge=base/scripts/merge_gate.py
+          else
+            echo "::notice title=Merge gate::main has no gate yet: this commit's own copy decides"
+            judge=head/scripts/merge_gate.py
+          fi
+          python3 -I "$judge" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA"

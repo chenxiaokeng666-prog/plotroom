@@ -1,5 +1,6 @@
 """Fixture checks for the Merge gate script and its rerun helper."""
 
+import contextlib
 import importlib
 import sys
 import urllib.error
@@ -54,13 +55,16 @@ def commit(oid: str, suites: list[dict[str, Any]], more: bool = False) -> dict[s
     }
 
 
-def payload(nodes: list[dict[str, Any]], pr: int = 7, next_cursor: str | None = None) -> Any:
+def payload(
+    nodes: list[dict[str, Any]], pr: int = 7, next_cursor: str | None = None, head: str = C
+) -> Any:
     return {
         "data": {
             "repository": {
                 "pullRequest": {
                     "number": pr,
                     "baseRefOid": BASE,
+                    "headRefOid": head,
                     "commits": {
                         "pageInfo": {
                             "hasNextPage": next_cursor is not None,
@@ -86,15 +90,21 @@ class Fake:
         self.rest_answers = dict(rest or {})
         self.queries: list[Mapping[str, Any]] = []
         self.paths: list[str] = []
+        self.head = C
 
     def graphql(self, query: str, variables: Mapping[str, Any]) -> Any:
         del query
         self.queries.append(variables)
-        return self.pages.pop(0)
+        page = self.pages.pop(0)
+        with contextlib.suppress(KeyError, TypeError):
+            self.head = page["data"]["repository"]["pullRequest"]["headRefOid"]
+        return page
 
     def rest(self, path: str) -> Any:
         self.paths.append(path)
         route = path.split("?")[0]
+        if route == "/repos/o/r/pulls/7" and route not in self.rest_answers:
+            return {"head": {"sha": self.head}, "base": {"sha": BASE}}
         answer = self.rest_answers[route]
         if isinstance(answer, Exception):
             raise answer
@@ -104,8 +114,12 @@ class Fake:
 PR_FILES = "/repos/o/r/pulls/7/files"
 
 
-def judge(gate: Any, fake: Fake) -> Any:
-    return gate.evaluate(fake.graphql, fake.rest, "o", "r", 7)
+def judge(gate: Any, fake: Fake, pr: int = 7) -> list[str]:
+    return gate.evaluate(fake.graphql, fake.rest, "o", "r", pr)
+
+
+def compare(oid: str) -> str:
+    return f"/repos/o/r/compare/{BASE}...{oid}"
 
 
 def test_reviewed_commit_among_later_unreviewed_ones_passes(gate: Any) -> None:
@@ -119,30 +133,25 @@ def test_reviewed_commit_among_later_unreviewed_ones_passes(gate: Any) -> None:
                 ]
             )
         ],
-        {
-            PR_FILES: files("src/x.py"),
-            f"/repos/o/r/compare/{BASE}...{A}": {"files": files("src/x.py")},
-        },
+        {PR_FILES: files("src/x.py"), compare(A): {"files": files("src/x.py")}},
     )
-    verdict = judge(gate, fake)
-    assert verdict.passed
-    assert "aaaaaaa" in verdict.reason
+    assert judge(gate, fake) == []
     assert fake.queries[0]["check"] == "Kody Code Review"
 
 
 def test_neutral_conclusion_counts(gate: Any) -> None:
     fake = Fake(
-        [payload([commit(A, [suite([run(conclusion="NEUTRAL")])])])],
+        [payload([commit(A, [suite([run(conclusion="NEUTRAL")])])], head=A)],
         {PR_FILES: files("docs/x.md")},
     )
-    assert judge(gate, fake).passed
+    assert judge(gate, fake) == []
 
 
 def test_no_reviewed_commit_fails_without_reading_files(gate: Any) -> None:
     fake = Fake([payload([commit(A, []), commit(B, [suite([])])])])
-    verdict = judge(gate, fake)
-    assert not verdict.passed
-    assert "no commit" in verdict.reason
+    reasons = judge(gate, fake)
+    assert len(reasons) == 1
+    assert "wait for Kody" in reasons[0]
     assert fake.paths == []
 
 
@@ -158,13 +167,12 @@ def test_no_reviewed_commit_fails_without_reading_files(gate: Any) -> None:
     ],
 )
 def test_skipped_failed_or_unfinished_runs_do_not_count(gate: Any, bad: dict[str, Any]) -> None:
-    fake = Fake([payload([commit(A, [suite([bad])])])])
-    assert not judge(gate, fake).passed
+    assert judge(gate, Fake([payload([commit(A, [suite([bad])])])])) != []
 
 
 def test_check_run_from_another_app_does_not_count(gate: Any) -> None:
     fake = Fake([payload([commit(A, [suite([run()], app=OTHER_APP)])])])
-    assert not judge(gate, fake).passed
+    assert judge(gate, fake) != []
 
 
 def test_ticket_tree_only_review_with_code_in_final_diff_fails(gate: Any) -> None:
@@ -172,61 +180,142 @@ def test_ticket_tree_only_review_with_code_in_final_diff_fails(gate: Any) -> Non
         [payload([commit(A, [suite([run()])]), commit(B, [])])],
         {
             PR_FILES: files("_bmad-output/t.md", "src/x.py"),
-            f"/repos/o/r/compare/{BASE}...{A}": {
-                "files": files("_bmad-output/t.md", "docs/a.md", "R.md")
-            },
+            compare(A): {"files": files("_bmad-output/t.md", "_bmad-output/u.md")},
         },
     )
-    verdict = judge(gate, fake)
-    assert not verdict.passed
-    assert "held only the ticket tree or docs" in verdict.reason
+    reasons = judge(gate, fake)
+    assert len(reasons) == 1
+    assert "no changes outside _bmad-output/" in reasons[0]
 
 
-def test_review_of_a_docs_commit_covers_the_code_before_it(gate: Any) -> None:
-    # The shape of the PR that motivated the gate: code commits, then a docs-only commit that
+def test_review_of_a_ticket_commit_covers_the_code_before_it(gate: Any) -> None:
+    # The shape of the PR that motivated the gate: code commits, then a ticket-only commit that
     # carried Kody's one review (the opening head), then later pushes.
     fake = Fake(
         [payload([commit(A, []), commit(B, [suite([run()])]), commit(C, [])])],
         {
-            PR_FILES: files("src/x.py", "docs/a.md"),
-            f"/repos/o/r/compare/{BASE}...{B}": {"files": files("src/x.py", "docs/a.md")},
+            PR_FILES: files("src/x.py", "_bmad-output/t.md"),
+            compare(B): {"files": files("src/x.py", "_bmad-output/t.md")},
         },
     )
-    assert judge(gate, fake).passed
-    assert fake.paths[-1].startswith(f"/repos/o/r/compare/{BASE}...{B}")
+    assert judge(gate, fake) == []
+    assert any(p.startswith(compare(B)) for p in fake.paths)
 
 
-def test_any_reviewed_commit_touching_code_satisfies_the_guard(gate: Any) -> None:
+def test_newest_reviewed_commit_is_compared_first_and_any_with_code_passes(gate: Any) -> None:
     fake = Fake(
-        [payload([commit(A, [suite([run()])]), commit(B, [suite([run()])])])],
+        [payload([commit(A, [suite([run()])]), commit(B, [suite([run()])]), commit(C, [])])],
         {
             PR_FILES: files("src/x.py"),
-            f"/repos/o/r/compare/{BASE}...{A}": {"files": files("docs/a.md")},
-            f"/repos/o/r/compare/{BASE}...{B}": {"files": files("docs/a.md", "src/x.py")},
+            compare(A): {"files": files("_bmad-output/a.md")},
+            compare(B): {"files": files("_bmad-output/a.md", "src/x.py")},
         },
     )
-    assert judge(gate, fake).passed
+    assert judge(gate, fake) == []
+    assert not any(p.startswith(compare(A)) for p in fake.paths)
 
 
-def test_docs_only_pr_needs_no_code_review(gate: Any) -> None:
+def test_docs_outside_the_ticket_tree_count_as_code(gate: Any) -> None:
     fake = Fake(
-        [payload([commit(A, [suite([run()])])])],
-        {PR_FILES: files("_bmad-output/t.md", "docs/a.md", "CHANGELOG.md")},
+        [payload([commit(A, [suite([run()])]), commit(B, [])])],
+        {PR_FILES: files("docs/a.md"), compare(A): {"files": files("_bmad-output/t.md")}},
     )
-    assert judge(gate, fake).passed
-    assert not any("/commits/" in p for p in fake.paths)
+    assert judge(gate, fake) != []
+
+
+def test_ticket_only_pr_needs_no_code_review(gate: Any) -> None:
+    fake = Fake(
+        [payload([commit(A, [suite([run()])])], head=A)],
+        {PR_FILES: files("_bmad-output/t.md", "_bmad-output/u.md")},
+    )
+    assert judge(gate, fake) == []
+    assert not any("/compare/" in p for p in fake.paths)
+
+
+def test_head_reviewed_with_code_needs_no_compare(gate: Any) -> None:
+    fake = Fake(
+        [payload([commit(A, [suite([run()])])], head=A)],
+        {PR_FILES: files("src/x.py")},
+    )
+    assert judge(gate, fake) == []
+    assert not any("/compare/" in p for p in fake.paths)
+
+
+def test_a_rename_out_of_code_into_the_ticket_tree_is_code(gate: Any) -> None:
+    moved = [{"filename": "_bmad-output/x.py", "previous_filename": "src/x.py"}]
+    fake = Fake(
+        [payload([commit(A, [suite([run()])]), commit(B, [])])],
+        {PR_FILES: moved, compare(A): {"files": moved}},
+    )
+    assert judge(gate, fake) == []
+
+
+def test_a_300_file_comparison_without_code_fails_closed(gate: Any) -> None:
+    ticket = files(*[f"_bmad-output/{i}.md" for i in range(300)])
+    fake = Fake(
+        [payload([commit(A, [suite([run()])]), commit(B, [])])],
+        {PR_FILES: files("src/x.py"), compare(A): {"files": ticket}},
+    )
+    with pytest.raises(gate.GateError):
+        judge(gate, fake)
+
+
+def test_unreadable_comparison_fails_closed_unless_another_shows_code(gate: Any) -> None:
+    boom = {PR_FILES: files("src/x.py"), compare(A): {"nofiles": 1}}
+    pages = [payload([commit(A, [suite([run()])]), commit(B, [suite([run()])]), commit(C, [])])]
+    with pytest.raises(gate.GateError):
+        judge(gate, Fake(pages, {**boom, compare(B): {"files": files("_bmad-output/t.md")}}))
+    assert judge(gate, Fake(list(pages), {**boom, compare(B): {"files": files("src/x.py")}})) == []
+
+
+def test_a_head_that_moved_while_reading_fails_closed(gate: Any) -> None:
+    fake = Fake(
+        [payload([commit(A, [suite([run()])])], head=A)],
+        {
+            PR_FILES: files("src/x.py"),
+            "/repos/o/r/pulls/7": {"head": {"sha": B}, "base": {"sha": BASE}},
+        },
+    )
+    with pytest.raises(gate.GateError, match="moved"):
+        judge(gate, fake)
+
+
+def test_a_run_for_an_older_head_does_not_report_on_the_newer_one(gate: Any) -> None:
+    fake = Fake([payload([commit(A, [suite([run()])])], head=A)], {PR_FILES: files("docs/a.md")})
+    with pytest.raises(gate.GateError, match="not"):
+        gate.evaluate(fake.graphql, fake.rest, "o", "r", 7, expected_head=B)
+    again = Fake([payload([commit(A, [suite([run()])])], head=A)], {PR_FILES: files("docs/a.md")})
+    assert gate.evaluate(again.graphql, again.rest, "o", "r", 7, expected_head=A) == []
 
 
 def test_commit_pages_are_followed(gate: Any) -> None:
     fake = Fake(
         [
             payload([commit(A, [])], next_cursor="cur"),
-            payload([commit(B, [suite([run()])])]),
+            payload([commit(B, [suite([run()])])], head=B),
         ],
         {PR_FILES: files("docs/a.md")},
     )
-    assert judge(gate, fake).passed
+    assert judge(gate, fake) == []
     assert [q["after"] for q in fake.queries] == [None, "cur"]
+
+
+def test_final_file_pages_are_followed(gate: Any) -> None:
+    pages = {1: files(*[f"_bmad-output/{i}.md" for i in range(100)]), 2: files("src/x.py")}
+
+    class Paged(Fake):
+        def rest(self, path: str) -> Any:
+            if path.startswith(PR_FILES):
+                self.paths.append(path)
+                return pages[int(path.rsplit("page=", 1)[1])]
+            return super().rest(path)
+
+    fake = Paged(
+        [payload([commit(A, [suite([run()])])], head=A)],
+        {},
+    )
+    assert judge(gate, fake) == []
+    assert len([p for p in fake.paths if p.startswith(PR_FILES)]) == 2
 
 
 @pytest.mark.parametrize(
@@ -237,11 +326,8 @@ def test_commit_pages_are_followed(gate: Any) -> None:
         [payload([])],
         [payload([commit(A, [suite([run()])])], pr=8)],
         [{"data": {"repository": None}}],
-        [
-            payload([commit(A, [suite([run()])])])
-            | {"data": {"repository": {"pullRequest": {"number": 7}}}}
-        ],
         [{"data": None}],
+        [{"data": {"repository": {"pullRequest": {"number": 7}}}}],
     ],
 )
 def test_truncated_or_malformed_answers_fail_closed(gate: Any, pages: list[Any]) -> None:
@@ -258,20 +344,32 @@ def test_file_listing_errors_fail_closed(gate: Any) -> None:
         judge(gate, fake)
 
 
-def test_client_failure_is_a_failing_exit(
-    gate: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def boom(*_: Any, **__: Any) -> Any:
-        raise gate.GateError("API error")
+def stub_client(gate: Any, monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
+    def stub(*_args: Any) -> tuple[Any, Any]:
+        return fake.graphql, fake.rest
 
     monkeypatch.setenv("GITHUB_TOKEN", "t")
-
-    def stub(*_args: Any) -> tuple[Any, Any]:
-        return boom, boom
-
     monkeypatch.setattr(gate, "client", stub)
+
+
+def test_main_prints_an_error_line_per_refusal(
+    gate: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub_client(gate, monkeypatch, Fake([payload([commit(A, [])])]))
     assert gate.main(["--repo", "o/r", "--pr", "7"]) == 1
-    assert "failed closed" in capsys.readouterr().err
+    assert "::error title=Merge gate::no 'Kody Code Review' run" in capsys.readouterr().out
+
+
+def test_main_fails_closed_on_any_error(
+    gate: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Boom(Fake):
+        def graphql(self, query: str, variables: Mapping[str, Any]) -> Any:
+            raise RuntimeError("API error")
+
+    stub_client(gate, monkeypatch, Boom([]))
+    assert gate.main(["--repo", "o/r", "--pr", "7"]) == 1
+    assert "could not read the pull request" in capsys.readouterr().out
 
 
 def test_main_without_token_fails(gate: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,21 +377,13 @@ def test_main_without_token_fails(gate: Any, monkeypatch: pytest.MonkeyPatch) ->
     assert gate.main(["--repo", "o/r", "--pr", "7"]) == 1
 
 
-def test_main_passes_with_a_reviewed_commit(
+def test_main_prints_ok_with_a_reviewed_commit(
     gate: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = Fake(
-        [payload([commit(A, [suite([run()])])])],
-        {PR_FILES: files("docs/a.md")},
-    )
-    monkeypatch.setenv("GITHUB_TOKEN", "t")
-
-    def stub(*_args: Any) -> tuple[Any, Any]:
-        return fake.graphql, fake.rest
-
-    monkeypatch.setattr(gate, "client", stub)
+    fake = Fake([payload([commit(A, [suite([run()])])], head=A)], {PR_FILES: files("docs/a.md")})
+    stub_client(gate, monkeypatch, fake)
     assert gate.main(["--repo", "o/r", "--pr", "7"]) == 0
-    assert "Kody reviewed" in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == "ok"
 
 
 class Response:
@@ -342,10 +432,10 @@ def test_client_rejects_graphql_errors_and_bad_bodies(
 # The rerun helper -----------------------------------------------------------------------------
 
 
-def jobs(gate_conclusion: str | None, check: str = "success") -> dict[str, Any]:
+def jobs(gate_conclusion: str | None) -> dict[str, Any]:
     return {
         "jobs": [
-            {"id": 11, "name": "check (python 3.14)", "conclusion": check},
+            {"id": 11, "name": "check (python 3.14)", "conclusion": "failure"},
             {"id": 12, "name": "check (python 3.15)", "conclusion": "success"},
             {"id": 13, "name": "Merge gate", "conclusion": gate_conclusion},
         ]
@@ -353,7 +443,12 @@ def jobs(gate_conclusion: str | None, check: str = "success") -> dict[str, Any]:
 
 
 def ci(status: str = "completed", attempt: int = 1) -> dict[str, Any]:
-    return {"workflow_runs": [{"id": 99, "status": status, "run_attempt": attempt}]}
+    return {
+        "workflow_runs": [
+            {"id": 98, "status": status, "run_attempt": 1, "pull_requests": [{"number": 8}]},
+            {"id": 99, "status": status, "run_attempt": attempt, "pull_requests": [{"number": 7}]},
+        ]
+    }
 
 
 PULL = {"number": 7, "state": "open", "head": {"sha": A}}
@@ -369,7 +464,7 @@ def decide(rerun: Any, runs: Any, job_list: Any) -> tuple[str, str | None]:
 def test_rerun_targets_the_failed_gate_job(rerun: Any) -> None:
     message, job = decide(rerun, ci(), jobs("failure"))
     assert job == "13"
-    assert "re-running" in message
+    assert "did not pass" in message
 
 
 @pytest.mark.parametrize(
@@ -378,7 +473,6 @@ def test_rerun_targets_the_failed_gate_job(rerun: Any) -> None:
         (ci(status="in_progress"), jobs(None)),
         (ci(attempt=5), jobs("failure")),
         (ci(), jobs("success")),
-        (ci(), jobs("failure", check="failure")),
         ({"workflow_runs": []}, jobs("failure")),
     ],
 )
@@ -390,7 +484,57 @@ def test_rerun_finds_prs_by_commit_and_skips_closed_ones(rerun: Any) -> None:
     fake = Fake(
         [], {f"/repos/o/r/commits/{A}/pulls": [PULL, {**PULL, "number": 8, "state": "closed"}]}
     )
-    assert [p["number"] for p in rerun.open_prs(fake.rest, "o/r", None, A)] == [7]
+    assert [p["number"] for p in rerun.open_prs(fake.rest, "o/r", None, A, False)] == [7]
+
+
+def test_rerun_only_posts_when_the_rule_now_passes(
+    rerun: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    posted: list[str] = []
+    answers = {
+        "/repos/o/r/pulls": [PULL],
+        RUNS: ci(),
+        JOBS: jobs("failure"),
+        PR_FILES: files("docs/a.md"),
+    }
+    fake = Fake([payload([commit(A, [suite([run()])])], head=A)], answers)
+    refused = Fake([payload([commit(A, [])], head=A)], answers)
+
+    def wire(chosen: Fake) -> None:
+        def stub(*_args: Any) -> tuple[Any, Any]:
+            return chosen.graphql, chosen.rest
+
+        monkeypatch.setenv("GITHUB_TOKEN", "t")
+        monkeypatch.setattr(rerun, "client", stub)
+
+        def record(_token: str, _url: str, _repo: str, job: str) -> None:
+            posted.append(job)
+
+        monkeypatch.setattr(rerun, "post", record)
+
+    wire(refused)
+    assert rerun.main(["--repo", "o/r", "--all-open"]) == 0
+    assert posted == []
+    assert "still refused" in capsys.readouterr().out
+    wire(fake)
+    assert rerun.main(["--repo", "o/r", "--all-open"]) == 0
+    assert posted == ["13"]
+
+
+def test_rerun_ignores_another_pull_requests_run_with_the_same_head(rerun: Any) -> None:
+    only_other = {
+        "workflow_runs": [
+            {"id": 98, "status": "completed", "run_attempt": 1, "pull_requests": [{"number": 8}]}
+        ]
+    }
+    message, job = decide(rerun, only_other, jobs("failure"))
+    assert job is None
+    assert "no ci.yml run of this pull request" in message
+
+
+def test_rerun_all_open_lists_open_prs(rerun: Any) -> None:
+    fake = Fake([], {"/repos/o/r/pulls": [PULL, {**PULL, "number": 9, "state": "closed"}]})
+    assert [p["number"] for p in rerun.open_prs(fake.rest, "o/r", None, None, True)] == [7]
 
 
 def test_ci_workflow_adds_a_last_merge_gate_job() -> None:
@@ -400,15 +544,25 @@ def test_ci_workflow_adds_a_last_merge_gate_job() -> None:
     job = workflow["jobs"]["merge-gate"]
     assert job["name"] == "Merge gate"
     assert job["needs"] == ["check"]
-    assert "always()" in job["if"]
+    assert "!cancelled()" in job["if"]
     assert job["permissions"] == {"contents": "read", "pull-requests": "read", "checks": "read"}
+    base, head = job["steps"][0], job["steps"][1]
+    assert base["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert head["with"]["path"] == "head"
+    run_step = job["steps"][-1]["run"]
+    assert "python3 -I" in run_step
+    assert "base/scripts/merge_gate.py" in run_step
 
 
 def test_rerun_workflow_runs_the_default_branch_script_without_pull_request_target() -> None:
-    text = (ROOT / ".github/workflows/merge-gate-rerun.yml").read_text()
-    workflow = yaml.safe_load(text)
-    assert "pull_request_target" not in workflow[True]
-    assert set(workflow[True]) == {"check_run", "pull_request_review", "workflow_run"}
+    workflow = yaml.safe_load((ROOT / ".github/workflows/merge-gate-rerun.yml").read_text())
+    assert set(workflow[True]) == {
+        "pull_request",
+        "pull_request_review",
+        "check_run",
+        "workflow_run",
+    }
     assert workflow["permissions"]["actions"] == "write"
     steps = workflow["jobs"]["rerun"]["steps"]
     assert steps[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert "Kody Code Review" in workflow["jobs"]["rerun"]["if"]

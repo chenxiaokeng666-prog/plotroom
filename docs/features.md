@@ -181,7 +181,7 @@ See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jo
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
 This repository's own CI also accepts one Kody review for a whole PR through a `Merge gate`
-job; see [the Merge gate](merge-gate.md).
+job; see [auto-merge and the Merge gate](auto-merge.md).
 
 ## Lane briefs
 

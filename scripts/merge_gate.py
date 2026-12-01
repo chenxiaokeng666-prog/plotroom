@@ -1,10 +1,26 @@
-"""The Merge gate: one required check that accepts a single Kody review for a whole PR.
+"""The Merge gate check: one required check that accepts a single Kody review for a whole PR.
 
-Kody reviews a PR's first head and posts no "Kody Code Review" check on later pushes, so a
-required check of that name leaves every later head BLOCKED. This script reads every commit of
-the PR and passes when any of them has a completed Kody check run that succeeded or was neutral.
-It uses only the standard library and fails closed: any API error, truncated page or malformed
-answer is a failure, never a pass.
+    scripts/merge_gate.py --pr <number>        needs GITHUB_TOKEN and GITHUB_REPOSITORY (or --repo)
+
+It prints one `::error title=Merge gate::` line per refusal and exits 1, or prints `ok` and exits 0.
+It reads the live state of the pull request each time, never an event, so a re-run of just this job
+(.github/workflows/merge-gate-rerun.yml) is always current.
+
+Kody reviews a PR's first head and posts no "Kody Code Review" check on later pushes, so a required
+check of that name leaves every later head BLOCKED. The rule here:
+
+  kody   some commit of the PR has a "Kody Code Review" check run, from the Kody app, that is
+         COMPLETED with success or neutral. A later commit with no Kody run, or a skipped one, is
+         fine once a qualifying review has completed. When the final diff touches code (a file
+         outside the ticket tree, `_bmad-output/`), the PR's diff as of at least one reviewed
+         commit must touch code too: Kody reviews the whole PR as of the commit it ran on, so a
+         review made while the PR held only ticket files does not cover code added later.
+
+One GraphQL query reads the PR, its commits and their Kody runs. The changed files come from the
+REST file lists, and the diff at a reviewed commit from the compare endpoint. It uses only the
+standard library and fails closed: a failed read, a truncated list or an unexpected answer refuses
+the PR, because a gate that cannot read the PR must not pass it. The pure rule function takes plain
+data (tests/test_merge_gate.py feeds it); `read_commits` and `kody_coverage` read the data.
 """
 
 from __future__ import annotations
@@ -13,32 +29,35 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from typing import Any, cast
 
-KODY_CHECK = "Kody Code Review"
+KODY = "Kody Code Review"
+KODY_OK = frozenset({"success", "neutral"})
 # The numeric GitHub App id that branch protection pins for the Kody check. A check of the same
-# name from any other app does not count.
+# name from any other app does not count (override with KODY_APP_ID).
 KODY_APP_ID = 5822892
-ACCEPTED_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL"})
-DOC_PREFIXES = ("_bmad-output/", "docs/")
-DOC_SUFFIXES = (".md",)
+TICKET_TREE = "_bmad-output/"
 PAGE = 100
+FILES_MAX = 3000
+COMPARE_FILES_CAP = 300  # GitHub lists at most this many files in a compare
 MAX_PAGES = 30
+RATE_LIMIT_WAITS = 8
+RATE_LIMIT_SLEEP = 30
 TIMEOUT_SECONDS = 30
 
 GraphQL = Callable[[str, Mapping[str, Any]], dict[str, Any]]
 Rest = Callable[[str], Any]
 
 QUERY = """
-query($owner: String!, $repo: String!, $pr: Int!, $after: String, $check: String!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $pr) {
+query($owner: String!, $name: String!, $number: Int!, $after: String, $check: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
       number
-      state
+      headRefOid
       baseRefOid
       commits(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
@@ -65,18 +84,26 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String, $check: String
 
 
 class GateError(Exception):
-    """The gate could not reach a trustworthy verdict, so it fails."""
+    """The gate could not read what it needs, so it refuses."""
 
 
-@dataclass(frozen=True)
-class Verdict:
-    passed: bool
-    reason: str
+def outside_ticket_tree(path: str) -> bool:
+    return not path.startswith(TICKET_TREE)
 
 
-def is_doc(path: str) -> bool:
-    """True for paths that carry no code: the ticket tree, docs and Markdown files."""
-    return path.startswith(DOC_PREFIXES) or path.endswith(DOC_SUFFIXES)
+def rule_kody(reviewed: list[str], final_has_code: bool, reviewed_has_code: bool) -> list[str]:
+    if not reviewed:
+        return [
+            f"no '{KODY}' run finished with success or neutral on any commit of this PR "
+            "(skipped runs on later commits are fine); wait for Kody"
+        ]
+    if final_has_code and not reviewed_has_code:
+        commits = ", ".join(sha[:12] for sha in reviewed)
+        return [
+            f"Kody-reviewed commits ({commits}) have no changes outside {TICKET_TREE}, but the "
+            "final diff does; wait for Kody to review a commit that carries code"
+        ]
+    return []
 
 
 def _mapping(value: Any, what: str) -> Mapping[str, Any]:
@@ -86,36 +113,53 @@ def _mapping(value: Any, what: str) -> Mapping[str, Any]:
 
 
 def _nodes(value: Any, what: str) -> list[Mapping[str, Any]]:
+    """A connection's nodes, refusing a list longer than the page read."""
     container = _mapping(value, what)
     nodes = container.get("nodes")
     if not isinstance(nodes, list):
         raise GateError(f"unexpected GitHub answer: {what} has no node list")
     page = _mapping(container.get("pageInfo"), f"{what} pageInfo")
     if page.get("hasNextPage") is not False:
-        raise GateError(f"{what} is truncated; refusing to guess")
+        raise GateError(f"{what} is longer than one page; refusing to guess")
     return [_mapping(node, f"{what} node") for node in cast("list[Any]", nodes)]
 
 
-def reviewed_commits(
-    graphql: GraphQL, owner: str, repo: str, pr: int, app_id: int = KODY_APP_ID
-) -> tuple[str, list[str], list[str]]:
-    """Return (base oid, all commit oids, oids with an accepted Kody check run), oldest first."""
+def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], app_id: int) -> bool:
+    app = suite.get("app")
+    conclusion = run.get("conclusion")
+    return (
+        isinstance(app, dict)
+        and cast("Mapping[str, Any]", app).get("databaseId") == app_id
+        and run.get("name") == KODY
+        and run.get("status") == "COMPLETED"
+        and isinstance(conclusion, str)
+        and conclusion.lower() in KODY_OK
+    )
+
+
+def read_commits(
+    graphql: GraphQL, owner: str, name: str, number: int, app_id: int = KODY_APP_ID
+) -> tuple[str, str, list[str], list[str]]:
+    """Return (base oid, head oid, all commit oids, oids with an accepted Kody run), oldest first."""
+    base = head = ""
     commits: list[str] = []
     reviewed: list[str] = []
-    base = ""
     after: str | None = None
     for _ in range(MAX_PAGES):
         data = graphql(
-            QUERY, {"owner": owner, "repo": repo, "pr": pr, "after": after, "check": KODY_CHECK}
+            QUERY,
+            {"owner": owner, "name": name, "number": number, "after": after, "check": KODY},
         )
         repository = _mapping(_mapping(data.get("data"), "data").get("repository"), "repository")
         pull = _mapping(repository.get("pullRequest"), "pullRequest")
-        if pull.get("number") != pr:
-            raise GateError(f"GitHub answered for pull request {pull.get('number')}, not {pr}")
-        base_oid = pull.get("baseRefOid")
-        if not isinstance(base_oid, str) or not base_oid:
-            raise GateError("the pull request has no base commit")
-        base = base_oid
+        if pull.get("number") != number:
+            raise GateError(f"GitHub answered for pull request {pull.get('number')}, not {number}")
+        base_oid, head_oid = pull.get("baseRefOid"), pull.get("headRefOid")
+        if not (
+            isinstance(base_oid, str) and base_oid and isinstance(head_oid, str) and head_oid
+        ):
+            raise GateError("the pull request has no base or head commit")
+        base, head = base_oid, head_oid
         block = _mapping(pull.get("commits"), "commits")
         for node in cast("list[Any]", block.get("nodes") or []):
             commit = _mapping(_mapping(node, "commit node").get("commit"), "commit")
@@ -125,8 +169,8 @@ def reviewed_commits(
             commits.append(oid)
             if any(
                 _accepted_run(suite, run, app_id)
-                for suite in _nodes(commit.get("checkSuites"), f"checkSuites of {oid}")
-                for run in _nodes(suite.get("checkRuns"), f"checkRuns of {oid}")
+                for suite in _nodes(commit.get("checkSuites"), f"checkSuites of {oid[:7]}")
+                for run in _nodes(suite.get("checkRuns"), f"checkRuns of {oid[:7]}")
             ):
                 reviewed.append(oid)
         page = _mapping(block.get("pageInfo"), "commits pageInfo")
@@ -140,90 +184,148 @@ def reviewed_commits(
         raise GateError("too many commit pages; refusing to guess")
     if not commits:
         raise GateError("the pull request has no commits")
-    return base, commits, reviewed
+    return base, head, commits, reviewed
 
 
-def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], expected_app: int) -> bool:
-    app = suite.get("app")
-    app_id = app.get("databaseId") if isinstance(app, dict) else None
-    return (
-        app_id == expected_app
-        and run.get("name") == KODY_CHECK
-        and run.get("status") == "COMPLETED"
-        and run.get("conclusion") in ACCEPTED_CONCLUSIONS
-    )
+def _changed_paths(files: list[Any]) -> list[list[str]]:
+    """Each changed file's paths: its name, and its previous name when it was renamed."""
+    out: list[list[str]] = []
+    for item in files:
+        entry = _mapping(item, "file")
+        name = entry.get("filename")
+        if not isinstance(name, str) or not name:
+            raise GateError("a changed file has no name")
+        paths = [name]
+        previous = entry.get("previous_filename")
+        if isinstance(previous, str) and previous:
+            paths.append(previous)
+        out.append(paths)
+    return out
 
 
-def _paths(rest: Rest, path: str, key: str | None) -> list[str]:
-    """Collect file paths from a paged REST list, failing closed when the pages run out."""
-    found: list[str] = []
+def final_has_code(rest: Rest, owner: str, name: str, number: int) -> bool:
+    """Whether the PR's final diff changes a file outside the ticket tree (rename sources count)."""
+    found = 0
     for page in range(1, MAX_PAGES + 1):
-        sep = "&" if "?" in path else "?"
-        body = rest(f"{path}{sep}per_page={PAGE}&page={page}")
-        items = _mapping(body, path).get(key) if key else body
-        if not isinstance(items, list):
-            raise GateError(f"unexpected GitHub answer for {path}")
-        for item in cast("list[Any]", items):
-            name = _mapping(item, "file").get("filename")
-            if not isinstance(name, str):
-                raise GateError("a changed file has no name")
-            found.append(name)
-        if len(cast("list[Any]", items)) < PAGE:
-            return found
-    raise GateError(f"too many changed files in {path}; refusing to guess")
+        body = rest(f"/repos/{owner}/{name}/pulls/{number}/files?per_page={PAGE}&page={page}")
+        if not isinstance(body, list):
+            raise GateError("unexpected GitHub answer for the PR's files")
+        files = cast("list[Any]", body)
+        if any(outside_ticket_tree(p) for paths in _changed_paths(files) for p in paths):
+            return True
+        found += len(files)
+        if len(files) < PAGE:
+            return False
+        if found >= FILES_MAX:
+            raise GateError(f"more than {FILES_MAX} changed files; refusing to guess")
+    raise GateError("too many file pages; refusing to guess")
+
+
+def comparison_has_code(rest: Rest, owner: str, name: str, base: str, sha: str) -> bool:
+    """Whether the diff from the PR's base to `sha` changes code. GitHub lists up to 300 files."""
+    data = rest(f"/repos/{owner}/{name}/compare/{base}...{sha}?per_page=1")
+    files = _mapping(data, "compare").get("files")
+    if not isinstance(files, list):
+        raise GateError(f"could not read the compared files for {sha[:12]}")
+    listed = cast("list[Any]", files)
+    if any(outside_ticket_tree(p) for paths in _changed_paths(listed) for p in paths):
+        return True
+    if len(listed) >= COMPARE_FILES_CAP:
+        raise GateError(
+            f"the comparison for {sha[:12]} reached GitHub's {COMPARE_FILES_CAP}-file limit "
+            "without a code change"
+        )
+    return False
+
+
+def kody_coverage(
+    rest: Rest,
+    owner: str,
+    name: str,
+    base: str,
+    head: str,
+    reviewed: list[str],
+    has_code: bool,
+) -> tuple[list[str], bool, bool]:
+    """(reviewed commits, final diff has code, a reviewed commit's diff has code)."""
+    if not reviewed:
+        return [], False, False
+    if not has_code or head in reviewed:
+        return reviewed, has_code, has_code
+    unreadable: GateError | None = None
+    for sha in reversed(reviewed):
+        try:
+            if comparison_has_code(rest, owner, name, base, sha):
+                return reviewed, True, True
+        except GateError as error:
+            unreadable = error
+    if unreadable is not None:
+        raise unreadable
+    return reviewed, True, False
+
+
+def check_snapshot(rest: Rest, owner: str, name: str, number: int, base: str, head: str) -> None:
+    """The PR's head and base are still the ones the evidence was read at, or the read is void."""
+    pull = _mapping(rest(f"/repos/{owner}/{name}/pulls/{number}"), "pull request")
+    now = (
+        _mapping(pull.get("head"), "head").get("sha"),
+        _mapping(pull.get("base"), "base").get("sha"),
+    )
+    if now != (head, base):
+        raise GateError("the pull request's head or base moved while it was being read")
 
 
 def evaluate(
-    graphql: GraphQL, rest: Rest, owner: str, repo: str, pr: int, app_id: int = KODY_APP_ID
-) -> Verdict:
-    """Apply the Kody rule and the code guard to one PR."""
-    base_oid, commits, reviewed = reviewed_commits(graphql, owner, repo, pr, app_id)
+    graphql: GraphQL,
+    rest: Rest,
+    owner: str,
+    name: str,
+    number: int,
+    app_id: int = KODY_APP_ID,
+    expected_head: str | None = None,
+) -> list[str]:
+    """Refusal reasons for one PR; an empty list is a pass. Raises GateError when it cannot read.
+
+    `expected_head` is the commit this run was started for: a run for an older head must not report
+    a verdict for a newer one. The evidence (commits, files, comparisons) is also checked to belong
+    to one head and base.
+    """
+    base, head, _commits, reviewed = read_commits(graphql, owner, name, number, app_id)
+    if expected_head is not None and head != expected_head:
+        raise GateError(f"the pull request's head is {head[:12]}, not {expected_head[:12]}")
     if not reviewed:
-        return Verdict(
-            False,
-            f"no commit of #{pr} ({len(commits)} checked) has a completed success or neutral "
-            f'"{KODY_CHECK}" check run',
-        )
-    api = f"/repos/{owner}/{repo}"
-    final = _paths(rest, f"{api}/pulls/{pr}/files", None)
-    if any(not is_doc(path) for path in final):
-        # Kody reviews the PR's diff as of the commit it ran on, so what counts is everything the
-        # PR changed up to that commit, not only what that one commit touched.
-        for oid in reviewed:
-            diff = _paths(rest, f"{api}/compare/{base_oid}...{oid}", "files")
-            if any(not is_doc(path) for path in diff):
-                break
-        else:
-            return Verdict(
-                False,
-                f"#{pr} changes code, but the diff at every Kody-reviewed commit "
-                f"({', '.join(oid[:7] for oid in reviewed)}) held only the ticket tree or docs",
-            )
-    return Verdict(
-        True,
-        f"#{pr}: Kody reviewed {', '.join(oid[:7] for oid in reviewed)} of {len(commits)} commits",
-    )
+        return rule_kody([], False, False)
+    has_code = final_has_code(rest, owner, name, number)
+    coverage = kody_coverage(rest, owner, name, base, head, reviewed, has_code)
+    check_snapshot(rest, owner, name, number, base, head)
+    return rule_kody(*coverage)
 
 
 def client(token: str, api_url: str) -> tuple[GraphQL, Rest]:
-    """Build the two API callers. Any transport or protocol problem raises GateError."""
+    """Build the two API callers. A rate limit is waited out; any other problem raises GateError."""
 
     def call(url: str, body: bytes | None) -> Any:
-        request = urllib.request.Request(  # noqa: S310 - https GitHub API only
-            url,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "plotroom-merge-gate",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
-                return json.load(response)
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as error:
-            raise GateError(f"GitHub API call failed: {error}") from error
+        for attempt in range(RATE_LIMIT_WAITS + 1):
+            request = urllib.request.Request(  # noqa: S310 - https GitHub API only
+                url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": "plotroom-merge-gate",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
+                    return json.load(response)
+            except urllib.error.HTTPError as error:
+                if error.code not in (403, 429) or attempt == RATE_LIMIT_WAITS:
+                    raise GateError(f"GitHub API call failed: {error}") from error
+                time.sleep(RATE_LIMIT_SLEEP)
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as error:
+                raise GateError(f"GitHub API call failed: {error}") from error
+        raise GateError("GitHub API call failed")
 
     def graphql(query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
         body = json.dumps({"query": query, "variables": dict(variables)}).encode()
@@ -242,25 +344,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--head-sha", help="the commit this run is for; refuse if the PR moved on")
     args = parser.parse_args(argv)
-    owner, _, repo = args.repo.partition("/")
+    owner, _, name = args.repo.partition("/")
     token = os.environ.get("GITHUB_TOKEN", "")
-    if not owner or not repo or not token:
-        print("::error::Merge gate needs --repo owner/name and GITHUB_TOKEN", file=sys.stderr)
+    if not owner or not name or not token:
+        print("::error title=Merge gate::needs --repo owner/name and GITHUB_TOKEN")
         return 1
     graphql, rest = client(token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     try:
-        verdict = evaluate(
-            graphql, rest, owner, repo, args.pr, int(os.environ.get("KODY_APP_ID", KODY_APP_ID))
-        )
-    except GateError as error:
-        print(f"::error::Merge gate failed closed: {error}", file=sys.stderr)
+        app_id = int(os.environ.get("KODY_APP_ID", KODY_APP_ID))
+        reasons = evaluate(graphql, rest, owner, name, args.pr, app_id, args.head_sha)
+    except Exception as error:  # a gate that cannot read the PR must not pass it
+        print(f"::error title=Merge gate::could not read the pull request: {error}")
         return 1
-    print(verdict.reason)
-    if not verdict.passed:
-        print(f"::error::{verdict.reason}", file=sys.stderr)
-    return 0 if verdict.passed else 1
+    for reason in reasons:
+        print(f"::error title=Merge gate::{reason}")
+    print("\n".join(reasons) if reasons else "ok")
+    return 1 if reasons else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main(sys.argv[1:]))
