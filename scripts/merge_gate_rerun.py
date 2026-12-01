@@ -1,4 +1,6 @@
-"""Re-run the failed Merge gate job of a PR once the Kody review it was waiting for exists.
+"""Re-run the failed Merge gate job of a PR once the rule would pass.
+
+That is once the Kody review it was waiting for exists or the release hold has ended.
 
     scripts/merge_gate_rerun.py --pr <number> | --sha <commit> | --all-open
 
@@ -126,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                     if reasons:
                         message, job = f"#{number}: still refused: {reasons[0]}", None
                     else:
-                        message = f"#{number}: the Kody review now satisfies the gate; re-running"
+                        message = f"#{number}: the gate now passes; re-running"
                 print(message)
                 if job is not None:
                     post(token, api_url, args.repo, job)

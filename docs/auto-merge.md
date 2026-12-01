@@ -30,8 +30,9 @@ posted by the time it runs) turns that one review into a check every head gets.
 
 ### The rule
 
-`scripts/merge_gate.py` (standard library only; `GITHUB_TOKEN` with `contents`, `pull-requests`
-and `checks` read) passes when:
+`scripts/merge_gate.py` (standard library only; `GITHUB_TOKEN` with `contents`, `pull-requests`,
+`checks` and `actions` read) passes when rules 1 and 2, or rule 3 instead of both, hold, and rule 4's
+hold is not in force:
 
 1. Some commit of the pull request has a `Kody Code Review` check run that is `COMPLETED` with conclusion `success` or `neutral`. A later head with no Kody run, or a skipped
    one, is fine. A failed, cancelled or unfinished Kody run does not count. A same-named run from a different
@@ -45,8 +46,32 @@ and `checks` read) passes when:
    ran on, so a review carried by a ticket-only commit still covers code pushed before it, but a
    review made while the pull request held only ticket files does not cover code added later.
 
-It reads the pull request's live state with one GraphQL query (commits and their Kody runs), the
-file lists and the compare endpoint, and **fails closed**: an API error, a list longer than one
+3. **Release Please PRs.** Kody never reviews them (it skips PRs the Actions app opens), so a PR with
+   no Kody review still passes when it is provably the version bump: the head branch is exactly
+   `release-please--branches--main--components--plotroom` in this repository, the base is `main`,
+   and the whole diff is `pyproject.toml`, `uv.lock`, `.release-please-manifest.json` and
+   `CHANGELOG.md`, each modified in place. In the three version files the patch must be one
+   `version` line replaced (in `uv.lock` and `pyproject.toml` the one under `name = "plotroom"`), so
+   a dependency edit cannot ride along; the changelog may change freely, since the release PR can
+   carry hand edits there. A fork, another branch name, another or renamed file, a missing patch or
+   any other line falls back to needing Kody. There is no author check, so changing the token that
+   opens the release PR does not break this rule.
+4. **The release hold.** No PR passes while a release is between its merge and the end of its
+   publish. Finalize and publish build from main's tip and need the release commit's own push CI
+   run, which a later merge replaces (release 0.1.2 was finished by hand for this reason). The gate
+   refuses every PR while (a) a merged Release Please PR of this repository is labeled
+   `autorelease: pending`, or (b) a `Release finalize` or `Release publish` run of `release.yml` is
+   queued or running (finalize relabels the PR to `tagged`, but publish still follows; the run's
+   title names its mode). It depends on the strict up-to-date rule below: a PR that was green
+   before the release merged falls behind, needs a fresh CI run, and that run's gate reads the live
+   state. When the release run completes, `merge-gate-rerun.yml` (it also listens for the
+   `Release preview` workflow) re-evaluates every open PR, because the Actions token's relabel
+   starts no workflow. A hold that cannot end, such as a release commit that is red and needs a fix
+   PR, is cleared by the owner removing the `autorelease: pending` label from the merged release PR
+   or cancelling the run, or bypassed with the ruleset bypass.
+
+It reads the pull request's live state with one GraphQL query (commits and their Kody runs), a
+second one for merged pending release PRs, the release runs, the file lists and the compare endpoint, and **fails closed**: an API error, a list longer than one
 page, a comparison that reached GitHub's 300-file limit with no code in it, or an unexpected answer
 refuses the pull request, as does a run started for an older head than the pull request now has, or a head or base that moved while the evidence was read. It prints one `::error title=Merge gate::` line per refusal, or `ok`.
 

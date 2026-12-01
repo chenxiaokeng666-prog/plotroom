@@ -18,6 +18,11 @@ run-name: >-
 # event on a branch has no pull request to look at. A check run that is not Kody's finishing with success or neutral changes nothing the gate reads
 # (it asks only for one such run on some commit), so the job's `if` skips it.
 #
+# `Release preview` is the release workflow: its finalize and publish runs hold every PR at Merge
+# gate (scripts/merge_gate.py), and its completion on main lifts the hold, which no label event
+# would announce (finalize relabels with the Actions token, which starts no workflow). Its run is
+# handled like main's CI: the same group, the same re-run of every open PR whose rule now passes.
+#
 # Every run does the same idempotent thing and the gate reads the live state, so only the newest
 # run per pull request matters: `concurrency` keeps one group per pull request (one per head sha
 # for Kody's check, one for main's CI finishing) and the newest event's run replaces older ones.
@@ -31,7 +36,7 @@ on:
   check_run:
     types: [completed]
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release preview]
     types: [completed]
 
 permissions:

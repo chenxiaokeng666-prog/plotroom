@@ -16,6 +16,14 @@ check of that name leaves every later head BLOCKED. The rule here:
          commit must touch code too: Kody reviews the whole PR as of the commit it ran on, so a
          review made while the PR held only ticket files does not cover code added later.
 
+  release a PR that Release Please opened needs no Kody review (Kody skips PRs the Actions app opens)
+         when it is provably the version bump: head branch `release-please--branches--main--components--
+         plotroom` of this repository, base `main`, and a diff of only the version files and
+         `CHANGELOG.md`, the version files changing nothing but their version line.
+  hold   no PR passes while a merged Release Please PR still waits for finalize (label
+         `autorelease: pending`) or a `Release preview` run that finalizes or publishes is live:
+         that release is built from main's tip, so main must not move before it ends.
+
 One GraphQL query reads the PR, its commits and their Kody runs. The changed files come from the
 REST file lists, and the diff at a reviewed commit from the compare endpoint. It uses only the
 standard library and fails closed: a failed read, a truncated list or an unexpected answer refuses
@@ -28,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -42,6 +51,17 @@ KODY_OK = frozenset({"success", "neutral"})
 # (override with KODY_APP_ID).
 KODY_APP_ID = 5822892
 TICKET_TREE = "_bmad-output/"
+RELEASE_BRANCH = "release-please--branches--main--components--plotroom"
+RELEASE_FILES = frozenset(
+    {"pyproject.toml", "uv.lock", ".release-please-manifest.json", "CHANGELOG.md"}
+)
+PENDING_LABEL = "autorelease: pending"
+RELEASE_WORKFLOW = "release.yml"
+RELEASE_RUNS = 30  # the newest dispatch runs read; a live finalize or publish is among them
+RELEASE_TITLE = re.compile(r"^Release (finalize|publish)\b")
+VERSION = r'"\d+\.\d+\.\d+"'
+VERSION_LINE = re.compile(rf"^[+-]version = {VERSION}$")
+MANIFEST_LINE = re.compile(rf'^[+-](?:\{{"\.":\s*{VERSION}\}}|\s*"\.":\s*{VERSION},?)$')
 PAGE = 100
 FILES_MAX = 3000
 COMPARE_FILES_CAP = 300  # GitHub lists at most this many files in a compare
@@ -60,6 +80,9 @@ query($owner: String!, $name: String!, $number: Int!, $after: String, $check: St
       number
       headRefOid
       baseRefOid
+      headRefName
+      baseRefName
+      isCrossRepository
       commits(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -78,6 +101,17 @@ query($owner: String!, $name: String!, $number: Int!, $after: String, $check: St
           }
         }
       }
+    }
+  }
+}
+"""
+
+HOLD_QUERY = """
+query($owner: String!, $name: String!, $labels: [String!]) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: MERGED, baseRefName: "main", labels: $labels, first: 50) {
+      pageInfo { hasNextPage }
+      nodes { number headRefName isCrossRepository }
     }
   }
 }
@@ -142,12 +176,15 @@ def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], app_id: int)
 
 def read_commits(
     graphql: GraphQL, owner: str, name: str, number: int, app_id: int = KODY_APP_ID
-) -> tuple[str, str, list[str], list[str], list[str]]:
-    """Return (base oid, head oid, commit oids, oids with an accepted Kody run, runs seen)."""
+) -> tuple[str, str, list[str], list[str], list[str], Mapping[str, Any]]:
+    """Return (base oid, head oid, commit oids, oids with an accepted Kody run, runs seen, PR facts).
+
+    The PR facts are the head and base branch names and whether the head is in a fork."""
     seen: list[str] = []
     base = head = ""
     commits: list[str] = []
     reviewed: list[str] = []
+    facts: Mapping[str, Any] = {}
     after: str | None = None
     for _ in range(MAX_PAGES):
         data = graphql(
@@ -164,6 +201,11 @@ def read_commits(
         ):
             raise GateError("the pull request has no base or head commit")
         base, head = base_oid, head_oid
+        facts = {
+            "head_ref": pull.get("headRefName"),
+            "base_ref": pull.get("baseRefName"),
+            "cross_repository": pull.get("isCrossRepository"),
+        }
         block = _mapping(pull.get("commits"), "commits")
         for node in cast("list[Any]", block.get("nodes") or []):
             commit = _mapping(_mapping(node, "commit node").get("commit"), "commit")
@@ -193,7 +235,7 @@ def read_commits(
         raise GateError("too many commit pages; refusing to guess")
     if not commits:
         raise GateError("the pull request has no commits")
-    return base, head, commits, reviewed, seen
+    return base, head, commits, reviewed, seen, facts
 
 
 def _changed_paths(files: list[Any]) -> list[list[str]]:
@@ -273,6 +315,120 @@ def kody_coverage(
     return reviewed, True, False
 
 
+def changed_lines(patch: str) -> list[tuple[str, str]]:
+    """The +/- lines of a file's patch, each with the line before it (a context line or a change)."""
+    out: list[tuple[str, str]] = []
+    previous = ""
+    for line in patch.split("\n"):
+        if line.startswith(("@@", "\\")):
+            previous = ""
+            continue
+        if line[:1] in ("+", "-"):
+            out.append((line, previous))
+        previous = line
+    return out
+
+
+def version_only(name: str, patch: str) -> bool:
+    """One version line replaced, in the plotroom project's own table or the manifest."""
+    changes = changed_lines(patch)
+    if len(changes) != 2:
+        return False
+    (old, before), (new, _) = changes
+    if not (old.startswith("-") and new.startswith("+")):
+        return False
+    if name == ".release-please-manifest.json":
+        return bool(MANIFEST_LINE.match(old) and MANIFEST_LINE.match(new))
+    return bool(
+        VERSION_LINE.match(old) and VERSION_LINE.match(new) and before == ' name = "plotroom"'
+    )
+
+
+def release_please_only(
+    rest: Rest, owner: str, name: str, number: int, facts: Mapping[str, Any]
+) -> bool:
+    """Whether the PR is the Release Please version bump, which Kody never reviews.
+
+    Same-repository head branch and base `main`, and a final diff of only the release files: each
+    modified in place, the three version files changing one version line and nothing else
+    (`CHANGELOG.md` may change freely: the release PR can carry hand edits there). Anything else is
+    False and the PR needs Kody. An unreadable or over-long file list raises."""
+    if (
+        facts.get("head_ref") != RELEASE_BRANCH
+        or facts.get("base_ref") != "main"
+        or facts.get("cross_repository") is not False
+    ):
+        return False
+    seen: set[str] = set()
+    found = 0
+    for page in range(1, MAX_PAGES + 1):
+        body = rest(f"/repos/{owner}/{name}/pulls/{number}/files?per_page={PAGE}&page={page}")
+        if not isinstance(body, list):
+            raise GateError("unexpected GitHub answer for the PR's files")
+        entries = cast("list[Any]", body)
+        for item in entries:
+            entry = _mapping(item, "file")
+            path = entry.get("filename")
+            patch = entry.get("patch")
+            if (
+                path not in RELEASE_FILES
+                or path in seen
+                or entry.get("status") != "modified"
+                or entry.get("previous_filename")
+            ):
+                return False
+            seen.add(cast("str", path))
+            if path != "CHANGELOG.md" and not (
+                isinstance(patch, str) and version_only(cast("str", path), patch)
+            ):
+                return False
+        found += len(entries)
+        if len(entries) < PAGE:
+            return bool(seen)
+        if found >= FILES_MAX:
+            raise GateError(f"more than {FILES_MAX} changed files; refusing to guess")
+    raise GateError("too many file pages; refusing to guess")
+
+
+def release_hold(graphql: GraphQL, rest: Rest, owner: str, name: str) -> list[str]:
+    """Refusal reasons while a release is between its merge and the end of its publish.
+
+    finalize and publish need the release PR's merge commit to be main's tip with its own green push
+    run (deploy/release_candidate.py `prove`), and a merge to main replaces that commit's pending CI
+    run. So main is held from the release PR's merge until the release workflow ends: while a merged
+    Release Please PR of this repository is labeled pending, or while a finalize or publish run of
+    `release.yml` is queued or running (finalize relabels the PR, but publish still follows)."""
+    reasons: list[str] = []
+    data = graphql(HOLD_QUERY, {"owner": owner, "name": name, "labels": [PENDING_LABEL]})
+    repository = _mapping(_mapping(data.get("data"), "data").get("repository"), "repository")
+    pulls = _nodes(repository.get("pullRequests"), "merged pending pull requests")
+    for pull in pulls:
+        if pull.get("headRefName") == RELEASE_BRANCH and pull.get("isCrossRepository") is False:
+            reasons.append(
+                f"main is held for release PR #{pull.get('number')}: it is merged and labeled "
+                f"'{PENDING_LABEL}', and the release must be finalized and published from main's "
+                "tip before anything else merges; wait for the release workflow"
+            )
+    runs = _mapping(
+        rest(
+            f"/repos/{owner}/{name}/actions/workflows/{RELEASE_WORKFLOW}/runs"
+            f"?branch=main&event=workflow_dispatch&per_page={RELEASE_RUNS}"
+        ),
+        "release runs",
+    ).get("workflow_runs")
+    if not isinstance(runs, list):
+        raise GateError("unexpected GitHub answer for the release runs")
+    for item in cast("list[Any]", runs):
+        run = _mapping(item, "release run")
+        title = run.get("display_title")
+        if run.get("status") != "completed" and isinstance(title, str) and RELEASE_TITLE.match(title):
+            reasons.append(
+                f"main is held for the running release ('{title}', run {run.get('id')}): it is "
+                "built from main's tip; wait for the release workflow to end"
+            )
+    return reasons
+
+
 def check_snapshot(rest: Rest, owner: str, name: str, number: int, base: str, head: str) -> None:
     """The PR's head and base are still the ones the evidence was read at, or the read is void."""
     pull = _mapping(rest(f"/repos/{owner}/{name}/pulls/{number}"), "pull request")
@@ -299,16 +455,23 @@ def evaluate(
     a verdict for a newer one. The evidence (commits, files, comparisons) is also checked to belong
     to one head and base.
     """
-    base, head, _commits, reviewed, seen = read_commits(graphql, owner, name, number, app_id)
+    base, head, _commits, reviewed, seen, facts = read_commits(
+        graphql, owner, name, number, app_id
+    )
     if expected_head is not None and head != expected_head:
         raise GateError(f"the pull request's head is {head[:12]}, not {expected_head[:12]}")
+    held = release_hold(graphql, rest, owner, name)
     if not reviewed:
+        if release_please_only(rest, owner, name, number, facts):
+            check_snapshot(rest, owner, name, number, base, head)
+            return held
         found = "; ".join(seen[:10]) or "none"
-        return [f"{reason} (check runs named '{KODY}' seen: {found})" for reason in rule_kody([], False, False)]
+        kody = [f"{reason} (check runs named '{KODY}' seen: {found})" for reason in rule_kody([], False, False)]
+        return held + kody
     has_code = final_has_code(rest, owner, name, number)
     coverage = kody_coverage(rest, owner, name, base, head, reviewed, has_code)
     check_snapshot(rest, owner, name, number, base, head)
-    return rule_kody(*coverage)
+    return held + rule_kody(*coverage)
 
 
 def client(token: str, api_url: str) -> tuple[GraphQL, Rest]:

@@ -1,4 +1,9 @@
 name: Release preview
+# The run's title names its mode. Merge gate holds merges to main while a `Release finalize` or
+# `Release publish` run is live (scripts/merge_gate.py), because both build from main's tip.
+run-name: >-
+  Release ${{ (inputs.finalize_release && 'finalize') || (inputs.publish && 'publish') ||
+  (inputs.propose_release && 'propose') || (inputs.candidate && 'candidate') || 'preview' }}
 
 on:
   workflow_dispatch:
