@@ -9,7 +9,7 @@ hitl: false
 risk: medium
 tracker_id: "281"
 remote: "https://github.com/mgd43b/plotroom/issues/281"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A red main reports its failing jobs with log excerpts
