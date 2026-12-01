@@ -71,6 +71,7 @@ context: ['AGENTS.md', 'docs/auto-merge.md']
 
 - Decision: hold rather than finalize at an older commit. Both `owner_dispatch` (workflow SHA equals the reviewed SHA) and `prove` (reviewed SHA is main's tip, with its own green push run) would need a new trust model; the hold also keeps the release commit's pending CI run from being replaced.
 - The hold depends on the ruleset's strict up-to-date rule: a PR already green when the release merges falls behind, needs a fresh CI run, and that run's gate reads the live state.
+- Known gap (review of #303): a PR whose gate was already green stays mergeable when a standalone `publish` or recovery run starts, since that moves neither main nor the PR. Closing it needs a merge-time check or a refresh of green gates at publish start; left for the owner to decide, documented in `docs/auto-merge.md`.
 - Limits: a failed publish left unretried while other PRs merge needs a manual release; the operator reruns the failed jobs before merging anything else.
 
 ## Plan Change Log
