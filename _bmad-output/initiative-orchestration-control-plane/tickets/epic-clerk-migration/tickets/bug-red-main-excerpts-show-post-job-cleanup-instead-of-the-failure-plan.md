@@ -1,5 +1,5 @@
 ---
-title: 'Red-main excerpts start at the job's failure, not its cleanup'
+title: "Red-main excerpts start at the job's failure, not its cleanup"
 type: bugfix
 ticket: 'bug-red-main-excerpts-show-post-job-cleanup-instead-of-the-failure'
 created: '2026-12-01'
