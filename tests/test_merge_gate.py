@@ -2,7 +2,9 @@
 
 import importlib
 import sys
+import urllib.error
 from collections.abc import Mapping
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KODY = 5822892
 OTHER_APP = 15368
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+BASE = "0" * 40
 
 
 @pytest.fixture
@@ -57,6 +60,7 @@ def payload(nodes: list[dict[str, Any]], pr: int = 7, next_cursor: str | None = 
             "repository": {
                 "pullRequest": {
                     "number": pr,
+                    "baseRefOid": BASE,
                     "commits": {
                         "pageInfo": {
                             "hasNextPage": next_cursor is not None,
@@ -115,7 +119,10 @@ def test_reviewed_commit_among_later_unreviewed_ones_passes(gate: Any) -> None:
                 ]
             )
         ],
-        {PR_FILES: files("src/x.py"), f"/repos/o/r/commits/{A}": {"files": files("src/x.py")}},
+        {
+            PR_FILES: files("src/x.py"),
+            f"/repos/o/r/compare/{BASE}...{A}": {"files": files("src/x.py")},
+        },
     )
     verdict = judge(gate, fake)
     assert verdict.passed
@@ -165,12 +172,28 @@ def test_ticket_tree_only_review_with_code_in_final_diff_fails(gate: Any) -> Non
         [payload([commit(A, [suite([run()])]), commit(B, [])])],
         {
             PR_FILES: files("_bmad-output/t.md", "src/x.py"),
-            f"/repos/o/r/commits/{A}": {"files": files("_bmad-output/t.md", "docs/a.md", "R.md")},
+            f"/repos/o/r/compare/{BASE}...{A}": {
+                "files": files("_bmad-output/t.md", "docs/a.md", "R.md")
+            },
         },
     )
     verdict = judge(gate, fake)
     assert not verdict.passed
-    assert "only the ticket tree or docs" in verdict.reason
+    assert "held only the ticket tree or docs" in verdict.reason
+
+
+def test_review_of_a_docs_commit_covers_the_code_before_it(gate: Any) -> None:
+    # The shape of the PR that motivated the gate: code commits, then a docs-only commit that
+    # carried Kody's one review (the opening head), then later pushes.
+    fake = Fake(
+        [payload([commit(A, []), commit(B, [suite([run()])]), commit(C, [])])],
+        {
+            PR_FILES: files("src/x.py", "docs/a.md"),
+            f"/repos/o/r/compare/{BASE}...{B}": {"files": files("src/x.py", "docs/a.md")},
+        },
+    )
+    assert judge(gate, fake).passed
+    assert fake.paths[-1].startswith(f"/repos/o/r/compare/{BASE}...{B}")
 
 
 def test_any_reviewed_commit_touching_code_satisfies_the_guard(gate: Any) -> None:
@@ -178,8 +201,8 @@ def test_any_reviewed_commit_touching_code_satisfies_the_guard(gate: Any) -> Non
         [payload([commit(A, [suite([run()])]), commit(B, [suite([run()])])])],
         {
             PR_FILES: files("src/x.py"),
-            f"/repos/o/r/commits/{A}": {"files": files("docs/a.md")},
-            f"/repos/o/r/commits/{B}": {"files": files("docs/a.md", "src/x.py")},
+            f"/repos/o/r/compare/{BASE}...{A}": {"files": files("docs/a.md")},
+            f"/repos/o/r/compare/{BASE}...{B}": {"files": files("docs/a.md", "src/x.py")},
         },
     )
     assert judge(gate, fake).passed
@@ -214,6 +237,10 @@ def test_commit_pages_are_followed(gate: Any) -> None:
         [payload([])],
         [payload([commit(A, [suite([run()])])], pr=8)],
         [{"data": {"repository": None}}],
+        [
+            payload([commit(A, [suite([run()])])])
+            | {"data": {"repository": {"pullRequest": {"number": 7}}}}
+        ],
         [{"data": None}],
     ],
 )
@@ -267,6 +294,49 @@ def test_main_passes_with_a_reviewed_commit(
     monkeypatch.setattr(gate, "client", stub)
     assert gate.main(["--repo", "o/r", "--pr", "7"]) == 0
     assert "Kody reviewed" in capsys.readouterr().out
+
+
+class Response:
+    def __init__(self, body: str) -> None:
+        self.body = body
+
+    def __enter__(self) -> Response:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self, *_size: int) -> bytes:
+        return self.body.encode()
+
+
+def test_client_turns_http_errors_into_gate_errors(
+    gate: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise urllib.error.HTTPError("u", 502, "bad gateway", Message(), None)
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refuse)
+    graphql, rest = gate.client("t", "https://api.example.test")
+    with pytest.raises(gate.GateError):
+        graphql("query", {})
+    with pytest.raises(gate.GateError):
+        rest("/repos/o/r/pulls/7/files")
+
+
+@pytest.mark.parametrize(
+    "body", ['{"errors": [{"message": "x"}], "data": null}', '{"nodata": 1}', "not json", "[]"]
+)
+def test_client_rejects_graphql_errors_and_bad_bodies(
+    gate: Any, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    def answer(*_args: Any, **_kwargs: Any) -> Response:
+        return Response(body)
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", answer)
+    graphql, _rest = gate.client("t", "https://api.example.test")
+    with pytest.raises(gate.GateError):
+        graphql("query", {})
 
 
 # The rerun helper -----------------------------------------------------------------------------
@@ -334,7 +404,7 @@ def test_ci_workflow_adds_a_last_merge_gate_job() -> None:
     assert job["permissions"] == {"contents": "read", "pull-requests": "read", "checks": "read"}
 
 
-def test_rerun_workflow_never_runs_pull_request_code() -> None:
+def test_rerun_workflow_runs_the_default_branch_script_without_pull_request_target() -> None:
     text = (ROOT / ".github/workflows/merge-gate-rerun.yml").read_text()
     workflow = yaml.safe_load(text)
     assert "pull_request_target" not in workflow[True]

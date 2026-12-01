@@ -2,8 +2,9 @@ name: Merge gate rerun
 
 # The Merge gate job in ci.yml runs when CI runs, before Kody finishes its one review. When Kody
 # finishes, a review is submitted or CI completes, re-run only that job if it would now pass.
-# The script comes from the default branch; no pull request code runs here, and the workflow
-# does not use pull_request_target.
+# The script is checked out from the default branch and the workflow does not use
+# pull_request_target. For check_run and workflow_run this file also comes from the default
+# branch; for pull_request_review GitHub uses the PR's own copy of this file.
 
 on:
   check_run:
@@ -50,6 +51,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.check_run.head_sha || github.event.workflow_run.head_sha }}
         run: |
+          if [ ! -f scripts/merge_gate_rerun.py ]; then
+            echo "scripts/merge_gate_rerun.py is not on the default branch yet; nothing to do"
+            exit 0
+          fi
           if [ -n "$PR_NUMBER" ]; then
             python3 scripts/merge_gate_rerun.py --pr "$PR_NUMBER"
           else

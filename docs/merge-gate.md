@@ -20,8 +20,10 @@ and `checks` read) passes when all of these hold:
    `COMPLETED` with conclusion `SUCCESS` or `NEUTRAL`. A later head with no Kody run is fine; a
    skipped, failed, cancelled or still running Kody run does not count.
 3. If the PR's final diff has code (anything outside `_bmad-output/`, `docs/` and Markdown files),
-   at least one Kody-reviewed commit touched code too. A review of only the ticket tree or docs
-   does not cover later code.
+   the PR's diff as of at least one Kody-reviewed commit (base to that commit) has code too. Kody
+   reviews the whole PR as of the commit it ran on, so a review carried by a docs-only commit still
+   covers the code pushed before it; a review made while the PR held only the ticket tree or docs
+   does not cover code added later.
 
 It fails closed: an API error, a truncated page or an unexpected answer is a failure.
 
@@ -30,8 +32,11 @@ It fails closed: an API error, a truncated page or an unexpected answer is a fai
 The job runs with CI, which is usually before Kody finishes. `merge-gate-rerun.yml` runs
 `scripts/merge_gate_rerun.py` from the default branch when Kody's check completes, when a review
 is submitted, and when a CI run for a PR fails. It re-runs only the `Merge gate` job, and only when
-the rule above would now pass and the `check` jobs succeeded, so it cannot loop. It never runs PR
-code and does not use `pull_request_target`.
+the rule above would now pass and the `check` jobs succeeded, so it cannot loop. It checks out its
+script from the default branch and does not use `pull_request_target`. (For the review trigger,
+GitHub uses the PR's own copy of the workflow file; the other two triggers use the default
+branch's.) A gate that fails because Kody had not finished stays red until Kody's check completes,
+then goes green on the re-run; the clerk's gate waits for a failing check to clear.
 
 ## Limits
 
@@ -40,8 +45,10 @@ code and does not use `pull_request_target`.
 - A review is not tied to later code beyond the guard above: this gate trusts one Kody review for
   the whole PR, by design.
 
-## Post-merge step for the owner
+## Post-merge steps
 
-In main's branch protection, replace the required check `Kody Code Review` with `Merge gate`
-(keep the two `check (python ...)` checks or drop them, since the gate requires them). Until then
-the job is informational.
+1. Confirm on a live PR that it works: push after Kody's review and check that `Merge gate` goes
+   green (Kody's `check_run` trigger cannot be exercised before this lands on main).
+2. Then, for the owner: in main's branch protection, replace the required check
+   `Kody Code Review` with `Merge gate` (keep the two `check (python ...)` checks or drop them,
+   since the gate requires them). Until then the job is informational.

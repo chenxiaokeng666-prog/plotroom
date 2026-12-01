@@ -39,7 +39,7 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String, $check: String
     pullRequest(number: $pr) {
       number
       state
-      headRefOid
+      baseRefOid
       commits(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -98,10 +98,11 @@ def _nodes(value: Any, what: str) -> list[Mapping[str, Any]]:
 
 def reviewed_commits(
     graphql: GraphQL, owner: str, repo: str, pr: int, app_id: int = KODY_APP_ID
-) -> tuple[list[str], list[str]]:
-    """Return (all commit oids, oids with an accepted Kody check run) for the PR, oldest first."""
+) -> tuple[str, list[str], list[str]]:
+    """Return (base oid, all commit oids, oids with an accepted Kody check run), oldest first."""
     commits: list[str] = []
     reviewed: list[str] = []
+    base = ""
     after: str | None = None
     for _ in range(MAX_PAGES):
         data = graphql(
@@ -111,6 +112,10 @@ def reviewed_commits(
         pull = _mapping(repository.get("pullRequest"), "pullRequest")
         if pull.get("number") != pr:
             raise GateError(f"GitHub answered for pull request {pull.get('number')}, not {pr}")
+        base_oid = pull.get("baseRefOid")
+        if not isinstance(base_oid, str) or not base_oid:
+            raise GateError("the pull request has no base commit")
+        base = base_oid
         block = _mapping(pull.get("commits"), "commits")
         for node in cast("list[Any]", block.get("nodes") or []):
             commit = _mapping(_mapping(node, "commit node").get("commit"), "commit")
@@ -135,7 +140,7 @@ def reviewed_commits(
         raise GateError("too many commit pages; refusing to guess")
     if not commits:
         raise GateError("the pull request has no commits")
-    return commits, reviewed
+    return base, commits, reviewed
 
 
 def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], expected_app: int) -> bool:
@@ -172,24 +177,27 @@ def evaluate(
     graphql: GraphQL, rest: Rest, owner: str, repo: str, pr: int, app_id: int = KODY_APP_ID
 ) -> Verdict:
     """Apply the Kody rule and the code guard to one PR."""
-    commits, reviewed = reviewed_commits(graphql, owner, repo, pr, app_id)
+    base_oid, commits, reviewed = reviewed_commits(graphql, owner, repo, pr, app_id)
     if not reviewed:
         return Verdict(
             False,
             f"no commit of #{pr} ({len(commits)} checked) has a completed success or neutral "
             f'"{KODY_CHECK}" check run',
         )
-    base = f"/repos/{owner}/{repo}"
-    final = _paths(rest, f"{base}/pulls/{pr}/files", None)
+    api = f"/repos/{owner}/{repo}"
+    final = _paths(rest, f"{api}/pulls/{pr}/files", None)
     if any(not is_doc(path) for path in final):
+        # Kody reviews the PR's diff as of the commit it ran on, so what counts is everything the
+        # PR changed up to that commit, not only what that one commit touched.
         for oid in reviewed:
-            if any(not is_doc(path) for path in _paths(rest, f"{base}/commits/{oid}", "files")):
+            diff = _paths(rest, f"{api}/compare/{base_oid}...{oid}", "files")
+            if any(not is_doc(path) for path in diff):
                 break
         else:
             return Verdict(
                 False,
-                f"#{pr} changes code, but every Kody-reviewed commit "
-                f"({', '.join(oid[:7] for oid in reviewed)}) touched only the ticket tree or docs",
+                f"#{pr} changes code, but the diff at every Kody-reviewed commit "
+                f"({', '.join(oid[:7] for oid in reviewed)}) held only the ticket tree or docs",
             )
     return Verdict(
         True,
