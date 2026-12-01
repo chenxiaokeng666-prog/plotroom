@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.1.2](https://github.com/mgd43b/plotroom/compare/v0.1.1...v0.1.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* accept a complete merge record outside the merger backfill window ([5d960ba](https://github.com/mgd43b/plotroom/commit/5d960baa757fb6507c4f9ab8d95b257f962a07c0)), closes [#279](https://github.com/mgd43b/plotroom/issues/279)
+* keep the epic 2 witness's archived merge facts current ([f89b4eb](https://github.com/mgd43b/plotroom/commit/f89b4eb4b951363cc5ff83f228772cb7dd3e9fb6))
+* keep the epic 2 witness's archived merge facts current ([bf216e2](https://github.com/mgd43b/plotroom/commit/bf216e295e9b46cd0ce88c1c9f1090f40f74ed78)), closes [#279](https://github.com/mgd43b/plotroom/issues/279)
+
+
+### Documentation
+
+* address review: per-directory Claude entries, SQLite backports, advisory freeze, OpenRouter anchor ([c6555f6](https://github.com/mgd43b/plotroom/commit/c6555f64fae5e09f0a0e8e7c67f6a5c32f74b0c6))
+* make the README diagram short enough for GitHub's frame ([154b4de](https://github.com/mgd43b/plotroom/commit/154b4de4179482add4aa5d2d1658cd300701454a))
+* match the README walkthrough to a clean capture and fix placeholders ([907f9ed](https://github.com/mgd43b/plotroom/commit/907f9ed0287e360bfd219274d54b682ffe56f8e6))
+* pin the public chart smoke to local Docker ([f7a9980](https://github.com/mgd43b/plotroom/commit/f7a9980e8c9fd3ad9b407abfb177c0d4f6af0c1a))
+* point to the published Helm chart 0.1.1 ([73a32af](https://github.com/mgd43b/plotroom/commit/73a32af914568fa5128fddc319f7a6bed926ece2))
+* record the verified batch 2 completions ([94262f8](https://github.com/mgd43b/plotroom/commit/94262f882db578eaeb2a62ab5c94119a056e4d2e))
+* record the verified batch 2 completions ([#279](https://github.com/mgd43b/plotroom/issues/279)-[#282](https://github.com/mgd43b/plotroom/issues/282)) ([4b09ae2](https://github.com/mgd43b/plotroom/commit/4b09ae2ee36c81bab6b5d6f166f3a4ba8a66c4da)), closes [#280](https://github.com/mgd43b/plotroom/issues/280) [#281](https://github.com/mgd43b/plotroom/issues/281)
+* refresh the Plotroom 0.1.1 release links ([8822be9](https://github.com/mgd43b/plotroom/commit/8822be9a9f2443391136333eea14c99bb675ffd4))
+* restore the grouped README diagram, which fits GitHub's frame once loaded ([2f9612b](https://github.com/mgd43b/plotroom/commit/2f9612be4124befbcea698a0420dfb754f18e4da))
+* rewrite the README around the problem and a real session ([66a78de](https://github.com/mgd43b/plotroom/commit/66a78ded08cabe5f40de947016ef06f61b4dd104))
+* rewrite the README around the problem and a real session ([6e9181f](https://github.com/mgd43b/plotroom/commit/6e9181f1c184e7f37cd223c6da5015f20a2eeeb3)), closes [#283](https://github.com/mgd43b/plotroom/issues/283)
+* scope chart smoke to the standard native runner ([9a129e4](https://github.com/mgd43b/plotroom/commit/9a129e42001184f1b9836a374b3b20934e6c8ef3))
+* verify native architecture in the public chart smoke ([d02047f](https://github.com/mgd43b/plotroom/commit/d02047f20bb6a3a77e1ac799e4b94cc56593d369))
+
 ## [0.1.1](https://github.com/mgd43b/plotroom/compare/v0.1.0...v0.1.1) (2026-11-30)
 
 
