@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "308"
 remote: "https://github.com/mgd43b/plotroom/issues/308"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # lane_ready refusal hides that the projection is behind
