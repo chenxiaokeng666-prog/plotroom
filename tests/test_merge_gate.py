@@ -170,6 +170,12 @@ def test_skipped_failed_or_unfinished_runs_do_not_count(gate: Any, bad: dict[str
     assert judge(gate, Fake([payload([commit(A, [suite([bad])])])])) != []
 
 
+def test_a_refusal_names_the_kody_runs_it_saw(gate: Any) -> None:
+    fake = Fake([payload([commit(A, [suite([run(conclusion="SKIPPED")], app=OTHER_APP)])])])
+    (reason,) = judge(gate, fake)
+    assert f"aaaaaaa app={OTHER_APP} COMPLETED/SKIPPED" in reason
+
+
 def test_check_run_from_another_app_does_not_count(gate: Any) -> None:
     fake = Fake([payload([commit(A, [suite([run()], app=OTHER_APP)])])])
     assert judge(gate, fake) != []

@@ -139,8 +139,9 @@ def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], app_id: int)
 
 def read_commits(
     graphql: GraphQL, owner: str, name: str, number: int, app_id: int = KODY_APP_ID
-) -> tuple[str, str, list[str], list[str]]:
-    """Return (base oid, head oid, all commit oids, oids with an accepted Kody run), oldest first."""
+) -> tuple[str, str, list[str], list[str], list[str]]:
+    """Return (base oid, head oid, commit oids, oids with an accepted Kody run, runs seen)."""
+    seen: list[str] = []
     base = head = ""
     commits: list[str] = []
     reviewed: list[str] = []
@@ -167,11 +168,16 @@ def read_commits(
             if not isinstance(oid, str) or not oid:
                 raise GateError("a commit has no oid")
             commits.append(oid)
-            if any(
-                _accepted_run(suite, run, app_id)
-                for suite in _nodes(commit.get("checkSuites"), f"checkSuites of {oid[:7]}")
-                for run in _nodes(suite.get("checkRuns"), f"checkRuns of {oid[:7]}")
-            ):
+            accepted = False
+            for suite in _nodes(commit.get("checkSuites"), f"checkSuites of {oid[:7]}"):
+                for run in _nodes(suite.get("checkRuns"), f"checkRuns of {oid[:7]}"):
+                    app = suite.get("app")
+                    app_seen = app.get("databaseId") if isinstance(app, dict) else None
+                    seen.append(
+                        f"{oid[:7]} app={app_seen} {run.get('status')}/{run.get('conclusion')}"
+                    )
+                    accepted = accepted or _accepted_run(suite, run, app_id)
+            if accepted:
                 reviewed.append(oid)
         page = _mapping(block.get("pageInfo"), "commits pageInfo")
         if page.get("hasNextPage") is False:
@@ -184,7 +190,7 @@ def read_commits(
         raise GateError("too many commit pages; refusing to guess")
     if not commits:
         raise GateError("the pull request has no commits")
-    return base, head, commits, reviewed
+    return base, head, commits, reviewed, seen
 
 
 def _changed_paths(files: list[Any]) -> list[list[str]]:
@@ -290,11 +296,12 @@ def evaluate(
     a verdict for a newer one. The evidence (commits, files, comparisons) is also checked to belong
     to one head and base.
     """
-    base, head, _commits, reviewed = read_commits(graphql, owner, name, number, app_id)
+    base, head, _commits, reviewed, seen = read_commits(graphql, owner, name, number, app_id)
     if expected_head is not None and head != expected_head:
         raise GateError(f"the pull request's head is {head[:12]}, not {expected_head[:12]}")
     if not reviewed:
-        return rule_kody([], False, False)
+        found = "; ".join(seen[:10]) or "none"
+        return [f"{reason} (check runs named '{KODY}' seen: {found})" for reason in rule_kody([], False, False)]
     has_code = final_has_code(rest, owner, name, number)
     coverage = kody_coverage(rest, owner, name, base, head, reviewed, has_code)
     check_snapshot(rest, owner, name, number, base, head)
