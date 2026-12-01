@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="660" viewBox="0 0 1280 660" role="img" aria-labelledby="title desc">
   <title id="title">Plotroom catches two agents claiming the same file</title>
-  <desc id="desc">Three coding sessions, an orchestrator in Claude Code, a worker in Claude Code and a worker in Codex, connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's wait wakes with a claim_overlap item. The ledger also shows the lanes, a merge gate verdict, a post-merge checklist that keeps the lane open, and the human's decision recorded word for word. GitHub is polled into the ledger.</desc>
+  <desc id="desc">Three coding sessions, an orchestrator in Claude Code, a worker in Claude Code and a worker in Codex, connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's next call returns a claim_overlap item. The ledger also shows the lanes, a merge gate verdict, a post-merge checklist that keeps the lane open, and the human's decision recorded word for word. GitHub is polled into the ledger.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1020"/>
@@ -50,7 +50,7 @@
     <text x="36" y="33" class="sans role">Orchestrator</text>
     <rect x="226" y="14" width="88" height="24" rx="12" fill="#1d2640" stroke="#2f3a60"/>
     <text x="270" y="30" text-anchor="middle" class="sans tag">Claude Code</text>
-    <text x="22" y="76" class="mono cmd"><tspan class="prompt">›</tspan> wait(cursor=8)</text>
+    <text x="22" y="76" class="mono cmd"><tspan class="prompt">›</tspan> next()</text>
     <text x="22" y="102" class="mono cmd warn" font-weight="700"><tspan class="prompt">↳</tspan> claim_overlap</text>
     <text x="40" y="126" class="mono cmd muted">api and tests, one file</text>
   </g>

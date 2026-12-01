@@ -13,7 +13,7 @@ attention next, whether a PR is safe to merge, and what still has to happen afte
 ledger lives outside every chat, so none of it is lost to compaction, a restart or a new session.
 
 <p align="center">
-  <img src="docs/assets/hero.svg" width="100%" alt="Three coding sessions connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's wait wakes with a claim_overlap item before either PR exists. The ledger also shows the lanes, a MERGE verdict for PR #12, the human's decision kept word for word, and a post-merge checklist that keeps the lane open.">
+  <img src="https://raw.githubusercontent.com/mgd43b/plotroom/main/docs/assets/hero.svg" width="100%" alt="Three coding sessions connect to one Plotroom ledger over MCP. Both workers claim tests/fixtures/user.json, and the orchestrator's next() call returns a claim_overlap item before either PR exists. The ledger also shows the lanes, a MERGE verdict for PR #12, the human's decision kept word for word, and a post-merge checklist that keeps the lane open.">
 </p>
 
 **[Quick start →](#quick-start)** Runs locally with no accounts, and GitHub reads are optional.
