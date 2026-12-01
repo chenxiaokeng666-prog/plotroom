@@ -548,7 +548,7 @@ query PullMergeSha($owner: String!, $name: String!, $number: Int!) {
       mergeCommit { oid }
       mergedBy { login }
       autoMergeTimeline: timelineItems(
-        last: 10, itemTypes: [AUTO_MERGE_ENABLED, AUTO_MERGE_DISABLED]
+        last: 10, itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT]
       ) {
         nodes {
           __typename

@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from plotroom.adapters.store_sqlite.lanes_sql import all_lanes
+from plotroom.adapters.store_sqlite.lanes_sql import lanes_for_pulls
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
@@ -424,8 +424,11 @@ async def list_pulls(
             "labels": LABELS,
         },
     )
-    lanes = await all_lanes(connection)
-    return [_listing(row, lanes) for row in rows]
+    page = list(rows)
+    lanes = await lanes_for_pulls(
+        connection, [row.number for row in page], sorted({row.branch for row in page})
+    )
+    return [_listing(row, lanes) for row in page]
 
 
 def _listing(row: Row[Any], lanes: list[Lane]) -> PullListing:

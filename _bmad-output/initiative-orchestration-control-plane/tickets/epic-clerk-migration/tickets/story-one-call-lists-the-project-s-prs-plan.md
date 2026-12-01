@@ -65,3 +65,4 @@ One quick lens over the combined diff (five tickets), then triage by the coordin
 
 - seen during build, patched: lane resolution by exact branch missed pattern lanes; it now uses `owning_lane`, the merge gate's branch rule, with tests for a pattern lane and an archived lane.
 - note: "merge state" is read as the gate's verdict for an open PR (see Implementation Notes); not settled by the ticket.
+- Kody review, patched: the listing loaded every lane; it now loads only pattern lanes and lanes naming the page's PR numbers or branches.

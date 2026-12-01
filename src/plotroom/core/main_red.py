@@ -33,6 +33,8 @@ MAIN_RED_FIELDS = (
     FieldSpec("attempt", "int"),
     FieldSpec("head_sha", "str"),
 )
+MAIN_RED_CLEARED = "core.main_red_cleared"
+MAIN_RED_CLEARED_FIELDS = (FieldSpec("repository", "str"), FieldSpec("subject", "str"))
 MAIN_RED_ITEM = ItemKind(
     MAIN_RED,
     5,
@@ -58,6 +60,31 @@ def excerpt(text: str, *, tail: bool = False) -> str:
 
 def run_key(run: GitHubRecord) -> str:
     return f"{run.fields['id']}/{run.fields['attempt']}"
+
+
+async def _episode(uow: UnitOfWork, repository: str, key: str) -> int:
+    """How many times Plotroom cleared this run's item itself.
+
+    A run's report is one per episode. Clearing because the verdict moved on ends the episode,
+    so the run reports again if it decides the gate again; an acknowledgment does not.
+    """
+    episode = 0
+    while await uow.find_event("core", MAIN_RED_CLEARED, f"{repository}:{key}:{episode}"):
+        episode += 1
+    return episode
+
+
+async def _clear_automatically(uow: UnitOfWork, repository: str, subject: str) -> None:
+    episode = await _episode(uow, repository, subject)
+    await uow.append(
+        NewEvent(
+            "core",
+            MAIN_RED_CLEARED,
+            f"{repository}:{subject}:{episode}",
+            {"repository": repository, "subject": subject},
+        )
+    )
+    await uow.clear_item(MAIN_RED, subject)
 
 
 async def decide_main(
@@ -135,19 +162,20 @@ async def report_red_main(
     run = verdict.run
     if verdict.kind in ("green", "none"):  # none: every failure is a proven flake
         for subject in await uow.active_item_subjects(MAIN_RED):
-            await uow.clear_item(MAIN_RED, subject)
+            await _clear_automatically(uow, repository, subject)
         return
     if verdict.kind != "red" or run is None:
         return  # no usable verdict: leave any open item as it is
     key = run_key(run)
     for subject in await uow.active_item_subjects(MAIN_RED):
         if subject != key:
-            await uow.clear_item(MAIN_RED, subject)  # the verdict moved to another run
+            await _clear_automatically(uow, repository, subject)  # the verdict moved on
     jobs = failing_jobs(run, flakes)
     if jobs is None:
         return
     head = run.fields["head_sha"]
-    reported = await uow.find_event("core", MAIN_RED_REPORTED, f"{repository}:{key}")
+    report_id = f"{repository}:{key}:{await _episode(uow, repository, key)}"
+    reported = await uow.find_event("core", MAIN_RED_REPORTED, report_id)
     active = await uow.active_item(MAIN_RED, key)
     if reported is not None and active is None:
         return  # reported and since acknowledged: later evidence does not reopen it
@@ -166,7 +194,7 @@ async def report_red_main(
             NewEvent(
                 "core",
                 MAIN_RED_REPORTED,
-                f"{repository}:{key}",
+                report_id,
                 {
                     "repository": repository,
                     "run": run.fields["id"],

@@ -1,5 +1,6 @@
 """A red main opens one item with the run, failing jobs, tests and excerpts; logs are readable."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,13 +15,14 @@ from plotroom.adapters.github.details import MAX_LOG_ATTEMPTS, GitHubDetailPolle
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
+from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.github_projection import CHECKS, MAIN_CI, GitHubRecord, GitHubResource
 from plotroom.core.ledger import Ledger
 from plotroom.core.main_red import MAIN_RED, MAIN_RED_REPORTED, MAX_LOG_CHARS
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy
-from plotroom.core.snapshot import render_job_log
+from plotroom.core.snapshot import estimate_tokens, render_job_log
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/repo"
@@ -440,3 +442,77 @@ def test_a_line_wider_than_a_page_is_paged_in_segments_and_read_back_whole() -> 
     lines = [text for page in pages for text in page["lines"]]
     assert "".join(lines[:-1]) == line
     assert lines[-1] == "next"
+
+
+async def test_a_run_reports_again_when_it_decides_the_gate_after_being_superseded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        older = run_record("failure", run=100)
+        flaky_jobs = [
+            {
+                "id": 9,
+                "name": "tests",
+                "status": "completed",
+                "conclusion": "failure",
+                "check_run_id": 90,
+            }
+        ]
+        newer = run_record("failure", run=103, jobs=flaky_jobs)
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await seed(ledger, older)
+            await poller(ledger, monkeypatch).poll(client)
+            assert [i.subject_ref for i in await items(ledger)] == ["100/1"]
+            await seed(ledger, newer, older)
+            await poller(ledger, monkeypatch).poll(client)
+            assert [i.subject_ref for i in await items(ledger)] == ["103/1"]
+
+            async def prove_flake(uow: UnitOfWork) -> None:
+                await uow.append(
+                    NewEvent(
+                        "core",
+                        MAIN_FLAKE_EVENT,
+                        f"{REPO}:{HEAD}:90",
+                        {"repository": REPO, "head_sha": HEAD, "check_id": 90},
+                    )
+                )
+
+            await ledger.run("system", prove_flake)
+            await poller(ledger, monkeypatch).poll(client)
+        assert [i.subject_ref for i in await items(ledger)] == ["100/1"]
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_rate_limited_log_read_still_reports_the_red_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        limited = httpx.MockTransport(
+            lambda _request: httpx.Response(429, headers={"Retry-After": "60"})
+        )
+        async with httpx.AsyncClient(transport=limited) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert item.context["jobs"][0]["log_kept"] is False
+        assert ledger.github_error == "GitHub rate limit reached"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+@pytest.mark.parametrize("budget", [120, 160, 400])
+def test_log_pages_fit_even_a_tiny_budget_and_read_back_whole(budget: int) -> None:
+    text = "€" * 2500 + "\nshort\n" + "y" * 300
+    log = {"job": 1, "run": "1/1", "truncated": False, "bytes": len(text), "text": text}
+    pages = [render_job_log(log, 0, budget)]
+    while "next_offset" in pages[-1]:
+        pages.append(render_job_log(log, pages[-1]["next_offset"], budget))
+    for page in pages:
+        assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= budget
+    joined = "".join(segment for page in pages for segment in page["lines"])
+    assert joined == "€" * 2500 + "short" + "y" * 300

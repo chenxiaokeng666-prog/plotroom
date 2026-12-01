@@ -193,3 +193,11 @@ async def test_rows_missing_a_merge_commit_are_read_before_rows_missing_only_a_m
         await poll_pulls(ledger, older, *newer)
         pending = await ledger.github_pending_merge_shas(REPO, NOW, 2)
         assert next(pull.number for pull in pending) == 1
+
+
+def test_the_merge_record_query_names_the_graphql_timeline_enums() -> None:
+    from plotroom.adapters.github.read import PULL_MERGE_SHA_QUERY
+
+    assert (
+        "itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT]" in PULL_MERGE_SHA_QUERY
+    )

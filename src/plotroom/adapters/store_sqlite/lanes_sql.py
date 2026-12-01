@@ -41,9 +41,27 @@ def _lane(row: Row[Any]) -> Lane:
     return Lane(**fields)
 
 
-async def all_lanes(connection: AsyncConnection) -> list[Lane]:
-    """Every lane in the table, archived ones included, in id order."""
-    return [_lane(row) for row in await connection.execute(text("SELECT * FROM lanes ORDER BY id"))]
+_CANDIDATES = text("""
+    SELECT * FROM lanes
+    WHERE branch_pattern IS NOT NULL
+       OR pr IN (SELECT value FROM json_each(:numbers))
+       OR branch IN (SELECT value FROM json_each(:branches))
+    ORDER BY id
+""")
+
+
+async def lanes_for_pulls(
+    connection: AsyncConnection, numbers: list[int], branches: list[str]
+) -> list[Lane]:
+    """The lanes that could own any of these pull requests, archived ones included.
+
+    A lane owns a PR by its PR number, its exact branch or a branch pattern, so every pattern
+    lane is a candidate and the rest only when they name one of these numbers or branches.
+    """
+    rows = await connection.execute(
+        _CANDIDATES, {"numbers": json.dumps(numbers), "branches": json.dumps(branches)}
+    )
+    return [_lane(row) for row in rows]
 
 
 async def find_lane(connection: AsyncConnection, lane_id: str) -> Lane | None:

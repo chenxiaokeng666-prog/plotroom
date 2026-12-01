@@ -340,6 +340,7 @@ class GitHubDetailPoller:
         )
         run = verdict.run if verdict.kind == "red" else None
         logs: dict[int, dict[str, Any]] = {}
+        rate_limit: GitHubRateLimited | None = None
         checks = None
         jobs = failing_jobs(run, flakes) if run is not None else None
         if run is not None and jobs:
@@ -349,13 +350,19 @@ class GitHubDetailPoller:
             for job in jobs[:MAX_JOBS]:
                 kept = await self.ledger.github_resource(repository, JOB_LOGS, str(job["id"]))
                 if kept is None and self._log_attempts.get(job["id"], 0) < MAX_LOG_ATTEMPTS:
-                    kept = await self._read_job_log(client, token, run, job, deadline)
+                    try:
+                        kept = await self._read_job_log(client, token, run, job, deadline)
+                    except GitHubRateLimited as exc:
+                        rate_limit = exc  # report what is known now; the cooldown covers the rest
+                        break
                 if kept is not None:
                     logs[job["id"]] = kept.attributes
         await self.ledger.run(
             "system",
             lambda uow: report_red_main(uow, repository, main_ci, policy, checks, logs),
         )
+        if rate_limit is not None:
+            raise rate_limit
 
     async def _read_job_log(
         self,

@@ -19,7 +19,7 @@ from plotroom.ports.search import SearchPage
 
 DEFAULT_SNAPSHOT_BUDGET = 2000
 MIN_BOARD_BUDGET = 256
-LOG_SEGMENT_WIDTH = 1000  # a longer log line is paged in segments of this many characters
+LOG_SEGMENT_WIDTH = 1000  # a longer log line is paged in segments of at most this many characters
 
 
 def estimate_tokens(text: str) -> int:
@@ -210,37 +210,56 @@ def render_pulls(
     )
 
 
-def render_job_log(log: dict[str, Any], offset: int, budget: int) -> dict[str, Any]:
-    """One budgeted page of a kept job log, by line offset."""
-    lines = [
-        line[start : start + LOG_SEGMENT_WIDTH]
-        for line in str(log["text"]).splitlines()
-        for start in range(0, max(len(line), 1), LOG_SEGMENT_WIDTH)
-    ]
-    data: dict[str, Any] = {
+def _log_segment_width(log: dict[str, Any], budget: int) -> int:
+    """The widest segment that fits one page alone, found from the budget so every page agrees."""
+    width = LOG_SEGMENT_WIDTH
+    while width > 1:
+        probe = {
+            **_log_header(log, 10**9, 10**9),
+            "lines": ["\u20ac" * width],
+            "next_offset": 10**9,
+        }
+        if _fits(probe, budget):
+            return width
+        width //= 2
+    return 1
+
+
+def _log_header(log: dict[str, Any], total: int, offset: int) -> dict[str, Any]:
+    return {
         "job": log["job"],
         "run": log.get("run"),
         "truncated": log["truncated"],
         "bytes": log["bytes"],
-        "total_lines": len(lines),
+        "total_lines": total,
         "offset": offset,
-        "lines": [],
     }
+
+
+def render_job_log(log: dict[str, Any], offset: int, budget: int) -> dict[str, Any]:
+    """One budgeted page of a kept job log, by segment offset.
+
+    A line wider than a page is cut into fixed-width segments, so the whole log can be read.
+    """
+    width = _log_segment_width(log, budget)
+    lines = [
+        line[start : start + width]
+        for line in str(log["text"]).splitlines()
+        for start in range(0, max(len(line), 1), width)
+    ]
+    data: dict[str, Any] = {**_log_header(log, len(lines), offset), "lines": []}
+    if not _fits(data, budget):
+        raise LedgerError("unavailable", "log page exceeds the configured token budget")
     page: list[str] = data["lines"]
     for index in range(offset, len(lines)):
         page.append(lines[index])
+        data["next_offset"] = index + 1
         if not _fits(data, budget):
             page.pop()
-            if not page:  # one line wider than the whole page: cut it
-                width = max(1, budget)
-                page.append(lines[index][:width])
-                while not _fits(data, budget) and width > 1:
-                    width //= 2
-                    page[0] = lines[index][:width]
-                data["next_offset"] = index + 1
-                return data
             data["next_offset"] = index
-            return data
+            break
+    else:
+        data.pop("next_offset", None)
     return data
 
 
