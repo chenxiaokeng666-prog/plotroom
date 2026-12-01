@@ -33,17 +33,16 @@ from test_merge_gate_rule5 import SNAPSHOT
 HEAD, BASE, TIP, NEXT, LATER_TIP = (value * 40 for value in "abcde")
 PULL_ONLY = "pull-only.py"
 UPDATED = format_time(FixedClock().now())
-CAP_MESSAGE = "3000-file compare cap"
+CAP_MESSAGE = "lists at most 300 changed files"
 
 
 class Server:
     """Serves a PR whose merge base is `main_files` files behind the main tip."""
 
-    def __init__(self, main_files: int = 302, overlap: str = "both.py") -> None:
+    def __init__(self, main_files: int = 5, overlap: str = "both.py") -> None:
         self.names = [overlap, *(f"main/{i:04d}.py" for i in range(main_files - 1))]
         self.pull_names = [overlap, PULL_ONLY]
         self.main_status = "ahead"
-        self.drift_from_page = 0
         self.moved_head = False
         self.broken_main = False
         self.head = HEAD
@@ -70,13 +69,12 @@ class Server:
                 "status": self.main_status,
                 "files": [file(name) for name in self.names[(page - 1) * 300 : page * 300]],
             }
-        drifted = self.drift_from_page and page >= self.drift_from_page
         return httpx.Response(
             200,
             json={
                 **body,
                 "base_commit": {"sha": left},
-                "merge_base_commit": {"sha": NEXT if drifted else BASE},
+                "merge_base_commit": {"sha": BASE},
             },
         )
 
@@ -121,25 +119,28 @@ async def read(server: Server, previous: Any = None, tip: str | None = None) -> 
         )
 
 
-async def test_main_far_past_the_merge_base_is_read_across_pages() -> None:
-    server = Server(main_files=302)
-    result = await read(server)
-    assert result.complete
-    assert server.pages(BASE, TIP) == [1, 2]
-    assert result.attributes["main_paths"] == sorted(server.names)
-    assert result.attributes["pull_paths"] == sorted(server.pull_names)
-    assert "unreadable" not in result.attributes
-
-
-@pytest.mark.parametrize(("count", "pages"), [(300, [1, 2]), (600, [1, 2, 3]), (299, [1])])
-async def test_a_full_page_asks_for_the_next_and_a_short_or_empty_one_ends_the_list(
-    count: int, pages: list[int]
+@pytest.mark.parametrize("count", [300, 302, 5000])
+async def test_a_main_side_at_or_over_the_compare_limit_is_files_cap_after_one_request(
+    count: int,
 ) -> None:
     server = Server(main_files=count)
     result = await read(server)
+    assert not result.complete
+    assert result.attributes["unreadable"] == "files_cap"
+    assert server.pages(BASE, TIP) == [1]
+    assert all(
+        request.endswith("page=1") for request in server.requests if request.startswith("/compare/")
+    )
+
+
+async def test_a_main_side_under_the_compare_limit_is_read_from_one_page() -> None:
+    server = Server(main_files=299)
+    result = await read(server)
     assert result.complete
-    assert server.pages(BASE, TIP) == pages
-    assert len(result.attributes["main_paths"]) == count
+    assert server.pages(BASE, TIP) == [1]
+    assert result.attributes["main_paths"] == sorted(server.names)
+    assert result.attributes["pull_paths"] == sorted(server.pull_names)
+    assert "unreadable" not in result.attributes
 
 
 async def test_files_cap_is_recorded_and_not_reread_until_head_or_tip_moves() -> None:
@@ -149,7 +150,7 @@ async def test_files_cap_is_recorded_and_not_reread_until_head_or_tip_moves() ->
     assert result.attributes["unreadable"] == "files_cap"
     assert result.attributes["head_sha"] == HEAD
     assert result.attributes["main_tip"] == TIP
-    assert server.pages(BASE, TIP) == list(range(1, 11))
+    assert server.pages(BASE, TIP) == [1]
 
     server.requests.clear()
     again = await read(server, result)
@@ -181,20 +182,6 @@ async def test_not_ahead_is_recorded_and_not_reread_until_head_or_tip_moves() ->
     assert (await read(server, result)).complete
 
 
-async def test_pages_that_disagree_on_the_merge_base_are_moved_and_retried() -> None:
-    server = Server(main_files=302)
-    server.drift_from_page = 2
-    result = await read(server)
-    assert not result.complete
-    assert result.attributes["unreadable"] == "moved"
-
-    server.requests.clear()
-    server.drift_from_page = 0
-    retried = await read(server, result)
-    assert retried.complete
-    assert server.pages(BASE, TIP) == [1, 2]
-
-
 async def test_a_head_that_moves_during_the_read_is_moved_and_then_settles() -> None:
     server = Server()
     server.moved_head = True
@@ -206,7 +193,7 @@ async def test_a_head_that_moves_during_the_read_is_moved_and_then_settles() -> 
     server.moved_head = False
     retried = await read(server, result)
     assert retried.complete
-    assert server.pages(BASE, TIP) == [1, 2]
+    assert server.pages(BASE, TIP) == [1]
 
 
 async def test_a_complete_result_for_the_same_head_and_tip_is_not_reread() -> None:
@@ -324,16 +311,28 @@ async def rig(tmp_path: Path, server: Server) -> AsyncGenerator[Rig]:
         await store.close()
 
 
-async def test_gate_reaches_an_overlap_verdict_when_main_is_far_past_the_merge_base(
+async def test_gate_reaches_an_overlap_verdict_when_main_is_under_the_compare_limit(
+    tmp_path: Path,
+) -> None:
+    async with rig(tmp_path, Server(main_files=299)) as r:
+        await r.poll()
+        assert (await r.comparison()).complete
+        reasons = await r.reasons()
+        assert "overlap_unreadable" not in reasons
+        assert "old.py" in reasons["stale_ci"]
+
+
+async def test_gate_refuses_naming_the_cap_when_main_is_302_files_past_the_merge_base(
     tmp_path: Path,
 ) -> None:
     async with rig(tmp_path, Server(main_files=302)) as r:
         await r.poll()
-        comparison = await r.comparison()
-        assert comparison.complete
+        assert not (await r.comparison()).complete
         reasons = await r.reasons()
-        assert "overlap_unreadable" not in reasons
-        assert "old.py" in reasons["stale_ci"]
+        assert "stale_ci" not in reasons
+        assert CAP_MESSAGE in reasons["overlap_unreadable"]
+        assert "update the branch" in reasons["overlap_unreadable"]
+        assert r.server.pages(BASE, MAIN_SHA) == [1]
 
 
 async def test_files_cap_logs_once_names_the_cause_and_stops_requesting(
@@ -403,14 +402,14 @@ async def test_a_changed_cause_updates_the_record_and_logs_again(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger="plotroom.github")
-    server = Server(main_files=302)
+    server = Server()
     async with rig(tmp_path, server) as r:
         server.moved_head = True
         await r.poll()
         assert (await r.comparison()).attributes["unreadable"] == "moved"
         server.moved_head = False
-        # Main grows past the cap before the retry.
-        server.names = [*server.names, *(f"more/{i:05d}.py" for i in range(5000))]
+        # Main grows past the compare limit before the retry.
+        server.names = [*server.names, *(f"more/{i:05d}.py" for i in range(300))]
         await r.poll()
         assert (await r.comparison()).attributes["unreadable"] == "files_cap"
         causes = warnings(caplog)

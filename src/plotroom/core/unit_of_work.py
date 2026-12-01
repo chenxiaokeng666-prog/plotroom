@@ -257,14 +257,17 @@ class UnitOfWork:
     async def refresh_overlaps(
         self, repository: str | None, tree_path: str | None, *, defer_pulls: bool = False
     ) -> None:
-        """Reconcile claim pairs and, unless ``defer_pulls``, claims against open pull requests."""
-        pulls = self._pulls_changed and repository is not None and not defer_pulls
-        if not self._claims_changed and not pulls:
+        """Reconcile claim pairs and, unless ``defer_pulls``, claims against open pull requests.
+
+        ``defer_pulls`` holds back only the pull request pass; a first pull request walk is still
+        projecting those pull requests and its last page runs the pass.
+        """
+        if not self._claims_changed and not (self._pulls_changed and repository is not None):
             return
         claims = await self.lane_claims()
         if self._claims_changed:
             await reconcile_claim_pairs(self, claims)
-        if pulls and repository is not None:
+        if repository is not None and not defer_pulls:
             await reconcile_pull_overlaps(self, repository, tree_path, claims)
 
     async def latest_merge_verdict(self, repository: str, number: int) -> Event | None:

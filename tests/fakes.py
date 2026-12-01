@@ -834,6 +834,7 @@ class MemoryStore:
         *,
         checklist_lane: str | None = None,
         include_github_health: bool = False,
+        refusals_since: str | None = None,
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None, FetchCursor | None]:
         board, github = (
             (await self.read_board(role), None)

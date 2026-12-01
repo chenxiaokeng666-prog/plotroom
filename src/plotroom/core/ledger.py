@@ -135,8 +135,9 @@ class Ledger:
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self._github_error_revision = 0
-        # True from a first walk's first deferred page until it ends in any way. While it is set
-        # no transaction reconciles the half-projected pull requests; the final page does.
+        # True from a first walk's first deferred page until the pull request list cursor exists
+        # (the final page saved it). A provider error, a rate limit or a cancel leaves it set: the
+        # board is still half projected, so no transaction reconciles it until a walk ends.
         self._first_walk_open = False
         # A reopened ledger does not inherit the previous daemon's health.
         self._github_snapshot_epoch = uuid4().hex
@@ -332,13 +333,18 @@ class Ledger:
             quiet_refresh=first,
         )
 
-    def end_first_walk(self) -> None:
-        """A first walk ended without its final page: provider error, lost swap or abort."""
-        self._first_walk_open = False
+    async def _first_walk_deferring(self, uow: UnitOfWork) -> bool:
+        """True while the initial projection is incomplete; clears a flag the cursor outlived."""
+        if (
+            self._first_walk_open
+            and self.github_repository is not None
+            and await uow.fetch_cursor(self.github_repository, PULL_REQUESTS) is not None
+        ):
+            self._first_walk_open = False  # the final page, or another commit, saved the cursor
+        return self._first_walk_open
 
     async def clear_github_pull_backfill(self, repository: str) -> None:
-        """Drop the marker of a walk that ended without finishing."""
-        self.end_first_walk()
+        """Drop the progress marker of a walk that ended without finishing."""
 
         async def clear(uow: UnitOfWork) -> None:
             await save_pull_backfill(uow, repository, None, format_time(uow.now()))
@@ -404,7 +410,7 @@ class Ledger:
             await self.run("system", self._mark_all_merge_pulls)
 
     async def _refresh_merge_controller(self, uow: UnitOfWork) -> None:
-        deferred = self._first_walk_open
+        deferred = await self._first_walk_deferring(uow)
         if (
             self._live_merge_controller
             and self.github_repository is not None
@@ -475,7 +481,7 @@ class Ledger:
             await uow.refresh_overlaps(
                 self.github_repository,
                 self._github_tree_path,
-                defer_pulls=self._first_walk_open,
+                defer_pulls=await self._first_walk_deferring(uow),
             )
             await self._refresh_merge_controller(uow)
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
@@ -574,7 +580,7 @@ class Ledger:
             await uow.refresh_overlaps(
                 self.github_repository,
                 self._github_tree_path,
-                defer_pulls=self._first_walk_open,
+                defer_pulls=await self._first_walk_deferring(uow),
             )
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             if registered.record_if is not None and not registered.record_if(result):
@@ -722,11 +728,14 @@ class Ledger:
         board, github, _, _ = await self.read_snapshot(role)
         return board, github
 
+    def _refusal_cutoff(self) -> str:
+        return format_time(self._clock.now() - REFUSAL_WINDOW)
+
     def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:
         """Keep only refusals the poller re-observed recently; each entry's as_of is dropped."""
         if github is None or not github.unreadable:
             return github
-        cutoff = format_time(self._clock.now() - REFUSAL_WINDOW)
+        cutoff = self._refusal_cutoff()
         current = tuple(
             {key: value for key, value in entry.items() if key != "as_of"}
             for entry in github.unreadable
@@ -738,7 +747,10 @@ class Ledger:
         self, role: str, *, checklist_lane: str | None = None
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None]:
         board, github, counts, claims, freeze, _ = await self._store.read_snapshot(
-            role, self.github_repository, checklist_lane=checklist_lane
+            role,
+            self.github_repository,
+            checklist_lane=checklist_lane,
+            refusals_since=self._refusal_cutoff(),
         )
         return board, self._current_refusals(github), counts, claims, freeze
 
@@ -750,6 +762,7 @@ class Ledger:
             self.github_repository,
             checklist_lane=checklist_lane,
             include_github_health=True,
+            refusals_since=self._refusal_cutoff(),
         )
         github = self._current_refusals(github)
         error = None

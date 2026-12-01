@@ -12,8 +12,8 @@ from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import UNREADABLE, GitHubResource
 from plotroom.core.merge_overlap import full_sha
 
-FILES_PER_PAGE = 300
-MAX_FILE_PAGES = 10
+# GitHub's compare lists at most 300 changed files, on its first page only.
+FILE_LIMIT = 300
 # A comparison that fails the same way until the PR head or the main tip changes.
 STANDING_CAUSES = frozenset({"files_cap", "not_ahead"})
 
@@ -35,54 +35,29 @@ def _unreadable(cause: str, head_sha: str, main_tip: str) -> GitHubResource:
 
 
 async def _compare(
-    api: GitHubReadClient,
-    client: httpx.AsyncClient,
-    token: str,
-    base: str,
-    head: str,
-    page: int = 1,
+    api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
 ) -> Row:
-    # GitHub pages the file list in groups of 300 through `page`; `per_page` only sizes the
-    # commit list, so it stays small.
+    # `page` and `per_page` page the commits; the file list rides on the first page only.
     comparison = obj(
-        await api.get(client, token, f"/compare/{base}...{head}", {"page": page, "per_page": 1})
+        await api.get(client, token, f"/compare/{base}...{head}", {"page": 1, "per_page": 1})
     )
-    # Later pages are held to the first page's identity by the caller.
-    if page == 1 and obj(comparison["base_commit"])["sha"] != base:
+    if obj(comparison["base_commit"])["sha"] != base:
         raise ValueError("GitHub returned a different comparison base")
     return comparison
-
-
-def _identity(comparison: Row) -> tuple[str, str]:
-    return (
-        string(obj(comparison["merge_base_commit"])["sha"]),
-        string(obj(comparison["base_commit"])["sha"]),
-    )
 
 
 async def _net_paths(
     api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
 ) -> list[str]:
-    first = await _compare(api, client, token, base, head)
-    if first["status"] != "ahead":
+    comparison = await _compare(api, client, token, base, head)
+    if comparison["status"] != "ahead":
         raise ComparisonUnreadable("not_ahead")
-    identity = _identity(first)
-    if identity[0] != base:
+    if obj(comparison["merge_base_commit"])["sha"] != base:
         raise ValueError("incomplete comparison files")
-    files = rows(first["files"])
-    last = len(files)
-    page = 1
-    # A full page may have more behind it; a short or empty one is the last.
-    while last >= FILES_PER_PAGE:
-        if page == MAX_FILE_PAGES:
-            raise ComparisonUnreadable("files_cap")
-        page += 1
-        more = await _compare(api, client, token, base, head, page)
-        if _identity(more) != identity:
-            raise ComparisonUnreadable("moved")
-        batch = rows(more["files"])
-        files.extend(batch)
-        last = len(batch)
+    files = rows(comparison["files"])
+    # A full list may be truncated, and exactly 300 cannot be told from more.
+    if len(files) >= FILE_LIMIT:
+        raise ComparisonUnreadable("files_cap")
     return sorted(comparison_paths(files))
 
 

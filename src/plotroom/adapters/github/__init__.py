@@ -47,6 +47,10 @@ class GitHubRefused(GitHubUnavailable):
         self.endpoint = endpoint
 
 
+class GitHubServerError(GitHubUnavailable):
+    """GitHub answered 5xx to a read: an outage, which says nothing about the resource."""
+
+
 class GitHubRateLimited(GitHubUnavailable):
     def __init__(self, headers: httpx.Headers) -> None:
         super().__init__("GitHub rate limit reached")
@@ -446,9 +450,6 @@ class GitHubPoller:
             # Pages already projected stay; the cursor is as the last commit left it.
             await self._ledger.clear_github_pull_backfill(self._repo)
             await self._fail(exc, retry)
-        finally:
-            if first:
-                self._ledger.end_first_walk()  # also when the walk is canceled
         return False
 
     async def _fail(

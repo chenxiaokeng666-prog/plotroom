@@ -11,6 +11,7 @@ import httpx
 from plotroom.adapters.github import (
     GitHubRateLimited,
     GitHubRefused,
+    GitHubServerError,
     GitHubUnavailable,
     is_rate_limited,
 )
@@ -81,6 +82,18 @@ class _ObservedPage:
     has_next: bool
 
 
+def _authorization_failure(error: Row) -> bool:
+    """A GraphQL error that says the credential lacks access, not that the PR is unreadable."""
+    message = error.get("message")
+    return error.get("type") in ("FORBIDDEN", "UNAUTHORIZED") or (
+        isinstance(message, str)
+        and any(
+            phrase in message.lower()
+            for phrase in ("resource not accessible", "not accessible by", "forbidden")
+        )
+    )
+
+
 class GitHubReadClient:
     def __init__(self, api_url: str, repository: str) -> None:
         self.api_url = api_url
@@ -135,6 +148,8 @@ class GitHubReadClient:
                 raise GitHubNotFound("GitHub resource is unavailable")
             if response.status_code in (401, 403):
                 raise GitHubRefused(response.status_code, httpx.URL(url).path)
+            if response.status_code >= 500:
+                raise GitHubServerError(f"GitHub read returned HTTP {response.status_code}")
             if response.status_code != 200:
                 raise GitHubUnavailable(f"GitHub read returned HTTP {response.status_code}")
             try:
@@ -378,6 +393,8 @@ class GitHubReadClient:
                 for error in errors
             ):
                 raise GitHubRateLimited(response.headers)
+            if any(_authorization_failure(error) for error in errors):
+                raise GitHubRefused(403, "/graphql")
             return None
         base = obj(obj(document["data"])["repository"])
         current = obj(base["pullRequest"])

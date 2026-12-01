@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from fakes import FixedClock
-from plotroom.adapters.github import LocalGitHubCredential
+from plotroom.adapters.github import GitHubServerError, GitHubUnavailable, LocalGitHubCredential
 from plotroom.adapters.github import details as github_details
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
@@ -592,7 +592,7 @@ async def test_always_failing_read_ends_after_bounded_attempts_and_the_rest_drai
         calls.append(number)
         if number == 3:
             return httpx.Response(
-                503, json={"message": SECRET_PAYLOAD_MARKER}
+                404, json={"message": SECRET_PAYLOAD_MARKER}
             )  # the newest, so it is read first
         return graph(graph_record(number))
 
@@ -646,7 +646,7 @@ async def test_failed_prs_retry_after_fresh_ones_least_recently_attempted_first(
 
     def handle(request: httpx.Request) -> httpx.Response:
         calls.append(requested_pr(request))
-        return httpx.Response(503)
+        return httpx.Response(404)
 
     async with (
         running(tmp_path, clock) as (ledger, _),
@@ -681,7 +681,7 @@ async def test_found_after_failures_is_applied_without_an_end_state(
         reads += 1
         number = requested_pr(request)
         if reads < MAX_MERGE_SHA_ATTEMPTS:
-            return httpx.Response(503)
+            return httpx.Response(404)
         return graph(graph_record(number))
 
     async with (
@@ -711,7 +711,7 @@ async def test_exhausted_pr_is_selected_again_with_a_fresh_count_once_it_changes
 
     def handle(request: httpx.Request) -> httpx.Response:
         calls.append(requested_pr(request))
-        return httpx.Response(503)
+        return httpx.Response(404)
 
     async with (
         running(tmp_path, clock) as (ledger, _),
@@ -751,7 +751,7 @@ async def test_rate_limited_read_is_an_attempt_but_never_an_end_state(
                 headers={"Retry-After": "10"},
                 json={"errors": [{"type": "RATE_LIMITED", "message": SECRET_PAYLOAD_MARKER}]},
             )
-        return httpx.Response(503)
+        return httpx.Response(404)
 
     async with (
         running(tmp_path, clock) as (ledger, _),
@@ -779,7 +779,7 @@ async def test_rate_limited_read_is_an_attempt_but_never_an_end_state(
         assert cursor.generation == MAX_MERGE_SHA_ATTEMPTS
 
 
-@pytest.mark.parametrize("failure", ["refused", "transport", "timeout"])
+@pytest.mark.parametrize("failure", ["refused", "server-error", "transport", "timeout"])
 async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -793,9 +793,11 @@ async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
     async def handle(request: httpx.Request) -> httpx.Response:
         calls.append(requested_pr(request))
         if plain:
-            return httpx.Response(503)
+            return httpx.Response(404)
         if failure == "refused":
             return httpx.Response(401, json={"message": SECRET_PAYLOAD_MARKER})
+        if failure == "server-error":
+            return httpx.Response(503, json={"message": SECRET_PAYLOAD_MARKER})
         if failure == "transport":
             raise httpx.ConnectError(SECRET_PAYLOAD_MARKER)
         await asyncio.sleep(5)
@@ -818,7 +820,7 @@ async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
         assert (cursor.watermark, cursor.generation) == ("", attempts)
         assert [pull.number for pull in await ledger.github_pending_merge_shas(REPO, NOW, 2)] == [1]
         assert "No merge commit" not in caplog.text
-        # A later plain failure, at or past the bound, does end it.
+        # A later conclusive failure (a 404), at or past the bound, does end it.
         plain = True
         clock.advance(1)
         await ledger.set_github_error(None)
@@ -829,3 +831,104 @@ async def test_failures_that_say_nothing_about_the_pr_never_end_the_retries(
         assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()
         assert len([r for r in caplog.records if "No merge commit" in r.getMessage()]) == 1
         assert SECRET_PAYLOAD_MARKER not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "server_error"),
+    [(500, True), (502, True), (503, True), (404, False), (400, False)],
+)
+async def test_only_server_errors_raise_github_server_error(
+    status: int, server_error: bool
+) -> None:
+    client = GitHubReadClient(API, REPO)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status))
+    ) as http:
+        with pytest.raises(GitHubUnavailable) as raised:
+            await client.get(http, "TOKEN", f"/repos/{REPO}/pulls/1")
+    assert isinstance(raised.value, GitHubServerError) is server_error
+
+
+def graph_errors(*errors: dict[str, str]) -> httpx.Response:
+    return httpx.Response(200, json={"data": None, "errors": list(errors)})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"type": "FORBIDDEN", "message": "denied"},
+        {"type": "UNAUTHORIZED", "message": "denied"},
+        {"type": "OTHER", "message": "Resource not accessible by personal access token"},
+        {"message": "Forbidden"},
+    ],
+    ids=["forbidden", "unauthorized", "not-accessible", "forbidden-message"],
+)
+async def test_graphql_authorization_errors_never_end_the_retries_and_recover_on_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: dict[str, str],
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    granted = False
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        number = requested_pr(request)
+        calls.append(number)
+        if granted:
+            return graph(graph_record(number))
+        return graph_errors(error)
+
+    attempts = MAX_MERGE_SHA_ATTEMPTS + 2
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(attempts):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert calls == [1] * attempts
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert (cursor.watermark, cursor.generation) == ("", attempts)
+        assert [pull.number for pull in await ledger.github_pending_merge_shas(REPO, NOW, 2)] == [1]
+        assert "No merge commit" not in caplog.text
+        granted = True
+        clock.advance(1)
+        await ledger.set_github_error(None)
+        await poller.poll(client)
+        row = await ledger.pull_request(REPO, 1)
+        assert row is not None
+        assert row.merge_commit_sha == MERGE_SHA
+
+
+async def test_other_graphql_errors_still_count_toward_the_end_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    calls: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(requested_pr(request))
+        return graph_errors({"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest"})
+
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client,
+    ):
+        await seed(ledger, 1)
+        poller = details(ledger, clock, monkeypatch)
+        for _ in range(MAX_MERGE_SHA_ATTEMPTS + 1):
+            clock.advance(1)
+            await ledger.set_github_error(None)
+            await poller.poll(client)
+        assert len(calls) == MAX_MERGE_SHA_ATTEMPTS
+        cursor = await ledger.fetch_cursor(REPO, attempt_resource(1))
+        assert cursor is not None
+        assert cursor.watermark.startswith("exhausted:")
+        assert await ledger.github_pending_merge_shas(REPO, NOW, 2) == ()

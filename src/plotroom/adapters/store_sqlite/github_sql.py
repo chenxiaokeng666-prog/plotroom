@@ -196,24 +196,28 @@ async def save_fetch_retry(
 
 MAX_UNREADABLE = 8
 # Incomplete rows that carry a refusal, newest first. The poller rewrites a standing refusal
-# every poll, so a refusal that is no longer re-read has an old as_of and the ledger ages it out.
+# every poll, so a refusal that is no longer re-read has an old as_of; ``since`` drops those in SQL.
 UNREADABLE = text("""
     SELECT resource, json_extract(attributes, '$.refused.status') AS status,
            MAX(as_of) AS as_of
     FROM github_resources
     WHERE repository = :repository AND NOT complete
       AND json_type(attributes, '$.refused') = 'object'
+      AND (:since IS NULL OR as_of >= :since)
     GROUP BY resource, status
     ORDER BY as_of DESC, resource, status
     LIMIT :limit
 """)
 
 
-async def summary(connection: AsyncConnection, repository: str) -> GitHubSummary:
+async def summary(
+    connection: AsyncConnection, repository: str, refusals_since: str | None = None
+) -> GitHubSummary:
     opened = (await connection.execute(OPEN_COUNT, {"repository": repository})).scalar_one()
     cursor = await fetch_cursor(connection, repository, PULL_REQUESTS)
     refused = await connection.execute(
-        UNREADABLE, {"repository": repository, "limit": MAX_UNREADABLE}
+        UNREADABLE,
+        {"repository": repository, "limit": MAX_UNREADABLE, "since": refusals_since},
     )
     unreadable = tuple(
         {

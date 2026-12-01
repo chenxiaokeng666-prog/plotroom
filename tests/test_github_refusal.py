@@ -48,9 +48,14 @@ class Provider:
     headers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # When set, only reads of this commit are refused.
     only: str = ""
+    # Per-commit overrides of the check-run status, keyed by a substring of the path.
+    check_runs: dict[str, int] = field(default_factory=lambda: dict[str, int]())
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        for sha, code in self.check_runs.items():
+            if sha in path and path.endswith("/check-runs"):
+                return httpx.Response(code, json={"message": "Resource not accessible"})
         for suffix, code in (("/check-runs", self.checks), ("/statuses", self.statuses)):
             if path.endswith(suffix) and code != 200 and self.only in path:
                 return httpx.Response(
@@ -313,6 +318,45 @@ async def test_a_refusal_on_one_scope_survives_a_good_read_of_another(
     # Nobody re-observed the refusal for a while, so the snapshot stops reporting it.
     harness.clock.advance(16 * 60)
     assert "unreadable" not in (await harness.board())["github"]
+
+
+async def test_distinct_standing_refusals_each_log_once_across_polls(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    harness.provider.check_runs = {MAIN_SHA: 403, FIRST: 401}
+    await harness.poll()
+    assert sorted(facts(record)[2] for record in refusals(caplog)) == [401, 403]
+    caplog.clear()
+    await harness.poll()
+    assert not refusals(caplog)
+
+
+async def test_a_generic_failure_on_another_scope_does_not_relog_a_refusal(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    harness.provider.check_runs = {MAIN_SHA: 403}
+    await harness.poll()
+    harness.provider.check_runs = {MAIN_SHA: 403, FIRST: 500}
+    await harness.poll()
+    harness.provider.check_runs = {MAIN_SHA: 403}
+    await harness.poll()
+    assert len(refusals(caplog)) == 1
+
+
+async def test_a_refusal_retires_after_a_pass_without_it_and_logs_when_it_returns(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    harness.provider.check_runs = {MAIN_SHA: 403}
+    await harness.poll()
+    harness.provider.check_runs = {}
+    await harness.poll()
+    assert len(refusals(caplog)) == 1
+    harness.provider.check_runs = {MAIN_SHA: 403}
+    await harness.poll()
+    assert len(refusals(caplog)) == 2
 
 
 async def test_a_read_raises_a_refusal_for_401_and_403_only() -> None:

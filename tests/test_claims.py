@@ -185,3 +185,40 @@ async def test_stale_resources_and_binding_changes_reconcile_all_open_prs() -> N
         assert await claim_items() == []
     finally:
         await ledger.stop()
+
+
+async def test_a_claim_only_write_reconciles_open_pull_requests_and_release_clears() -> None:
+    ledger = Ledger(
+        MemoryStore(), build_catalog(frozenset({"alice"})), FixedClock(), github_repository=REPO
+    )
+    ledger.start()
+
+    async def claim_items() -> list[dict[str, Any]]:
+        return [
+            item.context
+            for item in (await ledger.read_board("orchestrator"))[1]
+            if item.kind == PR_CLAIM_OVERLAP
+        ]
+
+    try:
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "start",
+            {"lane": "alice", "branch": "main-work", "worker": "alice", "work_items": []},
+        )
+        observed = ObservedPull(1, "other-branch", "A", REPO, "open", AT, "")
+        await ledger.run("system", lambda uow: apply_pull_poll(uow, REPO, None, (observed,), AT))
+        await ledger.run(
+            "system",
+            lambda uow: apply_resource(uow, REPO, FILES, "1", files(1, "A", "src/x.py"), AT),
+        )
+        assert await claim_items() == []
+        # Neither the pull request nor its files change below: only the claim does.
+        args = {"lane": "alice", "globs": ["src/**"]}
+        await ledger.execute("worker:alice", "claim", "claim", {**args, "reason": "test"})
+        assert [item["prs"] for item in await claim_items()] == [[1]]
+        await ledger.execute("worker:alice", "release", "release", args)
+        assert await claim_items() == []
+    finally:
+        await ledger.stop()

@@ -29,8 +29,8 @@ When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rat
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
 once, `snapshot().github.unreadable` lists the resource with its status (refusals only, for about
 fifteen minutes after the last refused read), and `merge_gate` says the credential cannot read it.
-A compare that cannot be read for the overlap check records why (the file list passed GitHub's
-3000-file limit, the PR was not ahead, or head or main moved during the read); the cause appears in
+A compare that cannot be read for the overlap check records why (the file list reached GitHub's
+300-file compare limit, the PR was not ahead, or head or main moved during the read); the cause appears in
 the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. A failed check is
 not a flake candidate when it is in `ignore_checks`, and an annotation inside `.github/` is never
 an unchanged-path test candidate.

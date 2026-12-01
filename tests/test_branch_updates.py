@@ -747,7 +747,7 @@ async def test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence(
         path = request.url.path.removeprefix(f"/repos/{REPO}")
         requests.append(path)
         if path.startswith("/compare/"):
-            assert request.url.params["page"] == "1" or problem == "cap"
+            assert request.url.params["page"] == "1"
             left, _, right = path.removeprefix("/compare/").partition("...")
             assert (left, right) in {(HEAD, TIP), (BASE, HEAD), (BASE, TIP)}
             count = 300 if problem == "cap" and (left, right) == (BASE, HEAD) else 1
@@ -790,7 +790,7 @@ async def test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence(
                 await fetch_pull_comparison(api, client, "fixture", pull, "main", TIP)
             return
         if problem == "cap":
-            # Pages of exactly 300 files never end, so the bounded read gives up with a cause.
+            # A list of exactly 300 files may be truncated, so the read gives up with a cause.
             comparison = await fetch_pull_comparison(api, client, "fixture", pull, "main", TIP)
             assert not comparison.complete
             assert comparison.attributes["unreadable"] == "files_cap"

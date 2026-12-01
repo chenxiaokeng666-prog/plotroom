@@ -24,11 +24,14 @@ from plotroom.adapters.github import (
 )
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
+from plotroom.core.claims import CLAIM_OVERLAP, PR_CLAIM_OVERLAP
 from plotroom.core.events import NewEvent, format_time
 from plotroom.core.github import GITHUB_AS_OF_IS, PULL_BACKFILL, PULL_REQUESTS, FetchRetry
+from plotroom.core.github_projection import FILES, GitHubRecord, GitHubResource, apply_resource
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import (
     MERGE_OBSERVED,
+    MERGE_VERDICT,
     OUTSIDE_GATE_MERGE,
 )
 from plotroom.core.merge_gate import GATE_AS_OF_IS, GatePolicy, GateSnapshot, evaluate_gate
@@ -68,6 +71,8 @@ class PagedGitHub:
     )
     send_last: bool = True
     fail_page: int | None = None
+    fail_status: int = 500
+    fail_headers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     hold_page: int | None = None
     held: threading.Event = field(default_factory=threading.Event)
     release: threading.Event = field(default_factory=threading.Event)
@@ -94,7 +99,11 @@ def paged_github() -> Iterator[PagedGitHub]:
                 data.held.set()
                 data.release.wait(20)
             if page == data.fail_page:
-                self.send_error(500)
+                self.send_response(data.fail_status)
+                for key, value in data.fail_headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             start = (page - 1) * PAGE_SIZE
             payload = json.dumps(data.rows[start : start + PAGE_SIZE]).encode()
@@ -153,7 +162,7 @@ async def open_rig(tmp_path: Path, url: str, *, lane: bool = True) -> Rig:
     clock = FixedClock()
     ledger = Ledger(
         store,
-        build_catalog(frozenset({"fixture"}), github_repository=REPO),
+        build_catalog(frozenset({"fixture", "other"}), github_repository=REPO),
         clock,
         github_repository=REPO,
         live_merge_controller=True,
@@ -388,6 +397,61 @@ async def test_a_provider_error_mid_walk_wakes_nobody_and_recovery_wakes_at_most
         await close_rig(rig)
 
 
+@pytest.mark.parametrize(
+    ("status", "headers", "error"),
+    [
+        (500, {}, "GitHub pull request poll returned HTTP 500"),
+        (429, {"Retry-After": "30"}, "GitHub rate limit reached"),
+    ],
+)
+async def test_a_failed_first_walk_keeps_the_board_deferred_until_the_retry_completes(
+    tmp_path: Path,
+    paged_github: PagedGitHub,
+    status: int,
+    headers: dict[str, str],
+    error: str,
+) -> None:
+    # The flag that defers reconciliation stays set after a failure: the board is half projected
+    # for the whole retry delay, and only a completed walk (the cursor) ends it.
+    paged_github.fail_page = 3
+    paged_github.fail_status = status
+    paged_github.fail_headers = headers
+    rig = await open_rig(tmp_path, paged_github.url)
+    try:
+        start = await rig.ledger.head_seq()
+        async with httpx.AsyncClient(trust_env=False) as client:
+            assert not await rig.poller.poll(client)
+            assert rig.ledger.github_error == error
+            assert await projected(rig.ledger, range(1, 201)) == 200
+            assert await rig.ledger.fetch_cursor(REPO, PULL_REQUESTS) is None
+            assert "backfill" not in await github_summary(rig.ledger)
+
+            async def tick(uow: UnitOfWork) -> None:
+                await uow.append(NewEvent("core", "core.tick", "during-the-delay"))
+                uow.all_merge_pulls = True  # as the runtime's tick does
+
+            await rig.ledger.run("system", tick)
+            await rig.ledger.execute("orchestrator", "freeze", "freeze-1", {"reason": "delay"})
+            if status == 429:
+                requests = len(paged_github.requested)
+                assert not await rig.poller.poll(client)  # still cooling down
+                assert len(paged_github.requested) == requests
+                await rig.ledger.run("system", tick)
+            assert await wakes_after(rig.ledger, start) == 0
+            assert (await rig.ledger.read_next("orchestrator", 0, 10))[1] == []
+
+            paged_github.fail_page = None
+            rig.clock.advance(31)
+            assert await rig.poller.poll(client)
+        assert await wakes_after(rig.ledger, start) == 2
+        opened = (await rig.ledger.read_next("orchestrator", 0, 10_000))[1]
+        assert len(opened) == 2 * OPEN - 1
+        verdicts = [e for e in await rig.ledger.events_after(0, 10_000) if e.kind == MERGE_VERDICT]
+        assert len(verdicts) == OPEN  # one per open pull request: reconciled once
+    finally:
+        await close_rig(rig)
+
+
 async def test_a_worker_waiter_wakes_for_its_item_after_the_first_walk(
     tmp_path: Path, paged_github: PagedGitHub
 ) -> None:
@@ -497,6 +561,56 @@ async def test_a_tick_and_a_merge_command_between_pages_wake_nobody(
         assert await wakes_after(rig.ledger, start) == 2
         opened = await rig.ledger.read_next("orchestrator", 0, 10_000)
         assert len(opened[1]) == 2 * OPEN - 1
+    finally:
+        paged_github.release.set()
+        await close_rig(rig)
+
+
+async def test_a_claim_write_during_the_first_walk_reconciles_claim_pairs_only(
+    tmp_path: Path, paged_github: PagedGitHub
+) -> None:
+    rig = await open_rig(tmp_path, paged_github.url)
+    try:
+        await rig.ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "start-other",
+            {"lane": "other", "worker": "other", "branch": "other-branch", "work_items": []},
+        )
+
+        async def kinds() -> list[str]:
+            return [i.kind for i in (await rig.ledger.read_next("orchestrator", 0, 10_000))[1]]
+
+        polling = await walk_to(rig, paged_github, 3)
+        head = f"{1:040x}"  # pull request 1 is on the shared branch, which lane `lane` owns
+        resource = GitHubResource(
+            (
+                GitHubRecord(
+                    "src/x.py",
+                    "pull_file",
+                    {"number": 1, "head_sha": head, "path": "src/x.py", "status": "modified"},
+                ),
+            ),
+            attributes={"head_sha": head},
+        )
+        await rig.ledger.run(
+            "system",
+            lambda uow: apply_resource(uow, REPO, FILES, "1", resource, format_time(BASE)),
+        )
+        for lane, worker in (("lane", "fixture"), ("other", "other")):
+            await rig.ledger.execute(
+                f"worker:{worker}",
+                "claim",
+                f"claim-{lane}",
+                {"lane": lane, "globs": ["src/**"], "reason": "test"},
+            )
+        # The two lanes' claims collide, and that is reconciled now; the pull request pass waits.
+        assert CLAIM_OVERLAP in await kinds()
+        assert PR_CLAIM_OVERLAP not in await kinds()
+
+        paged_github.release.set()
+        assert await polling
+        assert PR_CLAIM_OVERLAP in await kinds()
     finally:
         paged_github.release.set()
         await close_rig(rig)

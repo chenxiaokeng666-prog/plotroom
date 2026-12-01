@@ -40,7 +40,10 @@ REFUSED = "refused"
 # Attribute of an incomplete pull comparison that GitHub served but could not be read to the end.
 UNREADABLE = "unreadable"
 COMPARISON_CAUSES = {
-    "files_cap": "the comparison lists more files than the 3000-file compare cap",
+    "files_cap": (
+        "GitHub's compare lists at most 300 changed files and the PR's merge base is that far "
+        "behind the default branch; update the branch so the merge base moves"
+    ),
     "not_ahead": "GitHub did not report the compared commit as ahead of the merge base",
     "moved": "the PR or the default branch moved while the comparison was read",
 }

@@ -69,16 +69,19 @@ context: []
 ## Implementation Notes
 
 - `fetch_pull_comparison` returns the incomplete resource (`unreadable`, `head_sha`, `main_tip`) instead of raising, so `read_gate_snapshot` (which calls it directly) gets the cause too. `ComparisonUnreadable(cause)` is internal to `pull_comparison.py`. The post-read ref check now returns cause `moved` instead of a bare incomplete resource.
-- Page 1 keeps the existing `base_commit` check (`ValueError`); later pages skip it and are held to page 1's `(merge_base_commit, base_commit)` identity, which yields `moved` on disagreement. A wrong `merge_base_commit` on page 1 stays a plain `ValueError`, as before.
-- `files_cap` is raised when page 10 is still full; `not_ahead` when the first page's status is not `ahead`. Both are `STANDING_CAUSES`: with an incomplete `previous` carrying the cause and the same `head_sha` and `main_tip`, no request at all is made (not even the `/pulls` and `/branches` confirmations). `moved` is never standing.
+- The compare is read once (page 1, `per_page=1`) and keeps the existing `base_commit` check (`ValueError`); a wrong `merge_base_commit` stays a plain `ValueError`, as before. There is no page loop (see the Plan Change Log). `moved` comes only from the post-read ref confirmation.
+- `files_cap` is raised when the first page lists 300 or more files (a truncated list cannot be told from exactly 300); `not_ahead` when the status is not `ahead`. Both are `STANDING_CAUSES`: with an incomplete `previous` carrying the cause and the same `head_sha` and `main_tip`, no request at all is made (not even the `/pulls` and `/branches` confirmations). `moved` is never standing.
 - Constants `UNREADABLE`, `COMPARISON_CAUSES` (cause text) and `recorded_unreadable()` live in `core/github_projection.py` beside `REFUSED`; `_rule_overlap` appends the cause text to every `overlap_unreadable` reason when one is recorded. A bare reason is unchanged.
 - `details.py` mirrors #271: `_unreadable` (keyed by `(resource, scope)` so each PR logs its own cause) and pruned only when that comparison is read again and comes back clean (a review fix removed the per-pass set); one warning per cause change, logged after the row is written. `_mark_incomplete` writes `unreadable: None` over a stale cause, and the `_READ_ERRORS` path treats a recorded cause like a recorded refusal so a later generic failure replaces it. An incomplete result also clears a stale `refused` attribute, since incomplete attributes merge into the row.
-- Existing test change (the only one): the `cap` case of `test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence` in `tests/test_branch_updates.py` asserted that a 300-file page raises and that only page 1 is requested. Both facts are now intentionally different: it expects an incomplete result with cause `files_cap` after the bounded page reads. All other assertions are untouched.
+- Existing test change (the only one): the `cap` case of `test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence` in `tests/test_branch_updates.py` asserted that a 300-file page raises `ValueError`. It now expects an incomplete result with cause `files_cap`. All other assertions are untouched.
 - Review fixes: (1) `_refresh` clears a stale `unreadable` next to a stale `refused` whenever an incomplete result does not carry its own, so the early bare incomplete return cannot leave a standing cause behind. (2) `_rule_overlap` names the cause only when the comparison itself is the reason (main fresh and complete, comparison fresh) and the recorded `head_sha` and `main_tip` match the pull and the current tip. (3) The `_unreadable` log state is no longer pruned per pass; an entry goes only when that comparison is read again and comes back clean (or fails), and a cause is marked logged only after its row is written (`write` now returns whether it wrote).
 - Not changed: the board's `github.unreadable` summary still lists refusals only; comparison causes appear in the gate reason and the log.
-- New tests: `tests/test_pull_comparison_pages.py` (one per matrix row, plus gate and poller-level cases including a head that moves during the read and then settles).
+- New tests: `tests/test_pull_comparison_pages.py` (the matrix rows that still apply, plus gate and poller-level cases including a head that moves during the read and then settles). The 302-file cases assert the `files_cap` refusal; 299 files still reaches an overlap verdict.
+- The `files_cap` gate text says GitHub's compare lists at most 300 changed files, that the PR's merge base is that far behind, and that updating the branch moves the merge base. `docs/features.md` says the 300-file compare limit.
 
 ## Plan Change Log
+
+- 2026-11-30: The frozen intent's approach (read every page of a compare's files, up to a 3000-file limit, and the cap cause at 10 pages) rested on a wrong premise about GitHub's compare API. The endpoint pages the commits; the changed-files list comes back only on the first page and holds at most 300 files for the whole comparison, so later pages carry no files and a net diff past 300 files cannot be read through compare. Replaced by the alternative the ticket accepts: a first page with 300 or more files is cause `files_cap`, the gate names GitHub's 300-file compare limit and the fix (update the branch so the merge base moves), and the standing-cause rule (no re-read until head or main tip moves) is unchanged. The frozen block is not edited and still describes the page-reading approach.
 
 ## Review Triage Log
 
@@ -94,7 +97,7 @@ Quick lens, pass 1: 5 findings, all verified real or partly real and routed to p
 
 ## Design Notes
 
-GitHub compare pages the file list in groups of 300 through `page`; `per_page` only sizes the commit list, so the existing `per_page=1` keeps responses small and stays. A page of fewer than 300 files is the last one.
+GitHub's compare pages its commits through `page` and `per_page`; the changed-files list rides on the first page only and holds at most 300 files for the whole comparison. `per_page=1` keeps the response small and stays. A first page with 300 or more files may be truncated (300 exactly cannot be told from more), so it is cause `files_cap`; under 300 is the complete list.
 
 ## Verification
 
