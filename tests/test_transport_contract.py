@@ -50,6 +50,8 @@ TOOL_NAMES = {
     "search",
     "brief",
     "merge_gate",
+    "prs",
+    "ci_log",
     "freeze",
     "unfreeze",
     "ack",
@@ -624,6 +626,10 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert (await call("claim", lane="lane", globs=["src/**"], reason="fixture"))["changed"]
         assert (await call("claims", lane="lane"))["claims"][0]["reason"] == "fixture"
         assert (await call("overlaps", lane="lane"))["items"] == []
+        listed = (await call("prs", state="open"))["pulls"]
+        assert [(row["number"], row["lane"]) for row in listed][:1] == [(1, "lane")]
+        assert listed[0]["state"] == "open"
+        await call("ci_log", job=1, error="not_found")
         assert (await call("release", lane="lane", globs=["src/**"]))["changed"]
         assert (
             await call(
@@ -776,6 +782,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             "brief": {"work_item": BRIEF_TICKET_REF, "worker": "fixture"},
             "search": {"text": "needle"},
             "merge_gate": {"pr": 1},
+            "ci_log": {"job": 1},
             "freeze": {"reason": "fixture"},
             "claim": {"lane": "fixture", "globs": ["src/**"], "reason": "fixture"},
             "release": {"lane": "fixture", "globs": ["src/**"]},

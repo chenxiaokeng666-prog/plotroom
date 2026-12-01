@@ -34,8 +34,10 @@ from plotroom.adapters.github import (
 from plotroom.adapters.github.app_credential import GitHubAppCredential
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
+from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
 from plotroom.adapters.github.ticket_tree import GitHubTicketTree
 from plotroom.adapters.mcp import build_app
+from plotroom.adapters.onepassword import OnePasswordResolver
 from plotroom.adapters.openrouter import OpenRouterUsageMeter
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.adapters.store_sqlite.budgets_sql import foreign_openrouter_bindings
@@ -72,6 +74,7 @@ from plotroom.core.routing import seed_routes
 from plotroom.core.search import SemanticSearch, backfill_search, follow_search_embeddings
 from plotroom.ports import Clock
 from plotroom.ports.github_write import FixtureGitHubMerge
+from plotroom.ports.secrets import ONE_PASSWORD_SCHEME, SecretResolver, reference_scheme
 from plotroom.ports.usage_meter import UsageMeter
 from plotroom.ports.work_items import WorkItemSource
 
@@ -225,8 +228,13 @@ class Daemon:
         expected_directory: str | None = None,
         fixture_github_writes: Mapping[str, FixtureGitHubMerge] | None = None,
         usage_meters: Mapping[str, UsageMeter] | None = None,
+        secret_resolvers: Mapping[str, SecretResolver] | None = None,
     ) -> None:
         self._config = config
+        self._secret_resolvers: dict[str, SecretResolver] = {
+            ONE_PASSWORD_SCHEME: OnePasswordResolver(),
+            **(secret_resolvers or {}),
+        }
         self._usage_meters = dict(usage_meters or {})
         self._blocked_openrouter_bindings: set[str] = set()
         self._fixture_github_writes = dict(fixture_github_writes or {})
@@ -566,6 +574,9 @@ class Daemon:
                     github.api_url,
                     self._clock,
                 )
+            elif github.token_ref is not None:
+                resolver = self._secret_resolvers[reference_scheme(github.token_ref) or ""]
+                credential = ReferencedGitHubCredential(github.token_ref, resolver)
             else:
                 credential = LocalGitHubCredential(
                     github_secret_name(project_id), os.environ, github.token_file

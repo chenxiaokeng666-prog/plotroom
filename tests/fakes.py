@@ -59,6 +59,7 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item, visible
 from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
+from plotroom.core.pulls import PullListing
 from plotroom.core.roles import WriterRule
 from plotroom.core.triggers import Trigger
 from plotroom.core.unit_of_work import UnitOfWork
@@ -889,6 +890,21 @@ class MemoryStore:
     ) -> tuple[int, list[Claim]]:
         claims = _visible_claims(self._claims, self._lanes, role, lane)
         return self._seq, claims[offset : offset + limit]
+
+    async def read_pulls(
+        self, repository: str, state: str | None, offset: int, limit: int
+    ) -> tuple[int, list[PullListing]]:
+        pulls = sorted(
+            (
+                pull
+                for (repo, _), pull in self._pulls.items()
+                if repo == repository and pull.complete and state in (None, pull.state)
+            ),
+            key=lambda pull: -pull.number,
+        )
+        return self._seq, [
+            PullListing(pull, None, None, None) for pull in pulls[offset : offset + limit]
+        ]
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
         lane = next(

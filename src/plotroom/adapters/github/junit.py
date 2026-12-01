@@ -163,7 +163,7 @@ def _loopback_origin(url: httpx.URL, api: httpx.URL) -> bool:
         return False
 
 
-def _download_url(value: str, api_url: str) -> httpx.URL:
+def _download_url(value: str, api_url: str, *, extra_hosts: str | None = None) -> httpx.URL:
     if any(ord(character) <= 32 or ord(character) >= 127 for character in value) or any(
         character in value for character in ("\\", "#")
     ):
@@ -177,7 +177,11 @@ def _download_url(value: str, api_url: str) -> httpx.URL:
     if (
         url.scheme == "https"
         and url.port is None
-        and (url.host == "results-receiver.actions.githubusercontent.com" or azure_blob)
+        and (
+            url.host == "results-receiver.actions.githubusercontent.com"
+            or azure_blob
+            or (extra_hosts is not None and re.fullmatch(extra_hosts, url.host) is not None)
+        )
     ):
         return url
     raise ValueError("Untrusted JUnit download origin")
@@ -206,5 +210,36 @@ async def _download(url: httpx.URL, size: int) -> bytes:
             if len(body) != size:
                 raise GitHubUnavailable("JUnit artifact download was incomplete")
             return bytes(body)
+        finally:
+            await response.aclose()
+
+
+async def download_tail(url: httpx.URL, keep: int, limit: int) -> tuple[bytes, int]:
+    """Download a body without credentials, keeping its last ``keep`` bytes.
+
+    Returns the kept tail and the full size. A body over ``limit`` bytes is refused.
+    """
+    request = httpx.Request("GET", url, headers={"Accept-Encoding": "identity"})
+    async with (
+        asyncio.timeout(DOWNLOAD_TIMEOUT),
+        httpx.AsyncHTTPTransport(trust_env=False) as transport,
+    ):
+        response = await transport.handle_async_request(request)
+        try:
+            if (
+                response.status_code != 200
+                or response.headers.get("Content-Encoding", "identity").lower() != "identity"
+            ):
+                raise GitHubUnavailable("job log download was unavailable")
+            tail = bytearray()
+            total = 0
+            async for chunk in response.aiter_raw():
+                total += len(chunk)
+                if total > limit:
+                    raise GitHubUnavailable("job log download exceeded its limit")
+                tail.extend(chunk)
+                if len(tail) > keep:
+                    del tail[: len(tail) - keep]
+            return bytes(tail), total
         finally:
             await response.aclose()

@@ -41,10 +41,12 @@ from plotroom.core.github import (
     save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, GateVerdict, evaluate_gate
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
+from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
 from plotroom.core.roles import OwnershipView, role_family
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
@@ -435,6 +437,7 @@ class Ledger:
                 stage_fixture_merges=self._fixture_merge_enabled,
                 branch_updates=self._fixture_branch_updates,
                 observations_only=deferred,
+                delivery_routes=self._catalog.delivery_routes,
             )
 
     async def _evaluate_triggers(self, tx: Transaction) -> None:
@@ -813,6 +816,30 @@ class Ledger:
             raise LedgerError("not_found", "work-item text not found in the configured source")
         lane, claims = await self._store.read_brief_claims(worker)
         return self._brief_settings.render(work_item, worker, source_text, lane, claims)
+
+    async def read_pulls(
+        self, role: str, state: str | None, offset: int, limit: int
+    ) -> tuple[int, list[PullListing]]:
+        if _check_role(role) not in PULL_READERS:
+            raise LedgerError("forbidden", "only the clerk and orchestrator may list pull requests")
+        if state is not None and state not in PULL_STATES:
+            raise LedgerError("invalid", "state must be open, closed or merged")
+        if self.github_repository is None:
+            raise LedgerError("unavailable", "no GitHub repository is configured")
+        return await self._store.read_pulls(self.github_repository, state, offset, limit)
+
+    async def read_job_log(self, role: str, job: int) -> dict[str, Any]:
+        """The kept log of one failing main CI job, as stored by the red-main report."""
+        if _check_role(role) not in PULL_READERS:
+            raise LedgerError("forbidden", "only the clerk and orchestrator may read job logs")
+        if not 0 < job <= 2**63 - 1:
+            raise LedgerError("invalid", "job must be a positive integer")
+        if self.github_repository is None:
+            raise LedgerError("unavailable", "no GitHub repository is configured")
+        kept = await self._store.github_resource(self.github_repository, JOB_LOGS, str(job))
+        if kept is None:
+            raise LedgerError("not_found", "no log is kept for that job")
+        return kept.attributes
 
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int

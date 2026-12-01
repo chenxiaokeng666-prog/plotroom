@@ -25,3 +25,7 @@ Verify: For fixture merges by hand and by auto-merge, each record shows the merg
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/290

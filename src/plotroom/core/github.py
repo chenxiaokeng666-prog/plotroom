@@ -63,6 +63,8 @@ class ObservedPull:
     body: str
     draft: bool | None = False
     merge_commit_sha: str | None = None
+    merged_at: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,29 @@ class PullRequest:
     version: int
     draft: bool | None = False
     merge_commit_sha: str | None = None
+    merged_at: str | None = None
+    merged_by: str | None = None
+    # None means unknown (not read yet); False means GitHub auto-merge was not armed at the merge.
+    auto_merge_armed: bool | None = None
+    auto_merge_by: str | None = None
+    auto_merge_at: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class MergeRecord:
+    """What one provider read says about a merged pull request's merge.
+
+    ``merged_by`` is None when GitHub has not returned the merger yet, or no longer can (a
+    deleted account); the record stays pending until it does or the attempts run out.
+    """
+
+    merge_sha: str | None
+    merged_at: str | None
+    merged_by: str | None
+    auto_merge_armed: bool
+    auto_merge_by: str | None = None
+    auto_merge_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,10 +160,15 @@ def valid_git_sha(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
 
 
+def merge_record_complete(pull: PullRequest) -> bool:
+    """True once the merge commit and the merger are both recorded."""
+    return pull.merge_commit_sha is not None and pull.merged_by is not None
+
+
 async def apply_merge_sha_backfill(
     uow: UnitOfWork,
     target: PullRequest,
-    merge_sha: str | None,
+    record: MergeRecord | None,
     as_of: str,
     *,
     exhaust: bool = True,
@@ -149,6 +179,9 @@ async def apply_merge_sha_backfill(
     revision it was recorded for, so a PR that later changes is selected again with a fresh count.
     A failure that says nothing about the PR (rate limit, refusal, transport error, timeout)
     passes ``exhaust=False``: it is an attempt, but never ends the retries.
+
+    A read that returns only part of the record (the merge commit but not the merger yet) saves
+    what it has and counts as an attempt; a later read completes the rest.
     """
     resource = f"{MERGE_SHA_ATTEMPT_PREFIX}{target.number}"
     prior = await uow.fetch_cursor(target.repository, resource)
@@ -156,8 +189,21 @@ async def apply_merge_sha_backfill(
         generation = 1  # selected again only because the PR changed since the end state
     else:
         generation = prior.generation + 1 if prior else 1
-    found = valid_git_sha(merge_sha)
-    ended = exhaust and not found and generation >= MAX_MERGE_SHA_ATTEMPTS
+    current = await uow.pull_request(target.repository, target.number)
+    merged = current
+    if (
+        record is not None
+        and current is not None
+        and current.complete
+        and current.state == "merged"
+        and current.head_sha == target.head_sha
+    ):
+        merged = _with_merge_record(current, record)
+    ended = (
+        exhaust
+        and not (merged is not None and merge_record_complete(merged))
+        and generation >= MAX_MERGE_SHA_ATTEMPTS
+    )
     await uow.save_fetch_cursor(
         target.repository,
         resource,
@@ -167,21 +213,23 @@ async def apply_merge_sha_backfill(
             generation,
         ),
     )
-    if ended:
-        return True
-    if not found:
-        return False
-    current = await uow.pull_request(target.repository, target.number)
-    if (
-        current is None
-        or not current.complete
-        or current.state != "merged"
-        or current.merge_commit_sha is not None
-        or current.head_sha != target.head_sha
-    ):
-        return False
-    await uow.save_pull_request(replace(current, merge_commit_sha=merge_sha), merge_sha_only=True)
-    return False
+    if merged is not None and merged != current:
+        await uow.save_pull_request(merged, merge_sha_only=True)
+    return ended
+
+
+def _with_merge_record(current: PullRequest, record: MergeRecord) -> PullRequest:
+    """Add what the read found to the row, never replacing a value the row already has."""
+    return replace(
+        current,
+        merge_commit_sha=current.merge_commit_sha
+        or (record.merge_sha if valid_git_sha(record.merge_sha) else None),
+        merged_at=current.merged_at or record.merged_at,
+        merged_by=current.merged_by or record.merged_by,
+        auto_merge_armed=record.auto_merge_armed,
+        auto_merge_by=record.auto_merge_by,
+        auto_merge_at=record.auto_merge_at,
+    )
 
 
 async def apply_pull_poll(
@@ -302,6 +350,12 @@ async def _project_pull(
         current.merge_commit_sha
         if current is not None and current.merge_commit_sha is not None
         else observed.merge_commit_sha,
+        (current.merged_at if current is not None and current.merged_at else observed.merged_at),
+        current.merged_by if current is not None else None,
+        current.auto_merge_armed if current is not None else None,
+        current.auto_merge_by if current is not None else None,
+        current.auto_merge_at if current is not None else None,
+        observed.title,
     )
     if current is not None and current.head_sha != projected.head_sha:
         files = await uow.github_resource(repository, FILES, str(projected.number))

@@ -15,7 +15,8 @@ from plotroom.adapters.github import (
     GitHubUnavailable,
     is_rate_limited,
 )
-from plotroom.core.github import PullRequest, valid_git_sha
+from plotroom.core.events import format_time
+from plotroom.core.github import MergeRecord, PullRequest, valid_git_sha
 
 type Row = dict[str, Any]
 MAX_PAGES = 30
@@ -52,6 +53,36 @@ def number(value: Any) -> int:
 
 def _merged_at(value: Any) -> bool:
     return datetime.fromisoformat(string(value)).utcoffset() is not None
+
+
+def _login(value: Any) -> str | None:
+    """The login of a GraphQL actor, or None when GitHub returns no actor (a deleted account)."""
+    if value is None:
+        return None
+    login = obj(value)["login"]
+    return string(login) if isinstance(login, str) and login else None
+
+
+AUTO_MERGE_ENABLED_EVENTS = frozenset(
+    {"AutoMergeEnabledEvent", "AutoRebaseEnabledEvent", "AutoSquashEnabledEvent"}
+)
+
+
+def _auto_merge(timeline: Row) -> tuple[bool, str | None, str | None]:
+    """Whether auto-merge was armed when the pull request merged, by whom and when.
+
+    The last enable or disable event decides: enabled, for any merge method, means armed. A
+    pull request that never had auto-merge has no events and was not armed.
+    """
+    nodes = rows(timeline["nodes"])
+    if not nodes or nodes[-1]["__typename"] not in AUTO_MERGE_ENABLED_EVENTS:
+        return False, None, None
+    event = nodes[-1]
+    return (
+        True,
+        _login(event["actor"]),
+        format_time(datetime.fromisoformat(string(event["createdAt"]))),
+    )
 
 
 def _merge_oid(value: Any) -> str | None:
@@ -171,15 +202,25 @@ class GitHubReadClient:
 
     async def artifact_location(self, client: httpx.AsyncClient, token: str, artifact: int) -> str:
         """Read a signed artifact location without following it with API credentials."""
+        return await self._redirect_location(
+            client, token, f"/actions/artifacts/{number(artifact)}/zip", "artifact"
+        )
+
+    async def job_log_location(self, client: httpx.AsyncClient, token: str, job: int) -> str:
+        """Read a signed job log location without following it with API credentials."""
+        return await self._redirect_location(
+            client, token, f"/actions/jobs/{number(job)}/logs", "job log"
+        )
+
+    async def _redirect_location(
+        self, client: httpx.AsyncClient, token: str, path: str, what: str
+    ) -> str:
         _, response = await self._read(
-            client,
-            token,
-            f"{self.endpoint}/actions/artifacts/{number(artifact)}/zip",
-            artifact_redirect=True,
+            client, token, f"{self.endpoint}{path}", artifact_redirect=True
         )
         locations = response.headers.get_list("location")
         if response.status_code != 302 or len(locations) != 1:
-            raise GitHubUnavailable("GitHub did not return one artifact download location")
+            raise GitHubUnavailable(f"GitHub did not return one {what} download location")
         return locations[0]
 
     async def page(
@@ -366,9 +407,10 @@ class GitHubReadClient:
             prior = observed if verify_boundaries else None
         raise GitHubUnavailable("GitHub read exceeded the page limit")
 
-    async def pull_merge_sha(
+    async def pull_merge_record(
         self, client: httpx.AsyncClient, token: str, pull: PullRequest
-    ) -> str | None:
+    ) -> MergeRecord | None:
+        """Read one merged pull request's merge commit, time, merger and auto-merge history."""
         repository = self.repository.lower()
         if pull.repository.lower() != repository or not valid_git_sha(pull.head_sha):
             return None
@@ -408,9 +450,13 @@ class GitHubReadClient:
             or string(current["headRefOid"]) != pull.head_sha
         ):
             return None
+        merged_at = format_time(datetime.fromisoformat(string(current["mergedAt"])))
+        merged_by = _login(current["mergedBy"])
+        armed, armed_by, armed_at = _auto_merge(obj(current["autoMergeTimeline"]))
         commit = current["mergeCommit"]
         if commit is not None:
-            return _merge_oid(string(obj(commit)["oid"]))
+            oid = _merge_oid(string(obj(commit)["oid"]))
+            return MergeRecord(oid, merged_at, merged_by, armed, armed_by, armed_at)
 
         detail = obj(await self.get(client, token, f"/pulls/{pull.number}"))
         if (
@@ -422,7 +468,8 @@ class GitHubReadClient:
             or string(obj(detail["head"])["sha"]) != pull.head_sha
         ):
             return None
-        return _merge_oid(detail["merge_commit_sha"])
+        oid = _merge_oid(detail["merge_commit_sha"])
+        return MergeRecord(oid, merged_at, merged_by, armed, armed_by, armed_at)
 
     async def review_threads(
         self,
@@ -504,6 +551,24 @@ query PullMergeSha($owner: String!, $name: String!, $number: Int!) {
       mergedAt
       headRefOid
       mergeCommit { oid }
+      mergedBy { login }
+      autoMergeTimeline: timelineItems(
+        last: 10
+        itemTypes: [
+          AUTO_MERGE_ENABLED_EVENT
+          AUTO_REBASE_ENABLED_EVENT
+          AUTO_SQUASH_ENABLED_EVENT
+          AUTO_MERGE_DISABLED_EVENT
+        ]
+      ) {
+        nodes {
+          __typename
+          ... on AutoMergeEnabledEvent { createdAt actor { login } }
+          ... on AutoRebaseEnabledEvent { createdAt actor { login } }
+          ... on AutoSquashEnabledEvent { createdAt actor { login } }
+          ... on AutoMergeDisabledEvent { createdAt actor { login } }
+        }
+      }
     }
   }
 }

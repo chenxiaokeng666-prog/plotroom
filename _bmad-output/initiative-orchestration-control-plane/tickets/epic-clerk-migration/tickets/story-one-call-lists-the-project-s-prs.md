@@ -25,3 +25,7 @@ Verify: On a fixture repository, prs returns every listed field for open and mer
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/290

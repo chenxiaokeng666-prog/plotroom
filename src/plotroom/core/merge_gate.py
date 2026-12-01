@@ -130,6 +130,7 @@ class MainVerdict:
     detail: str
     branch: str | None = None
     head_sha: str | None = None
+    run: GitHubRecord | None = None  # the completed run that decided a green or red verdict
 
 
 def observation_time(value: str) -> datetime | None:
@@ -440,9 +441,9 @@ def determine_main_verdict(
         if conclusion in {"cancelled", "skipped"}:
             continue
         if conclusion == "success":
-            return MainVerdict("green", detail, branch, tip)
+            return MainVerdict("green", detail, branch, tip, run)
         if conclusion == "startup_failure":
-            return MainVerdict("red", detail, branch, tip)
+            return MainVerdict("red", detail, branch, tip, run)
         failures = failed_main_jobs(run)
         if failures is None:
             return MainVerdict(
@@ -452,7 +453,7 @@ def determine_main_verdict(
                 tip,
             )
         if any(check is None or (head, check) not in snapshot.main_flakes for check in failures):
-            return MainVerdict("red", detail, branch, tip)
+            return MainVerdict("red", detail, branch, tip, run)
     return MainVerdict("none", "no completed CI run with a verdict", branch, tip)
 
 

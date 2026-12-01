@@ -13,6 +13,7 @@ from plotroom.core.github import FetchCursor, FetchRetry, GitHubSummary, PullReq
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
+from plotroom.core.pulls import PullListing
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -256,6 +257,10 @@ class Store(Protocol):
     async def read_claims(
         self, role: str, lane: str | None, offset: int, limit: int
     ) -> tuple[int, list[Claim]]: ...
+
+    async def read_pulls(
+        self, repository: str, state: str | None, offset: int, limit: int
+    ) -> tuple[int, list[PullListing]]: ...
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
         """Read the worker's current lane and all active claims in one snapshot."""

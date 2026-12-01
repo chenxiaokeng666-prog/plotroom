@@ -208,6 +208,9 @@ def _pull(value: Any) -> ObservedPull:
     merge_sha = row.get("merge_commit_sha")
     if merged_at is not None and merge_sha is not None and not valid_git_sha(merge_sha):
         raise ValueError("invalid merge commit SHA")
+    title = row.get("title")
+    if title is not None and not isinstance(title, str):
+        raise ValueError("invalid pull request title")
     return ObservedPull(
         number,
         branch,
@@ -218,6 +221,8 @@ def _pull(value: Any) -> ObservedPull:
         body or "",
         draft,
         merge_sha if merged_at is not None else None,
+        format_time(datetime.fromisoformat(merged_at)) if merged_at is not None else None,
+        title,
     )
 
 

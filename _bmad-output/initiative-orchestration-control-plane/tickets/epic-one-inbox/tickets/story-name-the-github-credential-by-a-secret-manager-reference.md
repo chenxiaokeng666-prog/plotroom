@@ -25,3 +25,7 @@ Verify: With a fixture resolver, a project configured with a reference polls Git
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/epic-one-inbox.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/290

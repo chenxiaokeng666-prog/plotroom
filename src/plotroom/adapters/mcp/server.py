@@ -28,7 +28,9 @@ from plotroom.core.roles import Identity
 from plotroom.core.snapshot import (
     DEFAULT_SNAPSHOT_BUDGET,
     render_claims,
+    render_job_log,
     render_next,
+    render_pulls,
     render_search,
     render_snapshot,
 )
@@ -361,6 +363,50 @@ def build_app(
                     has_more=len(entries) > _NEXT_PAGE_SIZE,
                 )
             )
+        except LedgerError as exc:
+            return err(exc.code, exc.message)
+
+    @server.tool()
+    async def prs(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        state: str | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Page through the project's pull requests, newest first. state: open, closed or merged."""
+        try:
+            caller = board_access(ctx)
+            if not 0 <= offset <= 2**63 - 1:
+                return err("invalid", "offset must be a nonnegative SQLite integer")
+            if caller.ledger is None:
+                raise LedgerError("unavailable", "the project ledger is unavailable")
+            cursor, pulls = await caller.ledger.read_pulls(
+                caller.identity.role, state, offset, _NEXT_PAGE_SIZE + 1
+            )
+            return ok(
+                render_pulls(
+                    cursor,
+                    pulls[:_NEXT_PAGE_SIZE],
+                    offset,
+                    next_budget,
+                    has_more=len(pulls) > _NEXT_PAGE_SIZE,
+                )
+            )
+        except LedgerError as exc:
+            return err(exc.code, exc.message)
+
+    @server.tool()
+    async def ci_log(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request], job: int, offset: int = 0
+    ) -> dict[str, Any]:
+        """Read a failing main CI job's kept log by line offset, as the red-main item names it."""
+        try:
+            caller = board_access(ctx)
+            if not 0 <= offset <= 2**63 - 1:
+                return err("invalid", "offset must be a nonnegative integer")
+            if caller.ledger is None:
+                raise LedgerError("unavailable", "the project ledger is unavailable")
+            log = await caller.ledger.read_job_log(caller.identity.role, job)
+            return ok(render_job_log(log, offset, next_budget))
         except LedgerError as exc:
             return err(exc.code, exc.message)
 

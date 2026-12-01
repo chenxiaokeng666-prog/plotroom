@@ -495,6 +495,23 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
     def read(method: str, target: str, body: bytes) -> tuple[dict[str, str], bytes]:
         archive._scoped_endpoint(method, target, body)
         response: object
+        if method == "POST" and "PullMergeSha" in json.loads(body)["query"]:
+            number = int(json.loads(body)["variables"]["number"])
+            record: dict[str, Any] = {
+                "number": number,
+                "repository": {"nameWithOwner": repo},
+                "merged": True,
+                "state": "MERGED",
+                "mergedAt": now,
+                "headRefOid": pulls[number]["head"]["sha"],
+                "mergeCommit": {"oid": archive.MERGED_COMMIT},
+                "mergedBy": {"login": "fixture-merger"},
+                "autoMergeTimeline": {"nodes": []},
+            }
+            graph: dict[str, Any] = {
+                "data": {"repository": {"nameWithOwner": repo, "pullRequest": record}}
+            }
+            return {}, json.dumps(graph).encode()
         if method == "POST":
             number = int(json.loads(body)["variables"]["number"])
             passes[-1].append(number)

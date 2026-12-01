@@ -28,6 +28,7 @@ from plotroom.core.claims import CLAIM_OVERLAP, PR_CLAIM_OVERLAP
 from plotroom.core.events import NewEvent, format_time
 from plotroom.core.github import GITHUB_AS_OF_IS, PULL_BACKFILL, PULL_REQUESTS, FetchRetry
 from plotroom.core.github_projection import FILES, GitHubRecord, GitHubResource, apply_resource
+from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import (
     MERGE_OBSERVED,
@@ -644,8 +645,10 @@ async def test_a_merge_seen_on_a_deferred_page_is_still_observed(
         kinds = [e.kind for e in await rig.ledger.events_after(0, 10_000)]
         assert kinds.count(MERGE_OBSERVED) == 1
         outside = [i for i in (await rig.ledger.read_next("orchestrator", 0, 10))[1]]
-        assert [(i.kind, i.subject_ref.split("@")[0]) for i in outside] == [
-            (OUTSIDE_GATE_MERGE, f"{REPO}#2")
+        # The PR's lane has no delivery route, so the orchestrator is also asked to tell it.
+        assert sorted((i.kind, i.subject_ref.split("@")[0]) for i in outside) == [
+            (LANE_MERGE_UNROUTED, f"{REPO}#2"),
+            (OUTSIDE_GATE_MERGE, f"{REPO}#2"),
         ]
         paged_github.release.set()
         assert await polling

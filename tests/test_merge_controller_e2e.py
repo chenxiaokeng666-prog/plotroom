@@ -213,6 +213,25 @@ class Repository:
         if request.url.path == "/graphql":
             assert request.method == "POST"
             query = json.loads(request.content)
+            if "PullMergeSha" in query["query"]:
+                merged = self.pulls[query["variables"]["number"]]
+                assert merged.merge_commit is not None
+                row = merged.row()
+                record: dict[str, Any] = {
+                    "number": merged.number,
+                    "repository": {"nameWithOwner": REPO},
+                    "merged": True,
+                    "state": "MERGED",
+                    "mergedAt": row["merged_at"],
+                    "headRefOid": merged.head,
+                    "mergeCommit": {"oid": merged.merge_commit},
+                    "mergedBy": {"login": "fixture-merger"},
+                    "autoMergeTimeline": {"nodes": []},
+                }
+                return httpx.Response(
+                    200,
+                    json={"data": {"repository": {"nameWithOwner": REPO, "pullRequest": record}}},
+                )
             assert query["query"] in (REVIEW_THREADS_QUERY, CADENCE_THREADS_QUERY)
             variables = query["variables"]
             assert variables["owner"] == "fixture"
@@ -343,6 +362,8 @@ class Repository:
                 return httpx.Response(503)
             if pull.unreadable == "text" and path == f"/pulls/{pull.number}/commits":
                 return httpx.Response(503)
+        if path.startswith("/actions/jobs/") and path.endswith("/logs"):
+            return httpx.Response(404)  # the job logs are not part of this fixture
         assert path in rows, (request.method, request.url)
         return httpx.Response(200, json=rows[path])
 
