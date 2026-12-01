@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="660" viewBox="0 0 1280 660" role="img" aria-labelledby="title desc">
+  <title id="title">Plotroom replaying a session: a file collision caught, decided and recovered after compaction</title>
+  <desc id="desc">Three panes for an orchestrator in Claude Code, a worker in Claude Code and a worker in Codex. The orchestrator starts two lanes. Both workers claim tests/fixtures/user.json, and the orchestrator's next call returns a claim_overlap item. The orchestrator records the human's decision, the tests worker releases the file, and the overlap clears. The tests worker then waits on the orchestrator, and the orchestrator's wait wakes with lane_waiting. After the orchestrator's chat compacts, snapshot and decisions recover the lane and the exact words. Every call and result comes from a run against a local Plotroom daemon.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#121a33"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.045"/>
+    </pattern>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .line { font-size: 13.5px; white-space: pre; }
+      @keyframes l0 { 0%, 2.727% { opacity: 0; transform: translateY(4px); } 3.864%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l0 { animation: l0 22.0s linear infinite; }
+      @keyframes l1 { 0%, 3.545% { opacity: 0; transform: translateY(4px); } 4.682%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l1 { animation: l1 22.0s linear infinite; }
+      @keyframes l2 { 0%, 6.818% { opacity: 0; transform: translateY(4px); } 7.955%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l2 { animation: l2 22.0s linear infinite; }
+      @keyframes l3 { 0%, 7.636% { opacity: 0; transform: translateY(4px); } 8.773%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l3 { animation: l3 22.0s linear infinite; }
+      @keyframes l4 { 0%, 11.818% { opacity: 0; transform: translateY(4px); } 12.955%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l4 { animation: l4 22.0s linear infinite; }
+      @keyframes l5 { 0%, 12.636% { opacity: 0; transform: translateY(4px); } 13.773%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l5 { animation: l5 22.0s linear infinite; }
+      @keyframes l6 { 0%, 13.455% { opacity: 0; transform: translateY(4px); } 14.591%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l6 { animation: l6 22.0s linear infinite; }
+      @keyframes l7 { 0%, 16.818% { opacity: 0; transform: translateY(4px); } 17.955%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l7 { animation: l7 22.0s linear infinite; }
+      @keyframes l8 { 0%, 17.636% { opacity: 0; transform: translateY(4px); } 18.773%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l8 { animation: l8 22.0s linear infinite; }
+      @keyframes l9 { 0%, 18.455% { opacity: 0; transform: translateY(4px); } 19.591%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l9 { animation: l9 22.0s linear infinite; }
+      @keyframes l10 { 0%, 23.636% { opacity: 0; transform: translateY(4px); } 24.773%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l10 { animation: l10 22.0s linear infinite; }
+      @keyframes l11 { 0%, 26.364% { opacity: 0; transform: translateY(4px); } 27.500%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l11 { animation: l11 22.0s linear infinite; }
+      @keyframes l12 { 0%, 27.182% { opacity: 0; transform: translateY(4px); } 28.318%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l12 { animation: l12 22.0s linear infinite; }
+      @keyframes l13 { 0%, 28.000% { opacity: 0; transform: translateY(4px); } 29.136%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l13 { animation: l13 22.0s linear infinite; }
+      @keyframes l14 { 0%, 28.818% { opacity: 0; transform: translateY(4px); } 29.955%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l14 { animation: l14 22.0s linear infinite; }
+      @keyframes l15 { 0%, 35.909% { opacity: 0; transform: translateY(4px); } 37.045%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l15 { animation: l15 22.0s linear infinite; }
+      @keyframes l16 { 0%, 36.727% { opacity: 0; transform: translateY(4px); } 37.864%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l16 { animation: l16 22.0s linear infinite; }
+      @keyframes l17 { 0%, 37.545% { opacity: 0; transform: translateY(4px); } 38.682%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l17 { animation: l17 22.0s linear infinite; }
+      @keyframes l18 { 0%, 42.727% { opacity: 0; transform: translateY(4px); } 43.864%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l18 { animation: l18 22.0s linear infinite; }
+      @keyframes l19 { 0%, 43.545% { opacity: 0; transform: translateY(4px); } 44.682%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l19 { animation: l19 22.0s linear infinite; }
+      @keyframes l20 { 0%, 47.273% { opacity: 0; transform: translateY(4px); } 48.409%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l20 { animation: l20 22.0s linear infinite; }
+      @keyframes l21 { 0%, 48.091% { opacity: 0; transform: translateY(4px); } 49.227%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l21 { animation: l21 22.0s linear infinite; }
+      @keyframes l22 { 0%, 52.273% { opacity: 0; transform: translateY(4px); } 53.409%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l22 { animation: l22 22.0s linear infinite; }
+      @keyframes l23 { 0%, 53.091% { opacity: 0; transform: translateY(4px); } 54.227%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l23 { animation: l23 22.0s linear infinite; }
+      @keyframes l24 { 0%, 57.273% { opacity: 0; transform: translateY(4px); } 58.409%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l24 { animation: l24 22.0s linear infinite; }
+      @keyframes l25 { 0%, 58.091% { opacity: 0; transform: translateY(4px); } 59.227%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l25 { animation: l25 22.0s linear infinite; }
+      @keyframes l26 { 0%, 60.455% { opacity: 0; transform: translateY(4px); } 61.591%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l26 { animation: l26 22.0s linear infinite; }
+      @keyframes l27 { 0%, 61.273% { opacity: 0; transform: translateY(4px); } 62.409%, 69.091% { opacity: 1; transform: none; } 70.682%, 100% { opacity: 0; } } .l27 { animation: l27 22.0s linear infinite; }
+      @keyframes l28 { 0%, 61.818% { opacity: 0; transform: translateY(4px); } 62.955%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l28 { animation: l28 22.0s linear infinite; }
+      @keyframes l29 { 0%, 75.000% { opacity: 0; transform: translateY(4px); } 76.136%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l29 { animation: l29 22.0s linear infinite; }
+      @keyframes l30 { 0%, 75.818% { opacity: 0; transform: translateY(4px); } 76.955%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l30 { animation: l30 22.0s linear infinite; }
+      @keyframes l31 { 0%, 76.636% { opacity: 0; transform: translateY(4px); } 77.773%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l31 { animation: l31 22.0s linear infinite; }
+      @keyframes l32 { 0%, 81.364% { opacity: 0; transform: translateY(4px); } 82.500%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l32 { animation: l32 22.0s linear infinite; }
+      @keyframes l33 { 0%, 82.182% { opacity: 0; transform: translateY(4px); } 83.318%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l33 { animation: l33 22.0s linear infinite; }
+      @keyframes l34 { 0%, 83.000% { opacity: 0; transform: translateY(4px); } 84.136%, 97.273% { opacity: 1; transform: none; } 98.864%, 100% { opacity: 0; } } .l34 { animation: l34 22.0s linear infinite; }
+      @keyframes hl { 0%, 26.364% { opacity: 0; } 27.273% { opacity: 1; } 31.818% { opacity: .45; } 34.545% { opacity: 1; } 69.091% { opacity: 1; } 70.682%, 100% { opacity: 0; } } .hl { animation: hl 22.0s linear infinite; }
+      @keyframes cp { 0%, 68.636% { opacity: 0; } 70.000%, 73.636% { opacity: 1; } 75.000%, 100% { opacity: 0; } } .cp { animation: cp 22.0s linear infinite; }
+      @keyframes c0 { 0%, 0.000% { opacity: 0; } 1.364%, 10.455% { opacity: 1; } 11.364%, 100% { opacity: 0; } } .c0 { animation: c0 22.0s linear infinite; }
+      @keyframes c1 { 0%, 11.364% { opacity: 0; } 12.727%, 22.727% { opacity: 1; } 23.636%, 100% { opacity: 0; } } .c1 { animation: c1 22.0s linear infinite; }
+      @keyframes c2 { 0%, 23.636% { opacity: 0; } 25.000%, 41.818% { opacity: 1; } 42.727%, 100% { opacity: 0; } } .c2 { animation: c2 22.0s linear infinite; }
+      @keyframes c3 { 0%, 42.727% { opacity: 0; } 44.091%, 56.364% { opacity: 1; } 57.273%, 100% { opacity: 0; } } .c3 { animation: c3 22.0s linear infinite; }
+      @keyframes c4 { 0%, 57.273% { opacity: 0; } 58.636%, 68.182% { opacity: 1; } 69.091%, 100% { opacity: 0; } } .c4 { animation: c4 22.0s linear infinite; }
+      @keyframes c5 { 0%, 69.091% { opacity: 0; } 70.455%, 99.091% { opacity: 1; } 100.000%, 100% { opacity: 0; } } .c5 { animation: c5 22.0s linear infinite; }
+      @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+    </style>
+  </defs>
+  <rect width="1280" height="660" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="660" rx="24" fill="url(#dots)"/>
+  <text x="30" y="62" class="sans" font-size="22" font-weight="800" fill="#ffffff">Three sessions, one ledger</text>
+  <text x="30" y="90" class="sans" font-size="14" fill="#949db6">Replayed from a run against a local Plotroom daemon. Every call and result is real, shortened to fit.</text>
+  
+  <g transform="translate(30 120)">
+    <rect width="396" height="476" rx="14" fill="#0e1424" stroke="#263052"/>
+    <path d="M0 14 a14 14 0 0 1 14 -14 h368 a14 14 0 0 1 14 14 v26 h-396 z" fill="#151c30"/>
+    <circle cx="20" cy="20" r="5" fill="#3a4466"/><circle cx="36" cy="20" r="5" fill="#3a4466"/><circle cx="52" cy="20" r="5" fill="#3a4466"/>
+    <circle cx="78" cy="20" r="4.5" fill="#e8875b"/>
+    <text x="90" y="25" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">Orchestrator</text>
+    <rect x="294" y="9" width="88" height="22" rx="11" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="338.0" y="24" text-anchor="middle" class="sans" font-size="11.5" fill="#aab3cc">Claude Code</text>
+  </g>
+  <g transform="translate(450 120)">
+    <rect width="396" height="476" rx="14" fill="#0e1424" stroke="#263052"/>
+    <path d="M0 14 a14 14 0 0 1 14 -14 h368 a14 14 0 0 1 14 14 v26 h-396 z" fill="#151c30"/>
+    <circle cx="20" cy="20" r="5" fill="#3a4466"/><circle cx="36" cy="20" r="5" fill="#3a4466"/><circle cx="52" cy="20" r="5" fill="#3a4466"/>
+    <circle cx="78" cy="20" r="4.5" fill="#e8875b"/>
+    <text x="90" y="25" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">Worker api</text>
+    <rect x="294" y="9" width="88" height="22" rx="11" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="338.0" y="24" text-anchor="middle" class="sans" font-size="11.5" fill="#aab3cc">Claude Code</text>
+  </g>
+  <g transform="translate(870 120)">
+    <rect width="396" height="476" rx="14" fill="#0e1424" stroke="#263052"/>
+    <path d="M0 14 a14 14 0 0 1 14 -14 h368 a14 14 0 0 1 14 14 v26 h-396 z" fill="#151c30"/>
+    <circle cx="20" cy="20" r="5" fill="#3a4466"/><circle cx="36" cy="20" r="5" fill="#3a4466"/><circle cx="52" cy="20" r="5" fill="#3a4466"/>
+    <circle cx="78" cy="20" r="4.5" fill="#4fd1c5"/>
+    <text x="90" y="25" class="sans" font-size="14" font-weight="700" fill="#e8ecf5">Worker tests</text>
+    <rect x="322" y="9" width="60" height="22" rx="11" fill="#1d2640" stroke="#2f3a60"/>
+    <text x="352.0" y="24" text-anchor="middle" class="sans" font-size="11.5" fill="#aab3cc">Codex</text>
+  </g>
+  <rect x="42" y="273" width="372" height="86" rx="8" fill="#f5b041" fill-opacity="0.08" stroke="#f5b041" stroke-width="1.5" class="hl" opacity="1"/>
+  <g class="cp" opacity="0">
+    <rect x="42" y="350" width="372" height="54" rx="10" fill="#1d2640" stroke="#8fa8ff"/>
+    <text x="228.0" y="383" text-anchor="middle" class="sans" font-size="15" font-weight="700" fill="#e8ecf5">context compacted</text>
+  </g>
+    <text x="52" y="184" class="mono line l0" xml:space="preserve" fill="#d6dcea" opacity="1">› lane_start api   (feat/user-endpoint)</text>
+  <text x="52" y="205" class="mono line l1" xml:space="preserve" fill="#6fcf97" opacity="1">✓ lane api active</text>
+  <text x="52" y="226" class="mono line l2" xml:space="preserve" fill="#d6dcea" opacity="1">› lane_start tests (test/user-fixtures)</text>
+  <text x="52" y="247" class="mono line l3" xml:space="preserve" fill="#6fcf97" opacity="1">✓ lane tests active</text>
+  <text x="472" y="184" class="mono line l4" xml:space="preserve" fill="#d6dcea" opacity="1">› claim tests/fixtures/user.json</text>
+  <text x="472" y="205" class="mono line l5" xml:space="preserve" fill="#949db6" opacity="1">  reason &quot;add the email field&quot;</text>
+  <text x="472" y="226" class="mono line l6" xml:space="preserve" fill="#6fcf97" opacity="1">✓ changed: true</text>
+  <text x="892" y="184" class="mono line l7" xml:space="preserve" fill="#d6dcea" opacity="1">› claim tests/fixtures/user.json</text>
+  <text x="892" y="205" class="mono line l8" xml:space="preserve" fill="#949db6" opacity="1">  reason &quot;regenerate fixtures&quot;</text>
+  <text x="892" y="226" class="mono line l9" xml:space="preserve" fill="#6fcf97" opacity="1">✓ changed: true</text>
+  <text x="52" y="268" class="mono line l10" xml:space="preserve" fill="#d6dcea" opacity="1">› next()</text>
+  <text x="52" y="289" class="mono line l11" xml:space="preserve" fill="#f5b041" opacity="1" font-weight="700">⚠ claim_overlap</text>
+  <text x="52" y="310" class="mono line l12" xml:space="preserve" fill="#c9d1e3" opacity="1">  lanes   api, tests</text>
+  <text x="52" y="331" class="mono line l13" xml:space="preserve" fill="#c9d1e3" opacity="1">  glob    tests/fixtures/user.json</text>
+  <text x="52" y="352" class="mono line l14" xml:space="preserve" fill="#949db6" opacity="1">  →  Coordinate the lane claims</text>
+  <text x="52" y="373" class="mono line l15" xml:space="preserve" fill="#d6dcea" opacity="1">› decide &quot;api owns user.json;</text>
+  <text x="52" y="394" class="mono line l16" xml:space="preserve" fill="#d6dcea" opacity="1">          tests waits for it&quot;</text>
+  <text x="52" y="415" class="mono line l17" xml:space="preserve" fill="#6fcf97" opacity="1">✓ decision dec_01a2…</text>
+  <text x="892" y="247" class="mono line l18" xml:space="preserve" fill="#d6dcea" opacity="1">› release tests/fixtures/user.json</text>
+  <text x="892" y="268" class="mono line l19" xml:space="preserve" fill="#6fcf97" opacity="1">✓ changed: true</text>
+  <text x="52" y="436" class="mono line l20" xml:space="preserve" fill="#d6dcea" opacity="1">› next()</text>
+  <text x="52" y="457" class="mono line l21" xml:space="preserve" fill="#6fcf97" opacity="1">✓ cursor 8, nothing open</text>
+  <text x="52" y="478" class="mono line l22" xml:space="preserve" fill="#d6dcea" opacity="1">› wait(cursor=8)</text>
+  <text x="52" y="499" class="mono line l23" xml:space="preserve" fill="#949db6" opacity="1">  waiting for a change…</text>
+  <text x="892" y="289" class="mono line l24" xml:space="preserve" fill="#d6dcea" opacity="1">› lane_update waiting_on=orchestrator</text>
+  <text x="892" y="310" class="mono line l25" xml:space="preserve" fill="#6fcf97" opacity="1">✓ lane tests waiting</text>
+  <text x="52" y="520" class="mono line l26" xml:space="preserve" fill="#8fa8ff" opacity="1">↳ lane_waiting  tests</text>
+  <text x="52" y="541" class="mono line l27" xml:space="preserve" fill="#949db6" opacity="1">  →  Reply to the worker</text>
+  <text x="472" y="247" class="mono line l28" xml:space="preserve" fill="#949db6" opacity="1">  …working on src/api/users.py</text>
+  <text x="52" y="184" class="mono line l29" xml:space="preserve" fill="#d6dcea" opacity="0">› snapshot(lane=&quot;tests&quot;)</text>
+  <text x="52" y="205" class="mono line l30" xml:space="preserve" fill="#c9d1e3" opacity="0">  waiting_on  orchestrator</text>
+  <text x="52" y="226" class="mono line l31" xml:space="preserve" fill="#c9d1e3" opacity="0">  branch      test/user-fixtures</text>
+  <text x="52" y="247" class="mono line l32" xml:space="preserve" fill="#d6dcea" opacity="0">› decisions()</text>
+  <text x="52" y="268" class="mono line l33" xml:space="preserve" fill="#e8ecf5" opacity="0" font-style="italic">  &quot;api owns user.json; tests waits for it&quot;</text>
+  <text x="52" y="289" class="mono line l34" xml:space="preserve" fill="#949db6" opacity="0">  maintainer, in chat, governs #13</text>
+    <text x="640.0" y="630" text-anchor="middle" class="sans c0" font-size="17" fill="#e8ecf5" opacity="0">The orchestrator starts a lane for each worker.</text>
+  <text x="640.0" y="630" text-anchor="middle" class="sans c1" font-size="17" fill="#e8ecf5" opacity="0">Both workers claim the same fixture.</text>
+  <text x="640.0" y="630" text-anchor="middle" class="sans c2" font-size="17" fill="#e8ecf5" opacity="1">Plotroom flags the overlap before either PR exists.</text>
+  <text x="640.0" y="630" text-anchor="middle" class="sans c3" font-size="17" fill="#e8ecf5" opacity="0">You decide. Your words are kept, and the overlap clears.</text>
+  <text x="640.0" y="630" text-anchor="middle" class="sans c4" font-size="17" fill="#e8ecf5" opacity="0">The tests worker asks a question, and the orchestrator&#x27;s wait wakes.</text>
+  <text x="640.0" y="630" text-anchor="middle" class="sans c5" font-size="17" fill="#e8ecf5" opacity="0">The orchestrator&#x27;s chat compacts. The ledger still has everything.</text>
+</svg>
