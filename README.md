@@ -182,9 +182,11 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
   chart on kind.
 
   ```sh
-  docker pull ghcr.io/mgd43b/plotroom:0.1.1
+  docker pull ghcr.io/mgd43b/plotroom:0.1.2
   helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.1
   ```
+
+  The latest Helm chart is 0.1.1, and it pins the 0.1.1 image.
 
 - **Over a Switchboard relay**, for workers that talk through one: `plotroom bridge`. See
   [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
@@ -195,17 +197,16 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
 ## Status
 
-Plotroom is young and usable today. Version 0.1.1 is a [GitHub release], a [PyPI package], a
-[GHCR image] with native `linux/amd64` and `linux/arm64` variants, and a public
+Plotroom is young and usable today. Version 0.1.2 is a [GitHub release], a [PyPI package] and a
+[GHCR image] with native `linux/amd64` and `linux/arm64` variants. The public
 [Helm OCI chart](https://github.com/users/mgd43b/packages/container/charts%2Fplotroom/1666409399)
-that pins that image.
+is still at 0.1.1 and pins the 0.1.1 image.
 
-- **Works in 0.1.1:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, post-merge
+- **Works in 0.1.2:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, post-merge
   checklists, triggers, decisions, asks and goals, briefs, search and spend caps.
-- **On main, coming in the next release:** `prs` and merge records, red-main reports with
-  `ci_log`, lane merge notices, and the 1Password `token_ref`. They were built in
-  [#290](https://github.com/mgd43b/plotroom/pull/290). Their issues stay open until each is
-  verified.
+- **New in 0.1.2:** `prs` and merge records, red-main reports with `ci_log`, lane merge notices,
+  and the 1Password `token_ref`. The live check of `token_ref` with 1Password is still open
+  ([#274](https://github.com/mgd43b/plotroom/issues/274)).
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
   a live `MERGE` verdict on a private repository is still to come. The details are below.
 
@@ -238,9 +239,9 @@ that pins that image.
 
 </details>
 
-[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.1
-[PyPI package]: https://pypi.org/project/plotroom/0.1.1/
-[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1666102245
+[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.2
+[PyPI package]: https://pypi.org/project/plotroom/0.1.2/
+[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1673301697
 
 <a id="track-openrouter-spend"></a>
 
