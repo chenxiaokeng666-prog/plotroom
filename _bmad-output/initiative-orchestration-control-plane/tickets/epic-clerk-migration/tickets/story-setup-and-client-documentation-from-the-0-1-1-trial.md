@@ -25,4 +25,4 @@ Verify: Every item above appears in the README or docs with a working example, p
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-clerk-migration/epic-clerk-migration.md
-- Decision: 2026-12-01, from the 0.1.2 trial: also document how flake candidates treat CI policy jobs. Failure annotations under `.github/` are already left out of unchanged-path candidates across heads. On a PR's own head, a policy job's failure is kept out only when `ignore_checks` names it; give an example for that case.
+- Decision: 2026-12-01, from the 0.1.2 trial: also document how flake candidates treat CI policy jobs. A failure annotation under `.github/` is never an unchanged-path candidate, on a PR or across heads, without any setting. On a PR, `ignore_checks` keeps a named job's unchanged-path candidates out, which matters for a policy job whose annotations point outside `.github/`; give an example for that case. Fail-then-pass candidates on the same head do not consult `ignore_checks`. The 0.1.2 trial still saw policy-job candidates, so first check which kind they were.

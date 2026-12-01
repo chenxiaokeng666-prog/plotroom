@@ -23,7 +23,7 @@ Milestone "Orchestration control plane" for 1-3; none for 4.
 |---|---|
 | #110 | `after` gains 14 |
 | #112 | `after` gains 14 and 15 |
-| #283 | Notes: document that a CI policy job stays out of flake candidates only when `ignore_checks` names it |
+| #283 | Notes: document how flake candidates treat CI policy jobs (annotations under `.github/` never count; `ignore_checks` covers a PR job's other unchanged-path candidates; same-head fail-then-pass candidates ignore it) |
 
 ## Already done (verified completions, standing delegation)
 - #274 closed as completed: the live 1Password check passed in the trial (one approval per start, no wrapper).
