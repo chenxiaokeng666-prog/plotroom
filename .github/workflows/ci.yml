@@ -164,6 +164,8 @@ jobs:
   # (scripts/merge_gate.py, docs/auto-merge.md). It reads the PR's live state, so Kody finishing,
   # a review or main's CI ending re-runs just this job (merge-gate-rerun.yml). It follows the
   # `check` jobs but does not need them to pass: the ruleset requires those on their own.
+  # It also holds every PR while a merged release awaits finalize or publish (actions: read lets it
+  # see the release run), since those build from main's tip.
   # The judge is the default branch's copy of the script; the PR's tree is never run. Only until
   # the script first exists there (the PR that adds it) does the PR's own copy judge.
   merge-gate:
@@ -173,6 +175,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       checks: read

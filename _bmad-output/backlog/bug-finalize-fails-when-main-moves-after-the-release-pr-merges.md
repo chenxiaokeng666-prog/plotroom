@@ -59,3 +59,4 @@ Two separate causes. First, the release tooling treats "the reviewed commit is m
 ## Notes
 
 - Decision: 2026-12-01, mgd43b: "Yes, file them" (the three release-process fixes found while releasing 0.1.2).
+- Built: https://github.com/mgd43b/plotroom/pull/303
