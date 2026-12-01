@@ -137,7 +137,8 @@ Before either lane has opened a PR, the orchestrator's `next()` has the collisio
 ```
 
 You settle it, the orchestrator records your words, and the tests lane steps back. The overlap
-clears on its own, and the next `next()` returns `"items": []`.
+clears on its own, and the next `next()` returns `{"cursor": 8, "items": []}`. In these short
+lines, `→` shows the result's `data`, except for the refusal at the end.
 
 ```text
 orchestrator  decide(who="maintainer", exact_words="api owns user.json; tests waits for it",
@@ -147,13 +148,13 @@ orchestrator  decide(who="maintainer", exact_words="api owns user.json; tests wa
 tests         release(lane="tests", globs=["tests/fixtures/user.json"], request_id="release-tests")
 ```
 
-Later the tests worker needs an answer. The orchestrator is blocked in `wait(cursor=9)`, and it
-wakes the moment the worker asks:
+Later the tests worker needs an answer. The orchestrator is blocked in `wait`, passing the cursor from
+its last `next()`, and it wakes the moment the worker asks:
 
 ```text
 tests         lane_update(lane="tests", waiting_on="orchestrator", request_id="ask-orch")
-orchestrator  wait(cursor=9) → {"cursor": 10, "item": {"kind": "lane_waiting", "subject_ref": "tests",
-                                 "suggested_actions": ["Reply to the worker"]}}
+orchestrator  wait(cursor=8, timeout=30) → {"cursor": 9, "item": {"kind": "lane_waiting", "subject_ref": "tests",
+                                            "suggested_actions": ["Reply to the worker"]}}
 ```
 
 If nothing changes before the timeout, `wait` returns `"item": null` and a cursor to pass to the
@@ -164,8 +165,8 @@ Then the orchestrator's chat compacts. A fresh one recovers the lane and your ex
 ```text
 orchestrator  snapshot(lane="tests") → {"id": "tests", "branch": "test/user-fixtures", "work_items": ["#13"],
                                         "state": "active", "waiting_on": "orchestrator", "pr": null}
-orchestrator  decisions()            → [{"who": "maintainer", "exact_words": "api owns user.json; tests waits for it",
-                                         "where_ref": {"kind": "chat", "ref": "fixture-chat-1"}, "governs": ["#13"]}]
+orchestrator  decisions()            → {"decisions": [{"who": "maintainer", "exact_words": "api owns user.json; tests waits for it",
+                                        "where_ref": {"kind": "chat", "ref": "fixture-chat-1"}, "governs": ["#13"]}]}
 ```
 
 And a worker can't take the orchestrator's job:
@@ -192,7 +193,8 @@ has it.
 uv tool install --python 3.14 --managed-python plotroom
 ```
 
-Or run it without installing, with `uvx --python 3.14 --managed-python plotroom <command>`. If
+Or run it without installing: write `uvx --python 3.14 --managed-python plotroom` wherever the
+steps below say `plotroom`, including in the client snippets. If
 uv already has an older Python 3.14, `uv python install 3.14 --upgrade` gets the latest patch
 release.
 
@@ -230,7 +232,7 @@ Each command prints `{"token_id": "…", "token": "…"}` once. Plotroom saves t
 **5. Connect Claude Code.** In the session's working directory, run:
 
 ```sh
-claude mcp add plotroom -- plotroom connect --stdio --existing-local --token-id <orchestrator-token-id>
+claude mcp add plotroom -- plotroom connect --stdio --existing-local --token-id ORCHESTRATOR_TOKEN_ID
 ```
 
 **6. Connect Codex.** Add this to `~/.codex/config.toml`:
@@ -238,7 +240,7 @@ claude mcp add plotroom -- plotroom connect --stdio --existing-local --token-id 
 ```toml
 [mcp_servers.plotroom]
 command = "plotroom"
-args = ["connect", "--stdio", "--existing-local", "--token-id", "<codex-1-token-id>"]
+args = ["connect", "--stdio", "--existing-local", "--token-id", "CODEX_1_TOKEN_ID"]
 default_tools_approval_mode = "approve"
 ```
 
@@ -252,7 +254,7 @@ approval_mode = "approve"
 ```
 
 To start a second Codex worker with its own token, override the arguments when you launch it:
-`codex -c 'mcp_servers.plotroom.args=["connect", "--stdio", "--existing-local", "--token-id", "<id>"]'`.
+`codex -c 'mcp_servers.plotroom.args=["connect", "--stdio", "--existing-local", "--token-id", "TOKEN_ID"]'`.
 
 **7. Check it.** Ask each session to call `snapshot`. `data.project` should be `myapp`.
 
@@ -299,7 +301,7 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
 - **Over a Switchboard relay**, for workers that talk through one: `plotroom bridge`. See
   [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
-- **`plotroom watch --existing-local --token-id <id>`** waits for the next board change you can
+- **`plotroom watch --existing-local --token-id TOKEN_ID`** waits for the next board change you can
   see and prints it. It's a way for a session to sleep until there is something to do.
 
 ## Status
