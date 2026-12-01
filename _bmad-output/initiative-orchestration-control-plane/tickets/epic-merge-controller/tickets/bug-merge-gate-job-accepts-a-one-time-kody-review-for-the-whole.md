@@ -9,7 +9,7 @@ hitl: true
 risk: medium
 tracker_id: "286"
 remote: "https://github.com/mgd43b/plotroom/issues/286"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Merge gate job accepts a one-time Kody review for the whole PR
@@ -31,3 +31,5 @@ Verify: Fixture tests show a reviewed commit followed by unreviewed ones passes,
 - Decision: 2026-11-30, mgd43b in the batch 1 lane: "we should fix this", then "start a session", and that this repository should work the same way as another of their repositories, which requires a Merge gate job instead of the Kody check.
 - Post-merge for mgd43b: in main's required checks, replace 'Kody Code Review' with 'Merge gate'.
 - Decision: 2026-11-30, scope widened to match the owner's ask that this repository work like their other one: the PR also adds `.github/rulesets/main.json` (required checks "Merge gate" and both Python checks, no Kody check, no bypass user id in the public file) and `docs/auto-merge.md`. Applying the ruleset on GitHub stays with mgd43b.
+- Built: https://github.com/mgd43b/plotroom/pull/287
+- Verified 2026-11-30: the Merge gate check passed on #287's final head aa155bd7, which carries no Kody check (a PR pushed after Kody's review). Ruleset 28446643 was then updated from `.github/rulesets/main.json` and made active, and the classic protection on main was removed, on mgd43b's approval.
