@@ -2,10 +2,12 @@ import asyncio
 import hashlib
 import importlib
 import json
+import re
 import subprocess
 import sys
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -184,7 +186,48 @@ def test_integrated_result_requires_each_included_witness_and_reports_its_scope(
     if fault == "archive":
         assert "HTTP 403 at GraphQL review threads for PR #2" in captured.err
     if fault and fault.endswith("-timeout"):
-        assert "FAILED (TimeoutError)" in captured.err
+        assert "FAILED (TimeoutError" in captured.err
+
+
+def test_integrated_failure_names_the_failing_site_without_provider_data(
+    acceptance: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    archive: Any = importlib.import_module(acceptance.archived_checks.__module__)
+    path = tmp_path / "fixture-token"
+
+    async def failing_archive(_tag: str, _token_file: Path) -> None:
+        # A failure inside the witness chains to an exception that carries provider data.
+        try:
+            raise KeyError("provider-secret-payload")
+        except KeyError:
+            archive.verify_events([])
+
+    async def quiet(_tag: str, _token_file: Path, _report: Callable[[str], None]) -> None:
+        return None
+
+    def compose(_tag: str, *, stage_timer: Callable[[bool], None]) -> None:
+        stage_timer(False)
+
+    monkeypatch.setattr(acceptance, "local_checks", lambda: None)
+    monkeypatch.setattr(acceptance, "compose_checks", compose)
+    monkeypatch.setattr(acceptance, "archived_file_checks", failing_archive)
+    monkeypatch.setattr(acceptance, "verify_published", quiet)
+    assert (
+        acceptance.main(
+            ["--verify-integrated", "--image-tag", "fixture", "--token-file", str(path)]
+        )
+        == 1
+    )
+    error = capsys.readouterr().err
+    assert re.search(
+        r"Archived GitHub terminal facts FAILED \(ValueError at deploy/epic_two_archived\.py:\d+\)\.",
+        error,
+    )
+    assert "provider-secret-payload" not in error
+    assert acceptance.failure_site(RuntimeError("raised outside the repository")) == ""
 
 
 @pytest.mark.parametrize(
@@ -400,7 +443,9 @@ def test_archive_graphql_query_is_bound_to_the_fixture(acceptance: Any) -> None:
         ("replay_event", "^$", [[1, 2], [4, 5], [2]]),
         ("moved", "archived pull #4 did not match its pin", [[1, 2]]),
         ("missing", "archived pull roster changed", [[1, 2]]),
-        ("extra", "archived pull roster changed", [[1, 2]]),
+        ("extra", None, [[1, 2], [4, 5], [2]]),
+        ("aged", None, [[1, 2], [4, 5], [2]]),
+        ("merger", "archived pull #1 merge record did not match its pin", [[1, 2], [4, 5], [2]]),
         ("incomplete", "incomplete or unexpected detail attempt", [[1, 2], [4, 5]]),
         ("skipped", "incomplete or unexpected detail attempt", [[1, 2], []]),
         ("uncommitted", "archived pull poll did not commit", [[1, 2], []]),
@@ -418,7 +463,11 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
     monkeypatch.delenv(github_secret_name(archive.PROJECT), raising=False)
     repo: str = archive.REPO
     main = "a" * 40
-    now = "2026-11-22T10:00:00Z"
+    # The daemon reads a merger only for a pull request updated inside its backfill window, so
+    # the fixture's update time is relative to the real clock. "aged" falls outside the window.
+    instant = datetime.now(UTC) - (timedelta(days=60) if fault == "aged" else timedelta())
+    now = instant.strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged_at = archive.MERGED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
     pulls: dict[int, dict[str, Any]] = {}
     for number, branch, head in (
         (1, archive.MERGED_BRANCH, archive.MERGED_HEAD),
@@ -430,7 +479,7 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
             "number": number,
             "state": "closed",
             "updated_at": now,
-            "merged_at": now if number == 1 else None,
+            "merged_at": merged_at if number == 1 else None,
             "merge_commit_sha": archive.MERGED_COMMIT if number == 1 else None,
             "head": {"ref": branch, "sha": head, "repo": {"full_name": repo}},
             "base": {"ref": "main", "sha": main},
@@ -441,7 +490,9 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
     if fault == "missing":
         del pulls[5]
     if fault == "extra":
-        pulls[6] = {**pulls[5], "number": 6}
+        # Another lane's disposable pull request in the shared fixture repository: the witness
+        # never reads it. It is absent from the daemon's view, so no read for it is answered.
+        pulls[8] = {**pulls[5], "number": 8, "head": {**pulls[5]["head"], "sha": "c" * 40}}
 
     checks = [
         {
@@ -502,10 +553,10 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
                 "repository": {"nameWithOwner": repo},
                 "merged": True,
                 "state": "MERGED",
-                "mergedAt": now,
+                "mergedAt": merged_at,
                 "headRefOid": pulls[number]["head"]["sha"],
                 "mergeCommit": {"oid": archive.MERGED_COMMIT},
-                "mergedBy": {"login": "fixture-merger"},
+                "mergedBy": {"login": "someone-else" if fault == "merger" else archive.MERGED_BY},
                 "autoMergeTimeline": {"nodes": []},
             }
             graph: dict[str, Any] = {
