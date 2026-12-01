@@ -601,6 +601,7 @@ class Daemon:
                 ci_workflow=github.merge_gate_policy.ci_workflow,
             )
             project.ledger.confirm_merge_gate = details.confirm_gate
+            project.ledger.read_pull_head = details.read_pull_head
             inputs.append(partial(poller.run, details.poll))
             if remote_tree is not None:
                 tree, installation = remote_tree

@@ -41,6 +41,7 @@ from plotroom.core.github import (
     save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
+from plotroom.core.lanes import HeadMismatch
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, GateVerdict, evaluate_gate
@@ -133,6 +134,8 @@ class Ledger:
         self.confirm_merge_gate: Callable[[GateSnapshot], Awaitable[GateSnapshot | None]] | None = (
             None
         )
+        # The head GitHub reports for an open PR now, or None when it cannot say.
+        self.read_pull_head: Callable[[int, str], Awaitable[str | None]] | None = None
         self._fixture_merge_enabled = fixture_merge_enabled
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
@@ -622,9 +625,27 @@ class Ledger:
                 if replay is None:
                     raise
                 return replay
-        committed = await self._writer.submit(in_transaction)
+        try:
+            committed = await self._writer.submit(in_transaction)
+        except HeadMismatch as mismatch:
+            raise await self._explain_head_mismatch(mismatch) from None
         assert committed is not None
         return committed
+
+    async def _explain_head_mismatch(self, mismatch: HeadMismatch) -> LedgerError:
+        """Add to the refusal what a fresh read of the PR confirms; say nothing it does not."""
+        read = self.read_pull_head
+        try:
+            current = await read(mismatch.pr, mismatch.given) if read is not None else None
+        except Exception:
+            current = None
+        if current is None:
+            return LedgerError("conflict", mismatch.message)
+        if current == mismatch.given:
+            note = "GitHub has the given head, so the projection is behind; retry after a poll"
+        else:
+            note = f"GitHub's head for the PR is {current}, so the given head is not its head"
+        return LedgerError("conflict", f"{mismatch.message}; {note}")
 
     async def head_seq(self) -> int:
         """The last allocated ``seq``. Reads committed state, not through the writer."""

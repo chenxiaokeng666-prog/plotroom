@@ -58,6 +58,7 @@ from plotroom.core.github import (
     apply_ask_comment_history,
     apply_comments,
     apply_merge_sha_backfill,
+    valid_git_sha,
 )
 from plotroom.core.github_projection import (
     ASK_COMMENT_HISTORY,
@@ -112,10 +113,13 @@ from plotroom.ports.clock import Clock
 log = logging.getLogger("plotroom.github")
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
-MAX_MERGE_SHA_READS = 2
+MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
 MAX_LOG_ATTEMPTS = 3  # reads of one failing job's log per daemon run
 KODUS_REVIEW_READ_TIMEOUT = 5.0
 MERGE_SHA_READ_TIMEOUT = 3
+MIN_MERGE_SHA_READ = 0.2
+PULL_HEAD_CACHE_SECONDS = 10
+PULL_HEAD_READ_TIMEOUT = 5
 _READ_ERRORS = (
     GitHubUnavailable,
     httpx.RequestError,
@@ -172,6 +176,8 @@ class GitHubDetailPoller:
         # An entry goes only when that resource is read again and comes back clean (or fails).
         self._unreadable: dict[tuple[str, str], str] = {}
         self._junit_offset = 0
+        # (PR, head asked about) -> (when its last read began, that read)
+        self._pull_head_reads: dict[tuple[int, str], tuple[float, asyncio.Task[str | None]]] = {}
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -193,6 +199,51 @@ class GitHubDetailPoller:
             TypeError,
             OverflowError,
         ):
+            return None
+
+    async def read_pull_head(self, number: int, given: str) -> str | None:
+        """The head GitHub reports for an open PR right now; None when it cannot say.
+
+        Reads are throttled per PR and given head, so a retry loop with one head does not hammer
+        GitHub, while a newly pushed head always gets its own read. Inside the window a repeat
+        gets None, which asserts nothing, rather than a head that may no longer be current.
+        Callers with the same head that arrive while a read is under way share it.
+        """
+        key = (number, given)
+        seen = self._pull_head_reads.get(key)
+        if seen is not None:
+            started, task = seen
+            if not task.done():
+                return await asyncio.shield(task)
+            if monotonic() - started < PULL_HEAD_CACHE_SECONDS:
+                return None
+        now = monotonic()
+        self._pull_head_reads = {
+            known: (began, read)
+            for known, (began, read) in self._pull_head_reads.items()
+            if not read.done() or now - began < PULL_HEAD_CACHE_SECONDS
+        }
+        task = asyncio.create_task(self._read_pull_head(number))
+        self._pull_head_reads[key] = (now, task)
+        return await asyncio.shield(task)
+
+    async def _read_pull_head(self, number: int) -> str | None:
+        try:
+            async with (
+                asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
+                repository_client(self.credential) as client,
+            ):
+                if await self.cooling_down():
+                    return None
+                current = obj(
+                    await self.api.get(client, await self.credential.token(), f"/pulls/{number}")
+                )
+                head = string(obj(current["head"])["sha"])
+                return head if current["state"] == "open" and valid_git_sha(head) else None
+        except GitHubRateLimited as exc:
+            await self.record_rate_limit(exc)
+            return None
+        except (*_READ_ERRORS, TimeoutError):
             return None
 
     async def read_gate_snapshot(
@@ -402,14 +453,17 @@ class GitHubDetailPoller:
 
     async def _backfill_merge_shas(self, client: httpx.AsyncClient, token: str) -> None:
         as_of = format_time(self.clock.now())
-        timeout = min(
-            MERGE_SHA_READ_TIMEOUT,
-            self.ledger.merge_gate_policy.max_age.total_seconds() / (4 * MAX_MERGE_SHA_READS),
-        )
+        # The reads share an eighth of the evidence window, so a long history cannot make the
+        # next poll late; whatever the window leaves is read on the next poll.
+        deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 8
         pending = await self.ledger.github_pending_merge_shas(
             self.api.repository, as_of, MAX_MERGE_SHA_READS
         )
         for pull in pending:
+            remaining = deadline - monotonic()
+            if remaining < MIN_MERGE_SHA_READ:
+                break  # too little left for a read to finish, which would only count as a try
+            timeout = min(MERGE_SHA_READ_TIMEOUT, remaining)
             record = None
             rate_limit = None
             conclusive = True  # False when the failure says nothing about this PR

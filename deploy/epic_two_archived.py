@@ -31,7 +31,6 @@ import httpx
 from plotroom.adapters.github import GitHubPoller, github_secret_name
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import PULL_MERGE_SHA_QUERY, REVIEW_THREADS_QUERY
-from plotroom.adapters.store_sqlite.github_sql import MERGER_BACKFILL_WINDOW
 from plotroom.app.config import load_config
 from plotroom.app.serve import Daemon
 from plotroom.core.events import Event
@@ -46,7 +45,6 @@ MERGED_BRANCH = "plotroom-fixture/45845942573"
 MERGED_COMMIT = "9a6ce8a89a15046c18dbfa5d7d2af88bb0edbc14"
 MERGED_AT = datetime(2026, 11, 26, 15, 9, 3, tzinfo=UTC)
 MERGED_BY = "mgd43b"
-MERGER_WINDOW_MARGIN = timedelta(hours=1)
 REVIEW_HEAD = "3b130ec9573e8ac6829bc81af85c346fb79bdeb8"
 REVIEW_BRANCH = "plotroom-33/acceptance-20261126"
 THREAD = "PRRT_kwDOV88CwM68exro"
@@ -593,10 +591,8 @@ async def verify_merge_record(ledger: Ledger) -> None:
     """Check the archived merged pull request's merge record (#279).
 
     The merge time comes with the pull request listing, so it is always pinned. The merger and
-    the auto-merge fields come from one extra read that the daemon makes only for a pull request
-    updated within ``MERGER_BACKFILL_WINDOW``. The archived pull request ages out of that window,
-    so the witness expects the read while the window is surely open, accepts the pinned record or
-    none while it is surely closed, and checks neither in the hour around the edge.
+    the auto-merge fields come from one extra read that the daemon makes for every merged pull
+    request without them, however old (#307), so the witness always expects the pinned record.
     """
     merged = await ledger.pull_request(REPO, 1)
     reviewed = await ledger.pull_request(REPO, 2)
@@ -608,15 +604,8 @@ async def verify_merge_record(ledger: Ledger) -> None:
     assert (reviewed.merged_at, reviewed.merged_by) == (None, None), (
         "archived pull #2 unexpectedly has a merge record"
     )
-    edge = datetime.now(UTC) - MERGER_BACKFILL_WINDOW
-    updated = datetime.fromisoformat(merged.updated_at)
     fields = (merged.merged_by, merged.auto_merge_armed, merged.auto_merge_by, merged.auto_merge_at)
-    if updated >= edge + MERGER_WINDOW_MARGIN:
-        assert fields == (MERGED_BY, False, None, None), error
-    elif updated < edge - MERGER_WINDOW_MARGIN:
-        # Outside the window the merger is read only if the listing lacked the merge commit, and
-        # then the read fills the whole record. Either the complete pin or no record is correct.
-        assert fields in ((MERGED_BY, False, None, None), (None, None, None, None)), error
+    assert fields == (MERGED_BY, False, None, None), error
 
 
 async def verify_projection(ledger: Ledger) -> None:

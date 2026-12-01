@@ -3,7 +3,8 @@
 The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
-with `lane_start`. Workers `claim` the paths they plan to change, with a reason. Overlapping
+with `lane_start`. A worker has one lane at a time, and `lane_archive` ends it and frees the
+worker for the next. Workers `claim` the paths they plan to change, with a reason. Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
 work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
 waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
@@ -20,7 +21,12 @@ the owning worker, or to the orchestrator for a PR no lane owns. During a deploy
 advice: it does not stop anyone from merging outside the gate.
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
-failing jobs with log excerpts, and `ci_log` pages through each job's kept log.
+failing jobs. A job with a kept log gives its failing step, and, when it has no test evidence of
+its own, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
+it. When every listed job's log shows when it failed, the item names a `root_cause`: the job that
+failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
+Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
+step; every page also gives `step_offset` and `failure_offset` to page from there.
 
 **Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
 head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`

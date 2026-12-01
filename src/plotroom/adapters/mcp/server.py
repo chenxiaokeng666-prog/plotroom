@@ -27,6 +27,7 @@ from plotroom.core.outbox import lease_request_id
 from plotroom.core.roles import Identity
 from plotroom.core.snapshot import (
     DEFAULT_SNAPSHOT_BUDGET,
+    LOG_STARTS,
     render_claims,
     render_job_log,
     render_next,
@@ -396,17 +397,26 @@ def build_app(
 
     @server.tool()
     async def ci_log(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request], job: int, offset: int = 0
+        ctx: Context[Any, Request], job: int, offset: int = 0, at: str = "start"
     ) -> dict[str, Any]:
-        """Read a failing main CI job's kept log by line offset, as the red-main item names it."""
+        """Read a failing main CI job's kept log, as the red-main item names it.
+
+        Pages start at the log's first line or at `offset`. With at="failure" the page starts at
+        the failing step's first error line, and at="step" at the failing step. Every page also
+        gives step_offset and failure_offset when the log shows them, to page from there.
+        """
         try:
             caller = board_access(ctx)
             if not 0 <= offset <= 2**63 - 1:
                 return err("invalid", "offset must be a nonnegative integer")
+            if at not in LOG_STARTS:
+                return err("invalid", "at must be start, step or failure")
+            if at != "start" and offset:
+                return err("invalid", "use either offset or at, not both")
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
             log = await caller.ledger.read_job_log(caller.identity.role, job)
-            return ok(render_job_log(log, offset, next_budget))
+            return ok(render_job_log(log, offset, next_budget, at=at))
         except LedgerError as exc:
             return err(exc.code, exc.message)
 

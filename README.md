@@ -89,7 +89,8 @@ plotroom serve
 ```
 
 **4. Issue a token for each role.** Each command prints `{"token_id": "…", "token": "…"}` once,
-and saves the bearer in `~/.config/plotroom/tokens.json` for local clients. Clients only need the
+and saves the bearer in `~/.config/plotroom/tokens.json` for local clients. That path is fixed, so
+every client on this machine finds it, and `--no-local` skips the file. Clients only need the
 `token_id`.
 
 ```sh
@@ -118,21 +119,64 @@ default_tools_approval_mode = "approve"
 **7. Check it.** Ask each session to call `snapshot`. `data.project` should be `myapp`.
 
 <details>
-<summary><strong>More setup detail</strong>: ports, uvx, per-tool approval, a second Codex worker, the <code>connect</code> flags</summary>
+<summary><strong>More setup detail</strong>: ports, GitHub token, uvx, per-tool approval, a second Codex worker, lanes, the <code>connect</code> flags</summary>
 
 - **Port.** To change it, set `port` at the top of the config. `port = 0` picks a free one, and
   local clients still find it. The ledger goes in `~/.local/share/plotroom`.
-- **GitHub reads**, which `merge_gate`, `prs`, checklists and goals need, are set up in
+- **GitHub reads**, which `merge_gate`, `prs`, checklists and goals need, come from a token the
+  daemon reads from `PLOTROOM_<PROJECT>_GITHUB_TOKEN` (for project `myapp`, `PLOTROOM_MYAPP_GITHUB_TOKEN`)
+  or a `token_file`. A private repository needs a classic token (the `repo` scope) or a GitHub
+  App. A fine-grained token cannot read a private repository's check runs, and `merge_gate` then
+  answers `checks_unreadable`. A GitHub App needs read access to Actions, Checks, Commit
+  statuses, Contents, Deployments, Issues and Pull requests. Add the repository to the project in
+  `config.toml`:
+
+  ```toml
+  [projects.myapp.github]
+  repository = "owner/repository"
+  ```
+
+  The first poll reads every pull request page, 100 per request, so a repository with 800 pull
+  requests takes 8 requests and the poll lasts as long as they do. Every daemon start repeats that
+  full pass once, so a restart refreshes every open pull request. `snapshot().github.backfill`
+  shows the pass while it runs. More in
   [Features and configuration](docs/features.md#local-github-reads).
 - **Without installing.** Write `uvx --python 3.14 --managed-python plotroom` wherever the steps
   say `plotroom`, including in the client snippets. If uv already has an older Python 3.14,
   `uv python install 3.14 --upgrade` gets the latest patch release.
 - **Codex approval, one tool at a time.** Instead of `default_tools_approval_mode`, give each tool
   its own table. Without either, `codex exec` refuses every call with `MCP tool call requires
-  approval, but approval policy is never`.
+  approval, but approval policy is never`. This is a complete worker configuration, with the
+  tools a worker uses:
 
   ```toml
+  [mcp_servers.plotroom]
+  command = "plotroom"
+  args = ["connect", "--stdio", "--existing-local", "--token-id", "CODEX_1_TOKEN_ID"]
+
+  [mcp_servers.plotroom.tools.snapshot]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.next]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.wait]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.ack]
+  approval_mode = "approve"
   [mcp_servers.plotroom.tools.claim]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.release]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.claims]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.overlaps]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.lane_update]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.lane_ready]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.checklist_done]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.run_report]
   approval_mode = "approve"
   ```
 
@@ -140,9 +184,19 @@ default_tools_approval_mode = "approve"
   `codex -c 'mcp_servers.plotroom.args=["connect", "--stdio", "--existing-local", "--token-id", "TOKEN_ID"]'`.
 - **One directory per Claude session.** A second Claude session started in the same directory
   would connect with the first one's role.
+- **One lane per worker.** The orchestrator starts a lane for a worker with `lane_start`, and a
+  worker has at most one at a time (a second start is refused with `worker already has a lane`).
+  `lane_ready` is refused unless Plotroom's GitHub projection shows the lane's PR open at exactly
+  that head, so call it after the push has shown up; the refusal names the head the projection
+  holds and says when GitHub confirms the projection is behind. A lane whose PR merged stays open
+  until its post-merge steps are recorded. `lane_archive` then ends it and frees the worker for the
+  next lane.
+- **Every role sees every tool.** Each call is checked against the caller's role, and anything
+  not allowed is refused with `forbidden`.
 - **`--existing-local`** connects only to a daemon that is already running on this machine, with a
   token stored locally. It never starts one, so start `plotroom serve` first. Without the flag,
-  `connect` starts a daemon on demand. The flag is not yet listed in `plotroom connect --help`.
+  `connect` starts a daemon on demand. `plotroom connect --help` and `plotroom watch --help`
+  list it.
 - **`--token-id`** picks the client's token. You can leave it out only when this data directory
   has a single local token.
 - If your client can't find `plotroom`, use the absolute path that `command -v plotroom` prints.
@@ -192,6 +246,21 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
   [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
 - **`plotroom watch --existing-local --token-id TOKEN_ID`** waits for the next board change you can
   see and prints it. It's a way for a session to sleep until there is something to do.
+- **`watcher_not_running`** is an item for the orchestrator when nobody is waiting (`wait`, or
+  `plotroom watch`, which calls it) for a role the project expects to be watched. By default
+  those roles are `orchestrator` and `clerk`. `watch` exits after it prints a change, so run it in
+  a loop to keep the item cleared. The item clears on the next tick after the wait begins. To
+  change which roles must be watched, set `watchers` in the project's table, such as
+  `watchers = ["orchestrator"]`, or `watchers = []` for none.
+
+  ```toml
+  [projects.myapp]
+  watchers = ["orchestrator"]
+  ```
+
+  ```sh
+  while true; do plotroom watch --existing-local --token-id ORCHESTRATOR_TOKEN_ID || sleep 5; done
+  ```
 
 </details>
 

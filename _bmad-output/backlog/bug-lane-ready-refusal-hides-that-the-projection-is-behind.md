@@ -56,3 +56,4 @@ Expected: the refusal names the head the projection holds for that PR and the pr
 ## Notes
 
 - Decision: 2026-12-01, the 0.1.2 trial findings, filed for mgd43b's go-ahead.
+- Built: https://github.com/mgd43b/plotroom/pull/309

@@ -473,8 +473,8 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
     monkeypatch.delenv(github_secret_name(archive.PROJECT), raising=False)
     repo: str = archive.REPO
     main = "a" * 40
-    # The daemon reads a merger only for a pull request updated inside its backfill window, so
-    # the fixture's update time is relative to the real clock. "aged" falls outside the window.
+    # The daemon reads a merger for every merged pull request without one, however old (#307).
+    # "aged" is an old pull request: it still gets its merger.
     instant = datetime.now(UTC) - (
         timedelta(days=60) if fault in ("aged", "aged_time") else timedelta()
     )
