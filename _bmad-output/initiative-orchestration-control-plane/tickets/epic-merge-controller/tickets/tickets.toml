@@ -287,3 +287,14 @@ after = [14]
 hitl = true
 risk = "medium"
 notes = ["Decision: 2026-11-30, mgd43b in the batch 1 lane: \"we should fix this\", then \"start a session\", and that this repository should work the same way as another of their repositories, which requires a Merge gate job instead of the Kody check.", "Post-merge for mgd43b: in main's required checks, replace 'Kody Code Review' with 'Merge gate'."]
+
+[[entry]]
+id = 26
+type = "bug"
+title = "Merge gate refuses Release Please PRs, which Kody never reviews"
+description = "Kody posts no review on a PR opened by Release Please through GitHub Actions, and did not answer '@kody start-review' on release PR #295, so the required Merge gate check cannot pass and the release PR needs the owner's ruleset bypass. Found releasing 0.1.2 (2026-12-01)."
+verify = "A Release Please PR that changes only the version files and the changelog can pass Merge gate without the owner's bypass, while any PR with other changes still needs a Kody review on one of its commits; or the evidence shows Kody can be made to review such PRs."
+covers = []
+after = [25]
+hitl = false
+risk = "medium"
