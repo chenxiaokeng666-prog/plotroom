@@ -53,10 +53,10 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `store_sqlite/github_sql.py` -- new ordering and end-state exclusion in `PENDING_MERGE_SHAS` -- newest first, exhausted rows leave the queue
-- [ ] `core/github.py` -- `MAX_MERGE_SHA_ATTEMPTS` and the end-state watermark in `apply_merge_sha_backfill` -- bounded retries with a recorded end state
-- [ ] `adapters/github/details.py` -- log the end state once, no payload -- operator sees why a PR stopped
-- [ ] `tests/test_merge_sha_backfill.py` -- one test per matrix row, using the existing fixture harness -- proves each behavior
+- [x] `store_sqlite/github_sql.py` -- new ordering and end-state exclusion in `PENDING_MERGE_SHAS` -- newest first, exhausted rows leave the queue
+- [x] `core/github.py` -- `MAX_MERGE_SHA_ATTEMPTS` and the end-state watermark in `apply_merge_sha_backfill` -- bounded retries with a recorded end state
+- [x] `adapters/github/details.py` -- log the end state once, no payload -- operator sees why a PR stopped
+- [x] `tests/test_merge_sha_backfill.py` -- one test per matrix row, using the existing fixture harness -- proves each behavior
 
 **Acceptance Criteria:**
 - Given many merged PRs missing merge commits, when one detail pass runs, then the newest PR has its merge commit filled.

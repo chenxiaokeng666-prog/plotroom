@@ -52,9 +52,9 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `core/merge_flakes.py` -- ignored-check skip and workflow-folder path skip -- stops the false candidate
-- [ ] `adapters/github/details.py` -- pass the configured ignored checks -- wires the config
-- [ ] `tests/test_merge_flakes.py` -- one test per matrix row, including the unchanged real-failure candidate -- proves both directions
+- [x] `core/merge_flakes.py` -- ignored-check skip and workflow-folder path skip -- stops the false candidate
+- [x] `adapters/github/details.py` -- pass the configured ignored checks -- wires the config
+- [x] `tests/test_merge_flakes.py` -- one test per matrix row, including the unchanged real-failure candidate -- proves both directions
 
 **Acceptance Criteria:**
 - Given a fixture policy job failing on an untouched workflow path, when the pull flakes are recorded, then no flake candidate opens, with or without the check in `ignore_checks`.

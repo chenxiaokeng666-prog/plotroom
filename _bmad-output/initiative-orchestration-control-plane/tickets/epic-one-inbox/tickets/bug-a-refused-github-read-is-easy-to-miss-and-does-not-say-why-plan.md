@@ -60,12 +60,12 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `adapters/github/__init__.py`, `read.py` -- add `GitHubRefused`, raise it for 401/403 -- carries status and endpoint to the poller
-- [ ] `adapters/github/details.py` -- record `refused` on the incomplete resource, log once per (resource, status), clear on success, update when the refusal changes -- makes the cause durable and visible
-- [ ] `adapters/github/app_credential.py` -- request `statuses: read` -- gate reads statuses
-- [ ] `core/github.py`, `store_sqlite/github_sql.py`, `core/snapshot.py` -- summarize refused resources in `snapshot().github.unreadable` -- names resource and reason
-- [ ] `core/merge_gate.py` -- reason messages say the credential cannot read the check runs or commit statuses (HTTP n) when a refusal is recorded -- tells the operator what to fix
-- [ ] tests -- one per matrix row; a gate test for both resources; an App-permissions assertion; a snapshot-budget test with many refused resources
+- [x] `adapters/github/__init__.py`, `read.py` -- add `GitHubRefused`, raise it for 401/403 -- carries status and endpoint to the poller
+- [x] `adapters/github/details.py` -- record `refused` on the incomplete resource, log once per (resource, status), clear on success, update when the refusal changes -- makes the cause durable and visible
+- [x] `adapters/github/app_credential.py` -- request `statuses: read` -- gate reads statuses
+- [x] `core/github.py`, `store_sqlite/github_sql.py`, `core/snapshot.py` -- summarize refused resources in `snapshot().github.unreadable` -- names resource and reason
+- [x] `core/merge_gate.py` -- reason messages say the credential cannot read the check runs or commit statuses (HTTP n) when a refusal is recorded -- tells the operator what to fix
+- [x] tests -- one per matrix row; a gate test for both resources; an App-permissions assertion; a snapshot-budget test with many refused resources
 
 **Acceptance Criteria:**
 - Given a fixture GitHub answering 403 for check runs, when the poller refreshes, then exactly one warning is logged per resource and status with endpoint, status and resource, and `snapshot().github` lists the unreadable resource with its status and reason.

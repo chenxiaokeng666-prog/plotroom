@@ -55,10 +55,10 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `adapters/github/pull_comparison.py` -- paginated file reads, `ComparisonUnreadable` causes, skip re-reads of deterministic failures for the same head and tip -- fixes the cap and the silent retry
-- [ ] `adapters/github/details.py` -- record, log once per cause, clear on success (reusing #271's mechanism) -- makes the cause visible
-- [ ] `core/merge_gate.py` -- cause in the `overlap_unreadable` message -- tells the operator why
-- [ ] tests -- one per matrix row with a fixture where main is 302 files past the merge base, including a head that moves during the read and then settles
+- [x] `adapters/github/pull_comparison.py` -- paginated file reads, `ComparisonUnreadable` causes, skip re-reads of deterministic failures for the same head and tip -- fixes the cap and the silent retry
+- [x] `adapters/github/details.py` -- record, log once per cause, clear on success (reusing #271's mechanism) -- makes the cause visible
+- [x] `core/merge_gate.py` -- cause in the `overlap_unreadable` message -- tells the operator why
+- [x] tests -- one per matrix row with a fixture where main is 302 files past the merge base, including a head that moves during the read and then settles
 
 **Acceptance Criteria:**
 - Given main is more than 300 changed files past the merge base, when the comparison is read, then `merge_gate` reaches an overlap verdict.
@@ -72,7 +72,7 @@ context: []
 - Page 1 keeps the existing `base_commit` check (`ValueError`); later pages skip it and are held to page 1's `(merge_base_commit, base_commit)` identity, which yields `moved` on disagreement. A wrong `merge_base_commit` on page 1 stays a plain `ValueError`, as before.
 - `files_cap` is raised when page 10 is still full; `not_ahead` when the first page's status is not `ahead`. Both are `STANDING_CAUSES`: with an incomplete `previous` carrying the cause and the same `head_sha` and `main_tip`, no request at all is made (not even the `/pulls` and `/branches` confirmations). `moved` is never standing.
 - Constants `UNREADABLE`, `COMPARISON_CAUSES` (cause text) and `recorded_unreadable()` live in `core/github_projection.py` beside `REFUSED`; `_rule_overlap` appends the cause text to every `overlap_unreadable` reason when one is recorded. A bare reason is unchanged.
-- `details.py` mirrors #271: `_unreadable` (keyed by `(resource, scope)` so each PR logs its own cause) and `_unreadable_this_pass`, pruned at the end of a clean pass; one warning per cause change; the entry is dropped on success or any other outcome. `_mark_incomplete` writes `unreadable: None` over a stale cause, and the `_READ_ERRORS` path treats a recorded cause like a recorded refusal so a later generic failure replaces it. An incomplete result also clears a stale `refused` attribute, since incomplete attributes merge into the row.
+- `details.py` mirrors #271: `_unreadable` (keyed by `(resource, scope)` so each PR logs its own cause) and pruned only when that comparison is read again and comes back clean (a review fix removed the per-pass set); one warning per cause change, logged after the row is written. `_mark_incomplete` writes `unreadable: None` over a stale cause, and the `_READ_ERRORS` path treats a recorded cause like a recorded refusal so a later generic failure replaces it. An incomplete result also clears a stale `refused` attribute, since incomplete attributes merge into the row.
 - Existing test change (the only one): the `cap` case of `test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence` in `tests/test_branch_updates.py` asserted that a 300-file page raises and that only page 1 is requested. Both facts are now intentionally different: it expects an incomplete result with cause `files_cap` after the bounded page reads. All other assertions are untouched.
 - Review fixes: (1) `_refresh` clears a stale `unreadable` next to a stale `refused` whenever an incomplete result does not carry its own, so the early bare incomplete return cannot leave a standing cause behind. (2) `_rule_overlap` names the cause only when the comparison itself is the reason (main fresh and complete, comparison fresh) and the recorded `head_sha` and `main_tip` match the pull and the current tip. (3) The `_unreadable` log state is no longer pruned per pass; an entry goes only when that comparison is read again and comes back clean (or fails), and a cause is marked logged only after its row is written (`write` now returns whether it wrote).
 - Not changed: the board's `github.unreadable` summary still lists refusals only; comparison causes appear in the gate reason and the log.
