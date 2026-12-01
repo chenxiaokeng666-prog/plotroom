@@ -14,13 +14,18 @@ merges. The state lives in the ledger, not in any chat, so it survives compactio
 new sessions.
 
 ```mermaid
-flowchart TB
+flowchart LR
     you(["You"]) -->|decisions, goals| orch
-    orch["Orchestrator · Claude Code"] <-->|MCP| ledger
-    w1["Worker · Claude Code"] <-->|MCP| ledger
-    w2["Worker · Codex"] <-->|MCP| ledger
-    github["GitHub: PRs, checks, CI, issues"] -->|polled| ledger
-    ledger[("Plotroom ledger: lanes, claims, next, merge gate")]
+    subgraph sessions ["Your coding sessions"]
+        orch["Orchestrator<br/>Claude Code"]
+        w1["Worker<br/>Claude Code"]
+        w2["Worker<br/>Codex"]
+    end
+    orch <-->|MCP| ledger
+    w1 <-->|MCP| ledger
+    w2 <-->|MCP| ledger
+    ledger[("Plotroom ledger<br/>lanes · claims · next · merge gate")]
+    github["GitHub<br/>PRs · checks · CI · issues"] -->|polled| ledger
 ```
 
 **[Quick start →](#quick-start)** · Runs locally with no accounts. GitHub reads are optional.
