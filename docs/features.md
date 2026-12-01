@@ -201,6 +201,9 @@ structured check annotations.
 See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
+This repository's own CI also accepts one Kody review for a whole PR through a `Merge gate`
+job; see [auto-merge and the Merge gate](auto-merge.md).
+
 ## Lane briefs
 
 The orchestrator can call `brief(work_item, worker)` for a configured worker.

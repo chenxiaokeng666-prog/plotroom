@@ -1,0 +1,95 @@
+name: Merge gate re-run
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && format('Merge gate re-run after CI run {0}', github.event.workflow_run.id)
+  || format('Merge gate re-run for #{0}', github.event.pull_request.number || github.event.check_run.pull_requests[0].number || github.event.workflow_run.pull_requests[0].number || '?') }}
+
+# What changes the answer of `Merge gate` (the last job of ci.yml, run per push) besides a push: a
+# pull request opened, edited or marked ready, a review, Kody's check finishing, and the end of a
+# CI run (a PR whose gate ran before Kody finished, or main's CI ending). Each re-runs only the
+# `Merge gate` job of the pull request's latest CI run, which reads the live state again, and only
+# when the rule would now pass, so it cannot loop (scripts/merge_gate_rerun.py). A CI run that is
+# still going is left alone: its gate job has not run yet and will read the state when it does.
+# A pull request with no CI run yet is skipped: its push starts one.
+#
+# The script is checked out from the default branch, and this workflow never uses
+# pull_request_target. For check_run and workflow_run this file also comes from the default
+# branch; for pull_request and pull_request_review GitHub uses the PR's own copy of the file.
+# A CI run of a pull request that succeeded needs no look (its gate passed), and a run of another
+# event on a branch has no pull request to look at. A check run that is not Kody's finishing with success or neutral changes nothing the gate reads
+# (it asks only for one such run on some commit), so the job's `if` skips it.
+#
+# Every run does the same idempotent thing and the gate reads the live state, so only the newest
+# run per pull request matters: `concurrency` keeps one group per pull request (one per head sha
+# for Kody's check, one for main's CI finishing) and the newest event's run replaces older ones.
+# An event that the job's `if` skips gets a group of its own, because a skipped run still joins
+# its group first and would otherwise cancel a real run and then do nothing itself.
+on:
+  pull_request:
+    types: [opened, reopened, edited, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  check_run:
+    types: [completed]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: >-
+    merge-gate-rerun-${{
+    github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && 'main-ci'
+    || github.event_name == 'workflow_run' && (github.event.workflow_run.event != 'pull_request' || github.event.workflow_run.conclusion == 'success') && format('skip-{0}', github.run_id)
+    || github.event_name == 'workflow_run' && format('sha-{0}', github.event.workflow_run.head_sha)
+    || github.event_name == 'check_run' && !(github.event.check_run.name == 'Kody Code Review' && (github.event.check_run.conclusion == 'success' || github.event.check_run.conclusion == 'neutral')) && format('skip-{0}', github.run_id)
+    || github.event_name == 'check_run' && format('sha-{0}', github.event.check_run.head_sha)
+    || format('pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
+
+jobs:
+  rerun:
+    name: Re-run the merge gate
+    # Skips the events that change nothing scripts/merge_gate.py reads; the concurrency group above
+    # has the same condition for check_run, so each skipped run has a group of its own.
+    if: >-
+      ${{ github.repository == 'mgd43b/plotroom' && !(
+      github.event_name == 'check_run' && !(github.event.check_run.name == 'Kody Code Review' && (github.event.check_run.conclusion == 'success' || github.event.check_run.conclusion == 'neutral'))
+      || github.event_name == 'workflow_run' && github.event.workflow_run.head_branch != 'main' && (github.event.workflow_run.event != 'pull_request' || github.event.workflow_run.conclusion == 'success')
+      || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+      || github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.full_name != github.repository
+      ) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Re-run the gate job of each affected pull request's latest CI run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_SHA: ${{ github.event.check_run.head_sha || github.event.workflow_run.head_sha }}
+          EVENT_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -uo pipefail
+          if [ ! -f scripts/merge_gate_rerun.py ]; then
+            echo "scripts/merge_gate_rerun.py is not on the default branch yet; nothing to do"
+            exit 0
+          fi
+          # A short sleep so a burst of events coalesces: the surviving run reads the state after
+          # the last of them.
+          sleep 20
+          if [ -n "$EVENT_PR" ]; then
+            python3 scripts/merge_gate_rerun.py --pr "$EVENT_PR"
+          elif [ "$EVENT_NAME" = workflow_run ] && [ "$EVENT_BRANCH" = main ]; then
+            python3 scripts/merge_gate_rerun.py --all-open
+          else
+            python3 scripts/merge_gate_rerun.py --sha "$EVENT_SHA"
+          fi
