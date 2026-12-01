@@ -9,8 +9,8 @@ route: full
 route_source: auto
 risk: low
 review: quick
-review_source: auto
-lenses_ran: []
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -42,7 +42,7 @@ context: ['AGENTS.md']
 
 - Given a 1,200-line fixture log, when `ci_log(at="failure")` is called, then the first page starts at the first error line; `at="step"` starts at the failing step.
 - Given `at` other than start with a nonzero `offset`, or an unknown `at`, then the call is refused as invalid. A log with no recognizable failure starts at `offset` whatever `at` says.
-- **Root cause (settled here):** among the listed jobs, the one whose first error line was logged earliest, named only when two or more jobs have a logged failure time and the earliest is strictly earlier. The item gets `root_cause: {job, name, failing_step, tests}`. Given a fixture run of 11 failing jobs, one failing first on a test, then the item names that job and test id and every listed job names its step.
+- **Root cause (settled here):** among the listed jobs, the one whose failing step's `##[error]` was logged earliest, named only when every listed job has a located failure with a logged time and the earliest is strictly earlier. Jobs beyond the ten listed have no kept log and are not compared. The item gets `root_cause: {job, name, failing_step, tests}`. Given a fixture run of 11 failing jobs, one failing first on a test, then the item names that job and test id and every listed job names its step.
 
 ## Implementation Notes
 
@@ -53,3 +53,11 @@ context: ['AGENTS.md']
 
 **Commands:**
 - `uv run pytest -q tests/test_main_red.py tests/test_transport_contract.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the lane.
+
+- medium, patched: `root_cause` named a job while a listed job had no kept log; every listed job must now have a located failure with a time; `test_no_root_cause_is_named_while_a_listed_job_has_no_located_failure`.
+- medium, patched: the time compared was the first error-looking line's, so noise could win; it is the failing step's `##[error]` time.
+- accepted, documented: "first failure" is a heuristic for a root cause; the field keeps the ticket's name, and the plan and `docs/tools.md` say how it is chosen and that jobs beyond the ten listed are not compared.

@@ -7,8 +7,9 @@ How to configure GitHub reads, the merge gate, lane briefs, post-merge checklist
 The daemon polls one GitHub repository per configured project. Use the existing
 `PLOTROOM_<PROJECT>_GITHUB_TOKEN` environment variable (the project ID in capitals, with
 hyphens as underscores, so `myapp` reads `PLOTROOM_MYAPP_GITHUB_TOKEN`) or configure `token_file`
-in the GitHub table. A private repository needs a classic personal access token (the `repo`
-scope) or a GitHub App, because a fine-grained token cannot read a private repository's check
+in the GitHub table. The token needs read access to Actions, Checks, Commit statuses, Contents,
+Deployments, Issues, and Pull requests. A private repository needs a classic personal access
+token (the `repo` scope) or a GitHub App, because a fine-grained token cannot read a private repository's check
 runs and `merge_gate` then refuses with `checks_unreadable`. A token without commit status read
 access leaves the gate refusing with `commit_statuses_unreadable`.
 `image_jobs` matches workflow job names exactly.
@@ -32,14 +33,16 @@ read, before the walk finishes.
 
 The first poll after every daemon start is the same full pass, because an incremental poll never
 reads a pull request nobody touched, and after downtime those rows are older than the merge gate
-accepts. Once it finishes, open pull requests have fresh evidence; later polls read only recent
-changes, with a full pass again every 60th poll.
+accepts. Once it finishes, the open pull requests' rows are fresh; the checks and review threads
+of up to 17 of them are then refreshed on each details pass, oldest first. Later polls read only
+recent changes, with a full pass again every 60th poll.
 
 Merge records (the merge commit and who merged) for pull requests merged before the daemon saw
-them arrive in the background, after each poll: up to 10 reads per poll, within a quarter of the
-gate's freshness window (twice `poll_seconds`), newest first. At the default 60-second poll that
-is at most 600 reads an hour, and a history of 760 merged pull requests finishes in about 76
-polls. A pull request that cannot be read after 5 attempts is skipped until it changes.
+them arrive in the background, after each poll: up to 10 reads per poll, within an eighth of the
+gate's freshness window (twice `poll_seconds`). Pull requests missing a merge commit go first,
+then ones not yet tried, newest first, then retries. At the default 60-second poll that is at
+most 600 reads an hour, and a history of 760 merged pull requests finishes in about 76 polls
+when every read succeeds. A pull request that cannot be read after 5 attempts is skipped until it changes.
 
 When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rate limit, such as
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
@@ -275,11 +278,12 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 ## Post-merge checklists
 
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its
-current head SHA before `lane_ready` can attach one. A `lane_ready` call for another head, another
-PR or a PR the projection has not seen yet is refused with `conflict`. The refusal gives the head the
-projection holds for that PR and when the projection was last current. It also says the projection is
-behind when a fresh read from GitHub shows the head you gave, so wait for the next poll and call
-again. If GitHub cannot be read, the refusal says nothing about why.
+current head SHA before `lane_ready` can attach one. A `lane_ready` call that does not match is
+refused with `conflict`. For the right PR at another head, the refusal gives the head the projection
+holds and when the projection was last current, and it says the projection is behind when a fresh
+read from GitHub shows the head you gave, so wait for the next poll and call again. If GitHub cannot
+be read, the refusal says nothing about why. For another PR, a closed PR or one the projection has
+not seen, it says what the projection holds instead.
 
 Pass `checklist` to `lane_ready` as an ordered array of records with `step`,
 `owner`, and `ref`. The named lane snapshot shows the declared version and

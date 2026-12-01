@@ -63,12 +63,12 @@ def log_excerpt(text: str) -> str:
     """Three lines from where the log shows the job failed, never its post-job cleanup.
 
     The failing step's first error line starts it. A log with no recognizable failure gives the
-    last lines before Actions' cleanup, or its first lines when the cleanup is all it holds.
+    last lines before Actions' cleanup; a log that is only cleanup gives nothing.
     """
-    failure = locate_failure(text)
     lines = log_lines(text)
+    failure = locate_failure(text)
     if failure is not None:
-        return excerpt("\n".join(lines[failure.line :]))
+        return excerpt("\n".join(lines[failure.line : failure.end]))
     if "Post job cleanup." in lines:
         lines = lines[: lines.index("Post job cleanup.")]
     return excerpt("\n".join(lines), tail=True)
@@ -177,7 +177,8 @@ def root_cause(
     """The job whose log shows the earliest failure, named only when it is unambiguous.
 
     The jobs of one run fail together, and the first to fail is the likeliest cause of the
-    others. It needs two failures with logged times, and a strictly earliest one.
+    others. Every listed job needs a located failure with a logged time (a job whose log is not
+    kept yet could have failed first), and the earliest must be strictly earliest.
     """
     found: list[tuple[Any, dict[str, Any], Failure]] = []
     for job, report in zip(jobs, reports, strict=True):
@@ -186,7 +187,7 @@ def root_cause(
         if failure is not None and failure.at is not None:
             found.append((failure.at, report, failure))
     found.sort(key=lambda entry: entry[0])
-    if len(found) < 2 or found[0][0] == found[1][0]:
+    if len(found) < 2 or len(found) != len(jobs) or found[0][0] == found[1][0]:
         return None
     _, report, failure = found[0]
     cause: dict[str, Any] = {"job": report["id"], "name": report["name"]}

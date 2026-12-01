@@ -21,9 +21,10 @@ the owning worker, or to the orchestrator for a PR no lane owns. During a deploy
 advice: it does not stop anyone from merging outside the gate.
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
-failing jobs. Each job gives its failing step and a three-line excerpt that starts at the first
-error line, not at Actions' cleanup after it, and the item names a `root_cause` job and its test
-ids when the logs show which job failed first. `ci_log(job)` pages through the job's kept log.
+failing jobs. A job with a kept log gives its failing step, and, when it has no test evidence of
+its own, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
+it. When every listed job's log shows when it failed, the item names a `root_cause`: the job that
+failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
 Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
 step; every page also gives `step_offset` and `failure_offset` to page from there.
 

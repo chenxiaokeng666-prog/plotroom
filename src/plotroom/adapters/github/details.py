@@ -117,6 +117,8 @@ MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
 MAX_LOG_ATTEMPTS = 3  # reads of one failing job's log per daemon run
 KODUS_REVIEW_READ_TIMEOUT = 5.0
 MERGE_SHA_READ_TIMEOUT = 3
+MIN_MERGE_SHA_READ = 0.2
+PULL_HEAD_CACHE_SECONDS = 10
 PULL_HEAD_READ_TIMEOUT = 5
 _READ_ERRORS = (
     GitHubUnavailable,
@@ -174,6 +176,7 @@ class GitHubDetailPoller:
         # An entry goes only when that resource is read again and comes back clean (or fails).
         self._unreadable: dict[tuple[str, str], str] = {}
         self._junit_offset = 0
+        self._pull_heads: dict[int, tuple[float, str | None]] = {}  # PR -> (when, head read)
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -198,7 +201,18 @@ class GitHubDetailPoller:
             return None
 
     async def read_pull_head(self, number: int) -> str | None:
-        """The head GitHub reports for an open PR right now; None when it cannot say."""
+        """The head GitHub reports for an open PR right now; None when it cannot say.
+
+        A caller retrying a refusal in a loop is answered from the last read for a few seconds.
+        """
+        seen = self._pull_heads.get(number)
+        if seen is not None and monotonic() - seen[0] < PULL_HEAD_CACHE_SECONDS:
+            return seen[1]
+        head = await self._read_pull_head(number)
+        self._pull_heads[number] = (monotonic(), head)
+        return head
+
+    async def _read_pull_head(self, number: int) -> str | None:
         try:
             async with (
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
@@ -424,16 +438,16 @@ class GitHubDetailPoller:
 
     async def _backfill_merge_shas(self, client: httpx.AsyncClient, token: str) -> None:
         as_of = format_time(self.clock.now())
-        # The reads share a quarter of the evidence window, so a long history cannot make the
+        # The reads share an eighth of the evidence window, so a long history cannot make the
         # next poll late; whatever the window leaves is read on the next poll.
-        deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
+        deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 8
         pending = await self.ledger.github_pending_merge_shas(
             self.api.repository, as_of, MAX_MERGE_SHA_READS
         )
         for pull in pending:
             remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
+            if remaining < MIN_MERGE_SHA_READ:
+                break  # too little left for a read to finish, which would only count as a try
             timeout = min(MERGE_SHA_READ_TIMEOUT, remaining)
             record = None
             rate_limit = None

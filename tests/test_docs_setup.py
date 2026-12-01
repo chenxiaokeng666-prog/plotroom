@@ -35,6 +35,29 @@ def test_the_connect_snippets_use_flags_the_parser_accepts() -> None:
         assert parsed.existing_local is True
 
 
+def test_every_toml_example_parses_and_the_watch_loop_uses_real_flags() -> None:
+    for block in blocks("toml"):
+        tomllib.loads(block)
+    for block in re.findall(r"```toml\n(.*?)```", DOCS, re.DOTALL):
+        if "[projects." in block:
+            tomllib.loads(block)
+    loops = [
+        line for block in blocks("sh") for line in block.splitlines() if "plotroom watch" in line
+    ]
+    assert loops
+    for line in loops:
+        command = re.search(r"plotroom (watch[^;|]*)", line)
+        assert command is not None
+        assert _parser().parse_args(shlex.split(command.group(1))).existing_local is True
+
+
+def test_the_goal_set_example_uses_the_tools_argument_names() -> None:
+    signature = re.search(r"async def goal_set\(.*?\) -> dict", SERVER, re.DOTALL)
+    assert signature is not None
+    assert all(name in signature.group(0) for name in ("name:", "text:", "request_id:"))
+    assert 'goal_set(name="milestone-1-owners", text=' in DOCS
+
+
 def test_the_codex_snippets_are_valid_toml_and_name_real_tools() -> None:
     tools = set(re.findall(r"@server\.tool\(\)\s+async def (\w+)", SERVER))
     tools |= set(re.findall(r'server\.tool\(name="(\w+)"\)', SERVER))

@@ -9,8 +9,8 @@ route: full
 route_source: auto
 risk: low
 review: quick
-review_source: auto
-lenses_ran: []
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -66,3 +66,10 @@ context: ['AGENTS.md']
 
 **Commands:**
 - `uv run pytest -q tests/test_docs_setup.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the lane.
+
+- medium, patched: the token permission list was removed from `docs/features.md`; it is back, with the private-repository rule beside it.
+- low, patched: not every example was parsed; every TOML block in the README and `docs/` now parses, the `plotroom watch` loop uses real flags, and the `goal_set` example's argument names are checked against the tool.

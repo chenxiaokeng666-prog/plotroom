@@ -198,3 +198,31 @@ async def test_the_daemon_says_nothing_when_the_pr_is_not_an_open_readable_head(
     board: Ledger, monkeypatch: pytest.MonkeyPatch, answer: httpx.Response
 ) -> None:
     assert await head_reader(board, monkeypatch, answer).read_pull_head(12) is None
+
+
+async def test_a_retry_loop_is_answered_from_the_last_read_for_a_few_seconds(
+    board: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        reads.append(1)
+        return httpx.Response(200, json=pull_json())
+
+    def client(_credential: object) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    monkeypatch.setattr(github_details, "repository_client", client)
+    poller = GitHubDetailPoller(
+        board,
+        FixedClock(),
+        GitHubReadClient("https://api.github.com", REPO),
+        LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+    )
+    now = [100.0]
+    monkeypatch.setattr(github_details, "monotonic", lambda: now[0])
+    assert [await poller.read_pull_head(12) for _ in range(3)] == [PUSHED] * 3
+    assert len(reads) == 1
+    now[0] += github_details.PULL_HEAD_CACHE_SECONDS + 1
+    assert await poller.read_pull_head(12) == PUSHED
+    assert len(reads) == 2

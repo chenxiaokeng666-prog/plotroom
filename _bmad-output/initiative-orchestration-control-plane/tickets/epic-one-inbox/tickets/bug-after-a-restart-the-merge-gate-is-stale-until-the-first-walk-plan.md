@@ -9,8 +9,8 @@ route: full
 route_source: auto
 risk: low
 review: quick
-review_source: auto
-lenses_ran: []
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -21,7 +21,7 @@ context: ['AGENTS.md']
 
 **Problem:** After a restart the merge gate calls open PRs `pr_stale` until the next scheduled full walk, and the merge-fact backfill reads two PRs per poll, so 760 merged PRs would take hours.
 
-**Approach:** The first poll of every process is a full walk, so each row is as fresh as that poll; the backfill reads up to ten PRs per poll within a quarter of the gate's freshness window.
+**Approach:** The first poll of every process is a full walk, so each row is as fresh as that poll; the backfill reads up to ten PRs per poll within an eighth of the gate's freshness window.
 
 ## Boundaries & Constraints
 
@@ -47,10 +47,20 @@ context: ['AGENTS.md']
 ## Implementation Notes
 
 - `checks_stale` after a restart is read from the code, not reproduced: the details pass that follows the first poll refreshes the active PRs' checks (oldest first, 17 a poll), so the evidence is fresh a pass later. The restart's full walk now delays that pass by the walk's length; the backfill no longer delays the next poll. No separate change was made for checks.
-- The backfill shares a quarter of `max_age` (half a poll interval) across its reads, as the job-log reads do; what the window leaves waits for the next poll.
+- The backfill shares an eighth of `max_age` (a quarter of a poll interval) across its reads, and no read starts with under 0.2 s left, because a clipped read only counts as a try. The job-log and Kodus reads each take their own quarter, so the three together stay under the window.
 - Changed from #281: the merger read no longer stops at PRs updated in the last 14 days, because #307's Verify line asks for older PRs' mergers and the bounded rate now finishes the history. Each PR still costs at most 5 reads. The one-line revert is the `merged_by IS NULL` condition in `PENDING_MERGE_SHAS`.
 
 ## Verification
 
 **Commands:**
 - `uv run pytest -q tests/test_github_first_walk.py tests/test_merge_sha_backfill.py tests/test_github.py tests/test_github_details.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the lane.
+
+- low, patched: a read clipped by a nearly spent deadline would only count as a try; no read starts with under 0.2 s left; `test_no_read_starts_when_too_little_of_the_window_is_left`.
+- medium, patched: the backfill, job-log and Kodus budgets could stack past the window; the backfill takes an eighth of it, so the three stay under it.
+- low, patched: an orphaned comment about the 14-day window is gone, and the docs now give the real read order and say the 76-poll figure assumes every read succeeds.
+- low, left: `github_pending_merge_shas` keeps its unused `as_of` argument, because it is part of the store port and removing it touches four files for no behavior.
+- low, patched: the docs said open pull requests have fresh evidence after the walk; they now say the rows are fresh and checks follow on the details pass, 17 PRs at a time.

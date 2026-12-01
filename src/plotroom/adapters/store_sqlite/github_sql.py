@@ -28,7 +28,6 @@ from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.merge_lane import owning_lane
 from plotroom.core.pulls import PullListing
 
-# Rows merged before the merger was recorded are read for it only while they are this recent.
 PULL = text(
     "SELECT * FROM github_pull_requests WHERE repository = :repository AND number = :number"
 )

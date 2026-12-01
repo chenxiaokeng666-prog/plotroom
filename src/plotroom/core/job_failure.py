@@ -15,6 +15,7 @@ from datetime import datetime
 STEP_WIDTH = 120
 MAX_TEST_IDS = 20
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?")
 _STEP = "##[group]Run "
 _GROUP_END = "##[endgroup]"
@@ -36,13 +37,15 @@ class Failure:
     """Where a job's log shows it failed, as indexes into the log's lines."""
 
     line: int  # the first error line
+    end: int  # the first line of Actions' post-job cleanup, or the log's length
     step: str | None = None  # the failing step as the log names it, "Run ..."
     step_line: int | None = None  # the line that opens that step
     tests: tuple[str, ...] = ()  # failing test ids the step's output lists
-    at: datetime | None = None  # when the first error line was logged
+    at: datetime | None = None  # when the step's failure was logged
 
 
 def _clean(line: str) -> tuple[str, datetime | None]:
+    line = _ANSI.sub("", line)
     match = _TIMESTAMP.match(line)
     if match is None:
         return line.strip(), None
@@ -63,7 +66,12 @@ def locate_failure(text: str) -> Failure | None:
     cleaned = [_clean(line) for line in text.splitlines()]
     texts = [line for line, _ in cleaned]
     end = next((i for i, line in enumerate(texts) if line == _CLEANUP), len(texts))
-    marker = next((i for i, line in enumerate(texts[:end]) if line.startswith(_ERROR)), None)
+    # The job fails at the last step that errors before the cleanup; an earlier ``##[error]`` can
+    # be an annotation or a step allowed to fail.
+    marker = next(
+        (i for i in range(end - 1, -1, -1) if texts[i].startswith(_ERROR)),
+        None,
+    )
     stop = marker if marker is not None else end - 1
     step_line = next(
         (i for i in range(min(stop, end - 1), -1, -1) if texts[i].startswith(_STEP)), None
@@ -96,4 +104,5 @@ def locate_failure(text: str) -> Failure | None:
         for pattern in _TEST_ID:
             if (found := pattern.match(texts[i])) and found.group(1) not in tests:
                 tests.append(found.group(1))
-    return Failure(line, step, step_line, tuple(tests[:MAX_TEST_IDS]), cleaned[line][1])
+    at = cleaned[marker][1] if marker is not None else cleaned[line][1]
+    return Failure(line, end, step, step_line, tuple(tests[:MAX_TEST_IDS]), at)

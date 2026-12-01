@@ -9,8 +9,8 @@ route: full
 route_source: auto
 risk: low
 review: quick
-review_source: auto
-lenses_ran: []
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -54,3 +54,10 @@ context: ['AGENTS.md']
 
 **Commands:**
 - `uv run pytest -q tests/test_lane_ready_projection.py tests/test_checklists.py tests/test_checklist_lifecycle.py tests/test_lanes.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the lane.
+
+- medium, patched: every refused `lane_ready` made a GitHub call, so a retry loop could spend the rate limit; the read is cached per PR for 10 seconds; `test_a_retry_loop_is_answered_from_the_last_read_for_a_few_seconds`.
+- low, patched: `docs/features.md` said every mismatch names the held head; only the same-PR case does, and the text now says what the other cases say.

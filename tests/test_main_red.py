@@ -779,3 +779,67 @@ async def test_the_eleven_job_item_still_renders_whole_in_the_default_next_budge
     finally:
         await ledger.stop()
         await store.close()
+
+
+def test_the_excerpt_stops_at_the_cleanup_even_when_the_error_is_the_last_line() -> None:
+    log = actions_log(
+        [("tool check", ["checking", "Found 3 errors."])],
+        error_at="Process completed with exit code 1.",
+    )
+    assert log_excerpt(log).splitlines() == [
+        "Found 3 errors.",
+        "##[error]Process completed with exit code 1.",
+    ]
+    bare = actions_log([("make", ["ok"])], error_at="Process completed with exit code 2.")
+    assert log_excerpt(bare) == "##[error]Process completed with exit code 2."
+    assert log_excerpt("Post job cleanup.\n[command]git config") == ""
+
+
+def test_the_failing_step_is_the_last_one_that_errors_not_an_earlier_annotation() -> None:
+    text = "\n".join(
+        [
+            "##[group]Run lint",
+            "##[endgroup]",
+            "##[error]lint.py:3 allowed to fail",
+            "##[group]Run uv run pytest",
+            "##[endgroup]",
+            "E   assert False",
+            "##[error]Process completed with exit code 1.",
+            "Post job cleanup.",
+        ]
+    )
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.step == "Run uv run pytest"
+    assert log_lines(text)[failure.line] == "E   assert False"
+
+
+def test_ansi_colors_do_not_hide_the_failure_or_reach_the_excerpt() -> None:
+    red = "\x1b[31m"
+    text = "\n".join(
+        [
+            "2026-11-30T11:00:00.1Z ##[group]Run uv run pytest",
+            "2026-11-30T11:00:00.1Z ##[endgroup]",
+            f"2026-11-30T11:00:00.2Z {red}FAILED\x1b[0m tests/test_x.py::test_y - boom",
+            f"2026-11-30T11:00:00.3Z {red}FAILED tests/test_x.py::test_z\x1b[0m",
+            "2026-11-30T11:00:00.4Z ##[error]Process completed with exit code 1.",
+        ]
+    )
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.tests == ("tests/test_x.py::test_y", "tests/test_x.py::test_z")
+    assert "\x1b" not in log_excerpt(text)
+
+
+def test_no_root_cause_is_named_while_a_listed_job_has_no_located_failure() -> None:
+    jobs = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}]
+    early = actions_log([("go", ["x"])], error_at="Process completed with exit code 1.", second=1)
+    late = actions_log([("go", ["x"])], error_at="Process completed with exit code 1.", second=9)
+    reports = [{"id": job["id"], "name": job["name"]} for job in jobs]
+    logs = {1: {"text": late}, 2: {"text": early}}  # job 3's log is not kept yet
+    assert root_cause(jobs, logs, reports) is None
+    assert root_cause(jobs[:2], logs, reports[:2]) == {
+        "job": 2,
+        "name": "b",
+        "failing_step": "Run go",
+    }
