@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: medium
 severity: P2
+tracker_id: "305"
+remote: "https://github.com/mgd43b/plotroom/issues/305"
+tracker_status: backlog
 ---
 
 # Red-main excerpts show post-job cleanup instead of the failure

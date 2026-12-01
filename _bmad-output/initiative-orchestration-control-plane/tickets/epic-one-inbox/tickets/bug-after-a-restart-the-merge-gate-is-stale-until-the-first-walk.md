@@ -8,6 +8,9 @@ after: [22]
 refined: false
 hitl: false
 risk: low
+tracker_id: "307"
+remote: "https://github.com/mgd43b/plotroom/issues/307"
+tracker_status: backlog
 ---
 
 # After a restart the merge gate is stale until the first walk, and old merge facts fill slowly

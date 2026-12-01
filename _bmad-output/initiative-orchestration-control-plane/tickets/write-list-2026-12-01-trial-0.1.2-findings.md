@@ -1,6 +1,6 @@
 # Write-list: findings from the 0.1.2 trial (branch tree/trial-0.1.2-findings)
 
-Status: HELD, waiting for mgd43b's go-ahead. Nothing below has been done on GitHub, except the two completions noted at the end.
+Status: PUBLISHED 2026-12-01 on mgd43b's go-ahead "Yes, publish": #305 (9.14), #306 (9.15), #307 (2.24) and #308 (backlog 3), with relations and the #110, #112 and #283 body edits, each checked on GitHub.
 
 Source: a rerun of the trial on 0.1.2 (the PyPI wheel) on a private repository, 2026-12-01.
 
