@@ -63,8 +63,9 @@ so a fresh chat picks up where the last one stopped.
 reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base
 freshness, overlaps and closing keywords, and can require a completed Kodus review. The verdict
 is advisory: a person or a clerk session does the merge. A refusal someone can act on goes to
-the owning worker, or to the orchestrator for a PR no lane owns. `freeze` and `unfreeze` hold
-every PR for a deploy window.
+the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
+`freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
+advice: it does not stop anyone from merging outside the gate.
 *On main, coming in the next release:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs with log excerpts, and `ci_log` pages through each job's kept log.
@@ -184,8 +185,8 @@ is safe. `claims(lane="api")` lists a lane's path claims.
 ## Quick start
 
 You need macOS or Linux, [uv](https://docs.astral.sh/uv/) 0.13.8 or newer, and Python 3.14.
-Plotroom needs SQLite 3.51.3 or newer, and `--managed-python` gives you a uv-managed Python that
-has it.
+Plotroom needs SQLite 3.51.3 or newer, or the patched 3.44.6 or 3.50.7 backports.
+`--managed-python` gives you a uv-managed Python that has a compatible SQLite.
 
 **1. Install.**
 
@@ -229,11 +230,16 @@ Each command prints `{"token_id": "…", "token": "…"}` once. Plotroom saves t
 `~/.config/plotroom/tokens.json` for local clients. Keep it private. Clients only need the
 `token_id`.
 
-**5. Connect Claude Code.** In the session's working directory, run:
+**5. Connect Claude Code.** In the session's working directory, run this with the `token_id`
+for that session's role:
 
 ```sh
 claude mcp add plotroom -- plotroom connect --stdio --existing-local --token-id ORCHESTRATOR_TOKEN_ID
 ```
+
+`claude mcp add` saves the entry for the directory it runs in. Give each Claude session its own
+working directory, such as its own worktree, and register that role's token there. A second
+session started in the same directory would connect with the first one's role.
 
 **6. Connect Codex.** Add this to `~/.codex/config.toml`:
 
@@ -346,6 +352,8 @@ verified.
 [GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.1
 [PyPI package]: https://pypi.org/project/plotroom/0.1.1/
 [GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1666102245
+
+<a id="track-openrouter-spend"></a>
 
 ## Documentation
 
