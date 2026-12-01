@@ -41,6 +41,11 @@ def _lane(row: Row[Any]) -> Lane:
     return Lane(**fields)
 
 
+async def all_lanes(connection: AsyncConnection) -> list[Lane]:
+    """Every lane in the table, archived ones included, in id order."""
+    return [_lane(row) for row in await connection.execute(text("SELECT * FROM lanes ORDER BY id"))]
+
+
 async def find_lane(connection: AsyncConnection, lane_id: str) -> Lane | None:
     row = (await connection.execute(_FIND, {"id": lane_id})).first()
     return None if row is None else _lane(row)

@@ -19,6 +19,7 @@ from plotroom.ports.search import SearchPage
 
 DEFAULT_SNAPSHOT_BUDGET = 2000
 MIN_BOARD_BUDGET = 256
+LOG_SEGMENT_WIDTH = 1000  # a longer log line is paged in segments of this many characters
 
 
 def estimate_tokens(text: str) -> int:
@@ -211,7 +212,11 @@ def render_pulls(
 
 def render_job_log(log: dict[str, Any], offset: int, budget: int) -> dict[str, Any]:
     """One budgeted page of a kept job log, by line offset."""
-    lines = str(log["text"]).splitlines()
+    lines = [
+        line[start : start + LOG_SEGMENT_WIDTH]
+        for line in str(log["text"]).splitlines()
+        for start in range(0, max(len(line), 1), LOG_SEGMENT_WIDTH)
+    ]
     data: dict[str, Any] = {
         "job": log["job"],
         "run": log.get("run"),

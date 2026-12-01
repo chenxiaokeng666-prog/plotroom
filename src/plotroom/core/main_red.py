@@ -1,8 +1,8 @@
 """One item when main's latest completed CI run goes red: the run, failing jobs, tests, excerpts.
 
-It builds on epic 4: the run comes from the same ``main_ci`` projection the merge gate reads, a
-failing job that the flake rules proved a flake is not reported, and the tests come from the
-check evidence (annotations or JUnit) the poller already keeps for the run's head.
+It builds on epic 4. The deciding run is the one the merge gate's main verdict names, so a red
+run whose failures are all proven flakes is not reported and an older red run still is. The tests
+come from the check evidence (annotations or JUnit) the poller already keeps for the run's head.
 """
 
 from __future__ import annotations
@@ -11,7 +11,14 @@ from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
-from plotroom.core.merge_flakes import FAILURES, main_check_is_flake
+from plotroom.core.merge_flakes import FAILURES
+from plotroom.core.merge_gate import (
+    GatePolicy,
+    GateSnapshot,
+    MainVerdict,
+    determine_main_verdict,
+    read_main_flakes,
+)
 from plotroom.core.next_items import ItemKind
 
 if TYPE_CHECKING:
@@ -40,7 +47,6 @@ EXCERPT_LINE_WIDTH = 200
 MAX_JOBS = 10
 MAX_TESTS_PER_JOB = 20
 MAX_LOG_CHARS = 256 * 1024
-_PENDING = {"cancelled", "skipped"}
 
 
 def excerpt(text: str, *, tail: bool = False) -> str:
@@ -50,44 +56,37 @@ def excerpt(text: str, *, tail: bool = False) -> str:
     return "\n".join(line[:EXCERPT_LINE_WIDTH] for line in chosen)
 
 
-def latest_red_run(main_ci: GitHubResource | None) -> GitHubRecord | None:
-    """The newest usable completed run, when it failed; None when it passed or is unreadable."""
-    if main_ci is None or not main_ci.complete:
-        return None
-    for run in main_ci.records:
-        if run.kind != "workflow_run" or run.fields.get("status") != "completed":
-            continue
-        conclusion = run.fields.get("conclusion")
-        if conclusion in _PENDING:
-            continue
-        return run if conclusion in {*FAILURES, "startup_failure"} else None
-    return None
-
-
-def run_is_green(main_ci: GitHubResource | None) -> bool:
-    if main_ci is None or not main_ci.complete:
-        return False
-    for run in main_ci.records:
-        if run.kind != "workflow_run" or run.fields.get("status") != "completed":
-            continue
-        if run.fields.get("conclusion") in _PENDING:
-            continue
-        return run.fields.get("conclusion") == "success"
-    return False
-
-
 def run_key(run: GitHubRecord) -> str:
     return f"{run.fields['id']}/{run.fields['attempt']}"
 
 
-def failing_jobs(run: GitHubRecord) -> list[dict[str, Any]] | None:
-    """The run's failed jobs; None until its job list is complete."""
+async def decide_main(
+    uow: UnitOfWork, repository: str, main_ci: GitHubResource | None, policy: GatePolicy
+) -> tuple[MainVerdict, frozenset[tuple[str, int]]]:
+    """The merge gate's main verdict, and the failed checks the flake rules proved flakes."""
+    flakes = await read_main_flakes(uow, repository, main_ci)
+    snapshot = GateSnapshot(None, None, main_ci=main_ci, main_flakes=flakes)
+    return determine_main_verdict(snapshot, policy, uow.now()), flakes
+
+
+def failing_jobs(
+    run: GitHubRecord, flakes: frozenset[tuple[str, int]]
+) -> list[dict[str, Any]] | None:
+    """The run's failed jobs that are not proven flakes; None until its job list is complete.
+
+    A run that failed to start has no jobs to list.
+    """
+    if run.fields.get("conclusion") == "startup_failure":
+        return []
     if run.details.get("jobs_complete") is not True:
         return None
+    head = run.fields["head_sha"]
     return [
         job
         for job in run.fields.get("jobs", [])
-        if job.get("status") == "completed" and job.get("conclusion") in FAILURES
+        if job.get("status") == "completed"
+        and job.get("conclusion") in FAILURES
+        and (head, job.get("check_run_id")) not in flakes
     ]
 
 
@@ -123,46 +122,36 @@ def job_report(
     return report
 
 
-async def _all_flakes(
-    uow: UnitOfWork, repository: str, head: str, jobs: list[dict[str, Any]]
-) -> bool:
-    """True when every failing job is linked to a check the flake rules proved a flake."""
-    for job in jobs:
-        check_id = job.get("check_run_id")
-        if check_id is None or not await main_check_is_flake(uow, repository, head, check_id):
-            return False
-    return True
-
-
 async def report_red_main(
     uow: UnitOfWork,
     repository: str,
     main_ci: GitHubResource | None,
+    policy: GatePolicy,
     checks: GitHubResource | None,
     logs: dict[int, dict[str, Any]],
 ) -> None:
     """Open, update or clear the one red-main item. Idempotent for a run already reported."""
-    run = latest_red_run(main_ci)
-    if run is None:
-        if run_is_green(main_ci):
-            for subject in await uow.active_item_subjects(MAIN_RED):
-                await uow.clear_item(MAIN_RED, subject)
+    verdict, flakes = await decide_main(uow, repository, main_ci, policy)
+    run = verdict.run
+    if verdict.kind in ("green", "none"):  # none: every failure is a proven flake
+        for subject in await uow.active_item_subjects(MAIN_RED):
+            await uow.clear_item(MAIN_RED, subject)
         return
+    if verdict.kind != "red" or run is None:
+        return  # no usable verdict: leave any open item as it is
     key = run_key(run)
     for subject in await uow.active_item_subjects(MAIN_RED):
         if subject != key:
-            await uow.clear_item(MAIN_RED, subject)  # a newer run supersedes it
-    jobs = failing_jobs(run)
+            await uow.clear_item(MAIN_RED, subject)  # the verdict moved to another run
+    jobs = failing_jobs(run, flakes)
     if jobs is None:
         return
     head = run.fields["head_sha"]
-    if jobs and await _all_flakes(uow, repository, head, jobs):
-        return
     reported = await uow.find_event("core", MAIN_RED_REPORTED, f"{repository}:{key}")
     active = await uow.active_item(MAIN_RED, key)
     if reported is not None and active is None:
         return  # reported and since acknowledged: later evidence does not reopen it
-    context = {
+    context: dict[str, Any] = {
         "repository": repository,
         "run": run.fields["id"],
         "attempt": run.fields["attempt"],

@@ -10,7 +10,7 @@ import pytest
 from fakes import FixedClock
 from plotroom.adapters.github import LocalGitHubCredential
 from plotroom.adapters.github import job_logs as job_logs_module
-from plotroom.adapters.github.details import GitHubDetailPoller
+from plotroom.adapters.github.details import MAX_LOG_ATTEMPTS, GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
@@ -19,6 +19,7 @@ from plotroom.core.github_projection import CHECKS, MAIN_CI, GitHubRecord, GitHu
 from plotroom.core.ledger import Ledger
 from plotroom.core.main_red import MAIN_RED, MAIN_RED_REPORTED, MAX_LOG_CHARS
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
+from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.snapshot import render_job_log
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -81,14 +82,21 @@ def check_record(check_id: int, tests: list[dict[str, str]] | None) -> GitHubRec
     )
 
 
-async def seed(ledger: Ledger, *runs: GitHubRecord, checks: tuple[GitHubRecord, ...] = ()) -> None:
+async def seed(
+    ledger: Ledger,
+    *runs: GitHubRecord,
+    checks: tuple[GitHubRecord, ...] = (),
+    as_of: str = NOW,
+) -> None:
     async def write(uow: UnitOfWork) -> None:
         await uow.save_github_resource(
             REPO,
             MAIN_CI,
             "",
             GitHubResource(
-                runs, attributes={"branch": "main", "head_sha": HEAD, "workflow": "ci.yml"}
+                runs,
+                attributes={"branch": "main", "head_sha": HEAD, "workflow": "ci.yml"},
+                as_of=as_of,
             ),
         )
         await uow.save_github_resource(REPO, CHECKS, HEAD, GitHubResource(checks))
@@ -104,6 +112,7 @@ async def build(tmp_path: Path) -> tuple[Ledger, SqliteStore]:
         build_catalog(frozenset(), github_repository=REPO),
         FixedClock(datetime.fromisoformat(NOW)),
         github_repository=REPO,
+        merge_gate_policy=GatePolicy(ci_workflow="ci.yml"),
     )
     ledger.start()
     await ledger.set_github_error(None)
@@ -244,7 +253,7 @@ async def test_an_unreadable_log_still_opens_the_item_and_a_later_poll_adds_it(
         await store.close()
 
 
-async def test_green_clears_the_item_and_flakes_and_cancelled_runs_do_not_report(
+async def test_green_clears_the_item_and_flakes_and_canceled_runs_do_not_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store = await build(tmp_path)
@@ -301,3 +310,133 @@ async def test_a_log_location_off_github_is_refused(monkeypatch: pytest.MonkeyPa
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(ValueError, match="Untrusted"):
             await job_logs_module.fetch_job_log(GitHubReadClient(API, REPO), client, "TOKEN", 9)
+
+
+async def test_a_run_that_failed_to_start_is_red_with_no_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("startup_failure", jobs=[]))
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert item.context["conclusion"] == "startup_failure"
+        assert item.context["jobs"] == []
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_newest_run_of_only_flakes_leaves_the_older_red_run_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        older = run_record("failure", run=100)
+        flaky_jobs = [
+            {
+                "id": 9,
+                "name": "tests",
+                "status": "completed",
+                "conclusion": "failure",
+                "check_run_id": 90,
+            }
+        ]
+        newest = run_record("failure", run=103, jobs=flaky_jobs)
+
+        async def prove_flake(uow: UnitOfWork) -> None:
+            await uow.append(
+                NewEvent(
+                    "core",
+                    MAIN_FLAKE_EVENT,
+                    f"{REPO}:{HEAD}:90",
+                    {"repository": REPO, "head_sha": HEAD, "check_id": 90},
+                )
+            )
+
+        await ledger.run("system", prove_flake)
+        await seed(ledger, newest, older)
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert item.subject_ref == "100/1"  # the gate's verdict is still red on the older run
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_stale_run_evidence_reports_nothing_and_leaves_an_open_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+            assert len(await items(ledger)) == 1
+            await seed(ledger, run_record("success", run=101), as_of="2026-11-30T11:00:00.000000Z")
+            await poller(ledger, monkeypatch).poll(client)
+        assert len(await items(ledger)) == 1  # unreadable evidence neither clears nor opens
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_log_reads_stop_at_the_poll_budget_and_at_the_attempt_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        calls: list[int] = []
+        down = httpx.MockTransport(lambda request: calls.append(1) or httpx.Response(500))
+        runner = poller(ledger, monkeypatch)
+        async with httpx.AsyncClient(transport=down) as client:
+            for _ in range(6):
+                await runner.poll(client)
+        assert len(calls) == MAX_LOG_ATTEMPTS
+        [item] = await items(ledger)
+        assert item.context["jobs"][0]["log_kept"] is False
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_an_open_item_clears_when_its_only_failures_are_later_proven_flakes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+            assert len(await items(ledger)) == 1
+
+            async def prove_flake(uow: UnitOfWork) -> None:
+                await uow.append(
+                    NewEvent(
+                        "core",
+                        MAIN_FLAKE_EVENT,
+                        f"{REPO}:{HEAD}:70",
+                        {"repository": REPO, "head_sha": HEAD, "check_id": 70},
+                    )
+                )
+
+            await ledger.run("system", prove_flake)
+            await poller(ledger, monkeypatch).poll(client)
+        assert await items(ledger) == []
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def test_a_line_wider_than_a_page_is_paged_in_segments_and_read_back_whole() -> None:
+    line = "x" * 5000
+    log = {"job": 1, "run": "1/1", "truncated": False, "bytes": 5000, "text": f"{line}\nnext"}
+    pages = [render_job_log(log, 0, 700)]
+    while "next_offset" in pages[-1]:
+        pages.append(render_job_log(log, pages[-1]["next_offset"], 700))
+    lines = [text for page in pages for text in page["lines"]]
+    assert "".join(lines[:-1]) == line
+    assert lines[-1] == "next"

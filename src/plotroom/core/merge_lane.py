@@ -6,19 +6,55 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from plotroom.core.github import PullRequest
     from plotroom.core.lanes import Lane
     from plotroom.core.unit_of_work import UnitOfWork
     from plotroom.ports.store import Transaction
 
 
-def lane_matches_branch(lane: Lane, branch: str) -> bool:
-    """Apply the merge gate branch rule to a current lane."""
-    if lane.state == "archived":
-        return False
+def branch_belongs_to(lane: Lane, branch: str) -> bool:
+    """The branch rule alone: the lane's branch, or its pattern when it has one."""
     if lane.branch_pattern is None:
         return branch == lane.branch
     return fnmatchcase(branch, lane.branch_pattern)
+
+
+def lane_matches_branch(lane: Lane, branch: str) -> bool:
+    """Apply the merge gate branch rule to a current lane."""
+    return lane.state != "archived" and branch_belongs_to(lane, branch)
+
+
+def owning_lane(pull: PullRequest, lanes: Sequence[Lane]) -> Lane | None:
+    """The lane that owns a pull request, by the gate's branch rule and else the number it named.
+
+    Current lanes are tried first, so a pattern lane owns its PRs. When several lanes match the
+    branch, the one that named this PR ready wins. After merge a lane no longer holds the number,
+    so the branch rule is the one that holds. An archived lane owns a PR only when no current
+    lane does and exactly one archived lane fits.
+    """
+    same_repository = pull.head_repository == pull.repository and bool(pull.branch)
+    current = [lane for lane in lanes if lane.state != "archived"]
+    if same_repository:
+        matches = [lane for lane in current if lane_matches_branch(lane, pull.branch)]
+        if len(matches) == 1:
+            return matches[0]
+        for lane in matches:
+            if lane.pr == pull.number:
+                return lane
+        if matches:
+            return None
+    named = [lane for lane in current if lane.pr == pull.number]
+    if len(named) == 1:
+        return named[0]
+    archived = [
+        lane
+        for lane in lanes
+        if lane.state == "archived"
+        and (lane.pr == pull.number or (same_repository and branch_belongs_to(lane, pull.branch)))
+    ]
+    return archived[0] if len(archived) == 1 else None
 
 
 class MergeLaneIndex:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import Event
+from plotroom.core.merge_lane import owning_lane
 from plotroom.core.next_items import ItemKind
 from plotroom.core.trigger_actions import SEND
 
@@ -29,13 +30,9 @@ LANE_MERGE_UNROUTED_ITEM = ItemKind(
 
 
 async def lane_for_merged_pull(uow: UnitOfWork, pull: PullRequest) -> Lane | None:
-    """The lane that owns the PR: the lane that named it ready, else the one on its branch."""
-    for lane in await uow.active_lanes():
-        if lane.pr == pull.number and lane.head_sha == pull.head_sha:
-            return lane
-    if pull.head_repository == pull.repository:
-        return await uow.branch_lane(pull.branch)
-    return None
+    """The current lane that owns the PR, by the same rule the merge gate uses for its lane."""
+    lane = owning_lane(pull, await uow.active_lanes())
+    return lane if lane is not None and lane.state != "archived" else None
 
 
 def merge_message(lane: Lane, pull: PullRequest, merge_sha: str) -> str:

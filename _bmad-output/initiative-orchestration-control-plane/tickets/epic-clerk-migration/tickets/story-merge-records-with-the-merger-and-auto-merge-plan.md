@@ -8,9 +8,9 @@ baseline_revision: '2d87441f37dc216dc73e5d0b7e74cfa7ec088705'
 route: full
 route_source: auto
 risk: low
-review: none
+review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -25,7 +25,7 @@ context: []
 
 ## Boundaries & Constraints
 
-**Always:** Complete a record read late on a later poll; never replace a recorded value; keep the read bounded by the existing attempt cap.
+**Always:** Complete a record read late on a later poll; never replace a recorded merge commit, time or merger (the auto-merge fields follow the latest read until the record completes); keep the read bounded by the existing attempt cap and, for the merger alone, to rows updated in the last 14 days.
 
 **Never:** Add a second read per merge, change the merge gate or the MERGE_OBSERVED event, or log provider payloads.
 
@@ -58,3 +58,11 @@ The last enable or disable event on the PR timeline decides "armed". A row is pe
 **Commands:**
 - `uv run pytest -q tests/test_merge_records.py tests/test_merge_sha_backfill.py tests/test_migrations.py` -- expected: pass
 - `uv run ruff check` and `uv run pyright` -- expected: clean
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the coordinator's lane.
+
+- medium, patched: merger-only rows queued ahead of rows still lacking a merge commit (starvation). The pending query now orders rows without a merge commit first; `test_rows_missing_a_merge_commit_are_read_before_rows_missing_only_a_merger`.
+- low, patched in the plan: auto-merge fields overwrite earlier values. Kept on purpose, because the timeline can lag; the plan's Always line now says the commit, time and merger are never replaced and the auto-merge fields follow the latest read until the record completes.
+- seen during build, patched: the merger read would have walked all history, so it covers only rows updated within 14 days; the "No merge commit" warning now says merger when only the merger is missing.

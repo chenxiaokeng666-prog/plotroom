@@ -178,3 +178,28 @@ def test_the_documented_configuration_loads_with_both_routes(tmp_path: Path) -> 
         "codex-worker": DeliveryRoute("switchboard", "codex-worker"),
         "claude-worker": DeliveryRoute("claude", "22222222-2222-4222-8222-222222222222"),
     }
+
+
+async def test_a_pattern_lane_is_told_when_a_pr_on_its_pattern_merges(
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock()
+    sent: list[Action] = []
+    async with open_ledger(tmp_path, clock) as ledger:
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "pattern",
+            {
+                "lane": "lane-pattern",
+                "worker": "codex",
+                "branch": "feature/base",
+                "branch_pattern": "feature/*",
+                "work_items": [],
+            },
+        )
+        pull = ObservedPull(9, "feature/other", "a" * 40, REPO, "open", STAMP, "")
+        await poll(ledger, pull)
+        await poll(ledger, replace(pull, state="merged", merge_commit_sha=MERGE_SHA))
+        assert await run_all(ledger, clock, sent) == 1
+        assert sent[0].payload["body"].startswith("Pull request #9 of lane lane-pattern merged")

@@ -194,3 +194,43 @@ async def test_pages_stay_within_the_budget_and_continue_from_next_offset(tmp_pa
     finally:
         await ledger.stop()
         await store.close()
+
+
+async def test_a_pattern_lane_and_an_archived_lane_own_their_pulls(tmp_path: Path) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await project(ledger, observed(1), observed(2, "merged"), observed(3))
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "pattern",
+            {
+                "lane": "pattern-lane",
+                "worker": "w1",
+                "branch": "worker/ignored",
+                "branch_pattern": "worker/[12]",
+                "work_items": [],
+            },
+        )
+        _, rows = await ledger.read_pulls("clerk", None, 0, 10)
+        assert {row.pull.number: row.lane for row in rows} == {
+            3: None,
+            2: "pattern-lane",
+            1: "pattern-lane",
+        }
+        await ledger.execute("orchestrator", "lane_archive", "archive", {"lane": "pattern-lane"})
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "again",
+            {"lane": "second", "worker": "w1", "branch": "worker/3", "work_items": []},
+        )
+        _, rows = await ledger.read_pulls("clerk", None, 0, 10)
+        assert {row.pull.number: row.lane for row in rows} == {
+            3: "second",
+            2: "pattern-lane",
+            1: "pattern-lane",
+        }
+    finally:
+        await ledger.stop()
+        await store.close()

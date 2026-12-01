@@ -8,9 +8,9 @@ baseline_revision: '933752d97e9ff6b22804891809de936843b9c74b'
 route: full
 route_source: auto
 risk: medium
-review: none
+review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -58,3 +58,11 @@ context: []
 
 **Commands:**
 - `uv run pytest -q tests/test_github_token_ref.py tests/test_config.py tests/test_github.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the coordinator's lane.
+
+- medium, patched: a token GitHub kept rejecting was resolved on every 401, prompting again each poll. `reject` now starts the same 30-second cooldown and takes no lock; `test_a_token_github_keeps_rejecting_is_not_resolved_on_every_poll`.
+- medium, patched: a cancelled resolution left the `op` child running. It is killed on any exit; `test_a_cancelled_resolution_leaves_no_child_process`.
+- low, patched: a test used a 0.5 s deadline around a real interpreter start; the exit-code case now waits up to 30 s.

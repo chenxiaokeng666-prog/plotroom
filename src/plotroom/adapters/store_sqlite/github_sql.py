@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.adapters.store_sqlite.lanes_sql import all_lanes
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
@@ -26,6 +27,7 @@ from plotroom.core.github import (
 )
 from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource, refusal_reason
 from plotroom.core.lanes import Lane, with_projected_pr
+from plotroom.core.merge_lane import owning_lane
 from plotroom.core.pulls import PullListing
 
 # Rows merged before the merger was recorded are read for it only while they are this recent.
@@ -298,7 +300,7 @@ PENDING_MERGE_SHAS = text("""
       AND (pr.merge_commit_sha IS NULL OR (pr.merged_by IS NULL AND pr.updated_at >= :recent))
       AND (attempt.watermark IS NULL
            OR attempt.watermark != :exhausted || pr.updated_at || ':' || pr.version)
-    ORDER BY (attempt.generation IS NULL) DESC,
+    ORDER BY (pr.merge_commit_sha IS NULL) DESC, (attempt.generation IS NULL) DESC,
              CASE WHEN attempt.generation IS NULL THEN pr.updated_at END DESC,
              attempt.as_of, attempt.generation, pr.number DESC
     LIMIT :limit
@@ -394,11 +396,6 @@ async def github_pending_merge_shas(
 
 LIST_PULLS = text("""
     SELECT pr.*,
-      (SELECT lane.id FROM lanes AS lane
-        WHERE lane.pr = pr.number
-           OR (pr.head_repository = pr.repository AND lane.branch = pr.branch)
-        ORDER BY (lane.pr = pr.number) DESC, (lane.state = 'archived'), lane.id
-        LIMIT 1) AS lane_id,
       (SELECT res.attributes FROM github_resources AS res
         WHERE res.repository = pr.repository AND res.resource = :labels
           AND res.scope = CAST(pr.number AS TEXT) AND res.complete) AS label_attributes,
@@ -427,10 +424,11 @@ async def list_pulls(
             "labels": LABELS,
         },
     )
-    return [_listing(row) for row in rows]
+    lanes = await all_lanes(connection)
+    return [_listing(row, lanes) for row in rows]
 
 
-def _listing(row: Row[Any]) -> PullListing:
+def _listing(row: Row[Any], lanes: list[Lane]) -> PullListing:
     pull = pull_from_row(row)
     labels: tuple[str, ...] | None = None
     if row.label_attributes is not None:
@@ -445,4 +443,5 @@ def _listing(row: Row[Any]) -> PullListing:
             verdict = fields.get("verdict")
             if verdict == "REFUSE":
                 refusals = tuple(str(reason.get("code")) for reason in fields.get("reasons", []))
-    return PullListing(pull, row.lane_id, labels, verdict, refusals)
+    lane = owning_lane(pull, lanes)
+    return PullListing(pull, lane.id if lane else None, labels, verdict, refusals)

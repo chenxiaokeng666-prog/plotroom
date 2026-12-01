@@ -16,6 +16,13 @@ MAX_SECRET_BYTES = 16 * 1024
 RESOLVE_TIMEOUT_SECONDS = 120.0
 
 
+async def _stop(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    await process.wait()
+
+
 class OnePasswordResolver:
     """Read a reference with the 1Password CLI; the desktop app asks the person to approve."""
 
@@ -44,10 +51,11 @@ class OnePasswordResolver:
             async with asyncio.timeout(self._timeout):
                 stdout, _ = await process.communicate()
         except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _stop(process)
             raise SecretResolutionError("1Password did not answer in time") from None
+        except BaseException:
+            await asyncio.shield(_stop(process))  # cancelled while waiting: leave no child behind
+            raise
         if process.returncode != 0:
             raise SecretResolutionError("1Password could not read the reference")
         if len(stdout) > MAX_SECRET_BYTES:

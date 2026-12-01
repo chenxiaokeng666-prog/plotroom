@@ -8,9 +8,9 @@ baseline_revision: '75986fcf46af685ffe92e7dcd0cd0241774d0804'
 route: full
 route_source: auto
 risk: medium
-review: none
+review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -52,9 +52,17 @@ context: []
 
 ## Implementation Notes
 
-The lane is the one whose `pr` and head match, else the sole active lane on the PR's branch. The hook runs only on `receipt.created` of the observation, which already fires once per `repository#number@merge_sha`. Lanes of unrouted workers in existing fixtures now open the new item; fixtures were adjusted only where they counted calls.
+The lane is found by the merge gate's branch rule (a pattern lane included) and, when several lanes match, by the PR number it named; a lane's `pr` is cleared at merge, so the branch rule has to come first. The hook runs only on `receipt.created` of the observation, which already fires once per `repository#number@merge_sha`. Lanes of unrouted workers in existing fixtures now open the new item; fixtures were adjusted only where they counted calls.
 
 ## Verification
 
 **Commands:**
 - `uv run pytest -q tests/test_lane_merge_notice.py tests/test_merge_controller_e2e.py tests/test_clerk_pilot.py tests/test_trigger_actions.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the coordinator's lane.
+
+- low, patched in the plan: the lane is found by the gate's branch rule (patterns included), then by the PR number; the plan text said the reverse. A lane's `pr` is cleared at merge, so the branch rule has to come first.
+- low, left: when several current lanes match a branch and none named the PR ready, nobody is told and no item opens (the gate also treats this as ambiguous).
+- low, patched: an identifier used the British spelling of canceled.

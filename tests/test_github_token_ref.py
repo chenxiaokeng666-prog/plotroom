@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import stat
 import sys
 from pathlib import Path
@@ -66,15 +67,20 @@ async def test_one_resolution_serves_every_concurrent_reader_and_later_reads() -
     assert resolver.calls == [REFERENCE]
 
 
-async def test_a_rejected_token_is_resolved_again_so_a_rotation_is_picked_up() -> None:
+async def test_a_rejected_token_is_resolved_again_after_the_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(ref_module, "monotonic", lambda: now[0])
     resolver = FixtureResolver("first-token")
     credential = ReferencedGitHubCredential(REFERENCE, resolver)
     assert await credential.token() == "first-token"
-    await credential.reject("some-other-token")
+    await credential.reject("some-other-token")  # not the cached token: no effect
     assert await credential.token() == "first-token"
     assert len(resolver.calls) == 1
     resolver.value = "second-token"
     await credential.reject("first-token")
+    now[0] += ref_module.FAILURE_COOLDOWN_SECONDS + 1
     assert await credential.token() == "second-token"
     assert len(resolver.calls) == 2
 
@@ -276,16 +282,17 @@ async def test_the_one_password_resolver_reads_through_the_cli(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    ("body", "expected"),
+    ("body", "expected", "deadline"),
     [
-        ("import sys\nsys.stderr.write('secret-in-stderr')\nsys.exit(1)\n", "could not read"),
-        ("import time\ntime.sleep(30)\n", "did not answer"),
+        # A generous deadline: interpreter start-up on a loaded runner must not look like a hang.
+        ("import sys\nsys.stderr.write('secret-in-stderr')\nsys.exit(1)\n", "could not read", 30.0),
+        ("import time\ntime.sleep(60)\n", "did not answer", 0.3),
     ],
 )
 async def test_the_one_password_resolver_reports_a_cause_not_the_cli_output(
-    tmp_path: Path, body: str, expected: str
+    tmp_path: Path, body: str, expected: str, deadline: float
 ) -> None:
-    resolver = OnePasswordResolver(stub_op(tmp_path, body), timeout=0.5)
+    resolver = OnePasswordResolver(stub_op(tmp_path, body), timeout=deadline)
     with pytest.raises(SecretResolutionError, match=expected) as failure:
         await resolver.resolve(REFERENCE)
     assert "secret-in-stderr" not in str(failure.value)
@@ -297,3 +304,39 @@ async def test_the_one_password_resolver_reports_a_missing_cli(tmp_path: Path) -
         await resolver.resolve(REFERENCE)
     with pytest.raises(SecretResolutionError, match="not a 1Password reference"):
         await OnePasswordResolver().resolve("vault://a/b")
+
+
+async def test_a_cancelled_resolution_leaves_no_child_process(tmp_path: Path) -> None:
+    marker = tmp_path / "child.pid"
+    command = stub_op(
+        tmp_path,
+        f"import os, time\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+    )
+    task = asyncio.create_task(OnePasswordResolver(command, timeout=60).resolve(REFERENCE))
+    async with asyncio.timeout(20):
+        while not marker.exists() or not marker.read_text():  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+    pid = int(marker.read_text())
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+async def test_a_token_github_keeps_rejecting_is_not_resolved_on_every_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(ref_module, "monotonic", lambda: now[0])
+    resolver = FixtureResolver("revoked-token")
+    credential = ReferencedGitHubCredential(REFERENCE, resolver)
+    assert await credential.token() == "revoked-token"
+    await credential.reject("revoked-token")
+    for _ in range(3):
+        with pytest.raises(GitHubUnavailable, match="rejected the resolved token"):
+            await credential.token()
+    assert len(resolver.calls) == 1
+    now[0] += ref_module.FAILURE_COOLDOWN_SECONDS + 1
+    resolver.value = "rotated-token"
+    assert await credential.token() == "rotated-token"
+    assert len(resolver.calls) == 2

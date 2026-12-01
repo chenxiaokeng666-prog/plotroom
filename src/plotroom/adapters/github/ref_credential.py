@@ -53,7 +53,14 @@ class ReferencedGitHubCredential:
         raise GitHubUnavailable(reason) from None
 
     async def reject(self, token: str) -> None:
-        """GitHub answered 401 for this token: drop it so the next read resolves again."""
-        async with self._lock:
-            if self._token == token:
-                self._token = None
+        """GitHub answered 401 for this token: drop it and resolve again after a cooldown.
+
+        This takes no lock, because it runs in a response hook while a resolution may be waiting
+        on a person. The cooldown keeps a revoked token from prompting on every poll.
+        """
+        if self._token == token:
+            self._token = None
+            self._failure = (
+                monotonic() + FAILURE_COOLDOWN_SECONDS,
+                "GitHub rejected the resolved token; resolving the reference again shortly",
+            )

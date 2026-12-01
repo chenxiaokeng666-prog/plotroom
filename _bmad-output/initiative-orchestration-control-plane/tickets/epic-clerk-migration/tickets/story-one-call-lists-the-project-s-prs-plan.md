@@ -8,9 +8,9 @@ baseline_revision: 'b131f1f2b2f701beeb8a2d8208b2e7cfcdd87f5c'
 route: full
 route_source: auto
 risk: low
-review: none
+review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -58,3 +58,10 @@ context: []
 
 **Commands:**
 - `uv run pytest -q tests/test_pulls.py tests/test_transport_contract.py tests/test_migrations.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the coordinator's lane.
+
+- seen during build, patched: lane resolution by exact branch missed pattern lanes; it now uses `owning_lane`, the merge gate's branch rule, with tests for a pattern lane and an archived lane.
+- note: "merge state" is read as the gate's verdict for an open PR (see Implementation Notes); not settled by the ticket.

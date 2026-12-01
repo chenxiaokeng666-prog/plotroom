@@ -8,9 +8,9 @@ baseline_revision: '2f5fa8530584462333f03384f9f18bc0a5afa38e'
 route: full
 route_source: auto
 risk: medium
-review: none
+review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -58,3 +58,11 @@ The item is state-backed and keyed by `run/attempt`, so a log that arrives after
 
 **Commands:**
 - `uv run pytest -q tests/test_main_red.py tests/test_transport_contract.py tests/test_github_details.py tests/test_merge_flakes.py` -- expected: pass
+
+## Review Triage Log
+
+One quick lens over the combined diff (five tickets), then triage by the coordinator's lane.
+
+- medium, patched: an open item stayed open when its failures were later proven flakes (verdict none). `report_red_main` now clears on green and none; `test_an_open_item_clears_when_its_only_failures_are_later_proven_flakes`.
+- medium, patched: `ci_log` could not page a single line wider than a page. Lines are now paged in 1000-character segments; `test_a_line_wider_than_a_page_is_paged_in_segments_and_read_back_whole`.
+- seen during build, patched: the run now comes from `determine_main_verdict` (new `MainVerdict.run`), so startup failures, the window, freshness and flake fall-through match the gate; log reads share a quarter of `max_age` per poll and stop after three tries per job.

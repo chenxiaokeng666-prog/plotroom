@@ -12,6 +12,7 @@ from fakes import FixedClock
 from plotroom.core.github import PULL_REQUESTS
 from test_merge_sha_backfill import (
     MERGE_SHA,
+    MID,
     NEWER,
     NOW,
     OLD,
@@ -180,3 +181,15 @@ async def test_a_long_merged_row_without_a_merger_is_not_read_for_one(
         old = await ledger.pull_request(REPO, 1)
         assert old is not None
         assert old.merged_by is None
+
+
+async def test_rows_missing_a_merge_commit_are_read_before_rows_missing_only_a_merger(
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    async with running(tmp_path, clock) as (ledger, _):
+        older = replace(merged(1), updated_at=MID)
+        newer = [replace(merged(n, MERGE_SHA), updated_at=NEWER) for n in (2, 3, 4)]
+        await poll_pulls(ledger, older, *newer)
+        pending = await ledger.github_pending_merge_shas(REPO, NOW, 2)
+        assert next(pull.number for pull in pending) == 1
