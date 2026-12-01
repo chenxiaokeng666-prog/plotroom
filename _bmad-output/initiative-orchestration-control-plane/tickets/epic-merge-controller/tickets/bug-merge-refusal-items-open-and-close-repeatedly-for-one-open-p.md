@@ -10,7 +10,7 @@ hitl: false
 risk: low
 tracker_id: "277"
 remote: "https://github.com/mgd43b/plotroom/issues/277"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # merge_refusal items open and close repeatedly for one open PR
