@@ -16,6 +16,13 @@ poll_seconds = 60
 image_jobs = ["build image"]
 ```
 
+The first poll of a busy repository reads every pull request page and commits each page as it
+arrives. While it runs, `snapshot().github.backfill` shows `pages_done`, `pages_total` (null when
+GitHub sends no last page) and `pulls_seen`; it disappears when the walk ends. The first walk
+raises its next items together at the end, so a client waiting with `wait` wakes once for each role
+that received items, not once per item. `snapshot().github.as_of_is` says that `as_of` is the last
+completed pull request list poll.
+
 ### GitHub App credentials
 
 For a project using an installed GitHub App, add its public client ID and
@@ -60,7 +67,8 @@ tickets. The daemon preserves the last mirror when a source refresh fails.
 
 The orchestrator and clerk can call `merge_gate(pr)` for an advisory verdict
 with the checked PR head, the evidence watermark, and the first reason for a
-refusal. Configure the gate in the project's GitHub table.
+refusal. Its `as_of_is` names what the watermark measures: the oldest observation the verdict
+used. Configure the gate in the project's GitHub table.
 
 ```toml
 [projects.example.github]

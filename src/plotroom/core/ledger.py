@@ -135,6 +135,9 @@ class Ledger:
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self._github_error_revision = 0
+        # True from a first walk's first deferred page until it ends in any way. While it is set
+        # no transaction reconciles the half-projected pull requests; the final page does.
+        self._first_walk_open = False
         # A reopened ledger does not inherit the previous daemon's health.
         self._github_snapshot_epoch = uuid4().hex
         self.session_workers = dict(session_workers or {})
@@ -304,9 +307,9 @@ class Ledger:
         """
 
         async def commit_page(uow: UnitOfWork) -> bool:
-            if first and not final:
-                uow.defer_reconcile = True
-            elif first:
+            if first:
+                self._first_walk_open = not final
+            if first and final:
                 uow.quiet_items()
                 uow.pull_overlaps_changed()
                 uow.all_merge_pulls = True
@@ -329,8 +332,13 @@ class Ledger:
             quiet_refresh=first,
         )
 
+    def end_first_walk(self) -> None:
+        """A first walk ended without its final page: provider error, lost swap or abort."""
+        self._first_walk_open = False
+
     async def clear_github_pull_backfill(self, repository: str) -> None:
         """Drop the marker of a walk that ended without finishing."""
+        self.end_first_walk()
 
         async def clear(uow: UnitOfWork) -> None:
             await save_pull_backfill(uow, repository, None, format_time(uow.now()))
@@ -396,14 +404,19 @@ class Ledger:
             await self.run("system", self._mark_all_merge_pulls)
 
     async def _refresh_merge_controller(self, uow: UnitOfWork) -> None:
+        deferred = self._first_walk_open
         if (
             self._live_merge_controller
             and self.github_repository is not None
             and (
-                uow.all_merge_pulls
-                or uow.merge_pull_numbers
-                or uow.merge_check_heads
-                or uow.merge_observations
+                uow.merge_observations
+                if deferred
+                else (
+                    uow.all_merge_pulls
+                    or uow.merge_pull_numbers
+                    or uow.merge_check_heads
+                    or uow.merge_observations
+                )
             )
         ):
             clerk = await self._merge_clerk() if self._merge_clerk is not None else False
@@ -415,6 +428,7 @@ class Ledger:
                 clerk=clerk,
                 stage_fixture_merges=self._fixture_merge_enabled,
                 branch_updates=self._fixture_branch_updates,
+                observations_only=deferred,
             )
 
     async def _evaluate_triggers(self, tx: Transaction) -> None:
@@ -458,9 +472,12 @@ class Ledger:
                 search=self._search,
             )
             result = await work(uow)
-            if not uow.defer_reconcile:
-                await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
-                await self._refresh_merge_controller(uow)
+            await uow.refresh_overlaps(
+                self.github_repository,
+                self._github_tree_path,
+                defer_pulls=self._first_walk_open,
+            )
+            await self._refresh_merge_controller(uow)
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             await self._evaluate_triggers(tx)
             await uow.flush_item_changes()
@@ -554,7 +571,11 @@ class Ledger:
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
-            await uow.refresh_overlaps(self.github_repository, self._github_tree_path)
+            await uow.refresh_overlaps(
+                self.github_repository,
+                self._github_tree_path,
+                defer_pulls=self._first_walk_open,
+            )
             await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
             if registered.record_if is not None and not registered.record_if(result):
                 await tx.insert_noop_receipt(

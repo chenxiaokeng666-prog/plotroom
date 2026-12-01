@@ -1054,7 +1054,11 @@ class MemoryStore:
         return copy.deepcopy(item)
 
     async def first_item_change(self, role: str, cursor: int) -> tuple[int, dict[str, Any] | None]:
-        found = next((i for i in self._changes if i.seq > cursor and visible(i, role)), None)
+        found = min(
+            (i for i in self._changes if i.seq > cursor and visible(i, role)),
+            key=lambda i: i.seq,
+            default=None,
+        )
         return self._seq, asdict(found) if found is not None else None
 
     async def pending_action(self) -> Action | None:

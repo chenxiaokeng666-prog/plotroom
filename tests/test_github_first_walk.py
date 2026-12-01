@@ -24,11 +24,16 @@ from plotroom.adapters.github import (
 )
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
-from plotroom.core.events import format_time
-from plotroom.core.github import GITHUB_AS_OF_IS, PULL_BACKFILL, PULL_REQUESTS
+from plotroom.core.events import NewEvent, format_time
+from plotroom.core.github import GITHUB_AS_OF_IS, PULL_BACKFILL, PULL_REQUESTS, FetchRetry
 from plotroom.core.ledger import Ledger
+from plotroom.core.merge_controller import (
+    MERGE_OBSERVED,
+    OUTSIDE_GATE_MERGE,
+)
 from plotroom.core.merge_gate import GATE_AS_OF_IS, GatePolicy, GateSnapshot, evaluate_gate
 from plotroom.core.snapshot import render_snapshot
+from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/busy"
 SECRET = "PLOTROOM_DEMO_GITHUB_TOKEN"
@@ -447,7 +452,18 @@ async def test_a_restart_mid_walk_ends_where_an_uninterrupted_walk_does(
     paged_github.requested.clear()
     restarted = await open_rig(tmp_path / "crashed", paged_github.url, lane=False)
     try:
+        # The first poll of a new poller clears the dead walk's marker before anything else,
+        # even when a cooldown stops that poll from walking.
+        until = format_time(restarted.clock.now() + timedelta(seconds=30))
+        await restarted.ledger.run(
+            "system",
+            lambda uow: uow.save_fetch_retry(REPO, PULL_REQUESTS, FetchRetry(until, 60)),
+        )
         async with httpx.AsyncClient(trust_env=False) as client:
+            assert not await restarted.poller.poll(client)
+            assert "backfill" not in await github_summary(restarted.ledger)
+            assert paged_github.requested == []
+            restarted.clock.advance(31)
             assert await restarted.poller.poll(client)
         assert paged_github.requested == [1, 2, 3]  # from page 1
         assert await state_of(restarted.ledger) == expected
@@ -456,6 +472,72 @@ async def test_a_restart_mid_walk_ends_where_an_uninterrupted_walk_does(
         assert "backfill" not in await github_summary(restarted.ledger)
     finally:
         await close_rig(restarted)
+
+
+async def test_a_tick_and_a_merge_command_between_pages_wake_nobody(
+    tmp_path: Path, paged_github: PagedGitHub
+) -> None:
+    rig = await open_rig(tmp_path, paged_github.url)
+    try:
+        start = await rig.ledger.head_seq()
+        polling = await walk_to(rig, paged_github, 3)
+
+        async def tick(uow: UnitOfWork) -> None:
+            await uow.append(NewEvent("core", "core.tick", "between-pages"))
+            uow.all_merge_pulls = True  # as the runtime's tick does
+
+        await rig.ledger.run("system", tick)
+        await rig.ledger.execute("orchestrator", "freeze", "freeze-1", {"reason": "between pages"})
+        assert await projected(rig.ledger, range(1, 201)) == 200
+        assert await wakes_after(rig.ledger, start) == 0
+        assert (await rig.ledger.read_next("orchestrator", 0, 10))[1] == []
+
+        paged_github.release.set()
+        assert await polling
+        assert await wakes_after(rig.ledger, start) == 2
+        opened = await rig.ledger.read_next("orchestrator", 0, 10_000)
+        assert len(opened[1]) == 2 * OPEN - 1
+    finally:
+        paged_github.release.set()
+        await close_rig(rig)
+
+
+async def test_a_merge_seen_on_a_deferred_page_is_still_observed(
+    tmp_path: Path, paged_github: PagedGitHub
+) -> None:
+    rig = await open_rig(tmp_path, paged_github.url)
+    try:
+        polling = await walk_to(rig, paged_github, 3)
+        polling.cancel()  # a partial first walk: pages one and two are projected
+        with pytest.raises(asyncio.CancelledError):
+            await polling
+        paged_github.release.set()
+        before = await rig.ledger.pull_request(REPO, 2)
+        assert before is not None
+        assert before.state == "open"
+
+        merged = {
+            **row(2),
+            "state": "closed",
+            "merged_at": format_time(BASE + timedelta(seconds=5)),
+            "updated_at": format_time(BASE + timedelta(seconds=5)),
+            "merge_commit_sha": "e" * 40,
+        }
+        paged_github.rows = [merged, *(r for r in paged_github.rows if r["number"] != 2)]
+        # The retry is a first walk again (no cursor). Hold its last page: pages one and two
+        # are deferred, and the transition on page one must still be recorded.
+        polling = await walk_to(rig, paged_github, 3)
+        kinds = [e.kind for e in await rig.ledger.events_after(0, 10_000)]
+        assert kinds.count(MERGE_OBSERVED) == 1
+        outside = [i for i in (await rig.ledger.read_next("orchestrator", 0, 10))[1]]
+        assert [(i.kind, i.subject_ref.split("@")[0]) for i in outside] == [
+            (OUTSIDE_GATE_MERGE, f"{REPO}#2")
+        ]
+        paged_github.release.set()
+        assert await polling
+    finally:
+        paged_github.release.set()
+        await close_rig(rig)
 
 
 def test_the_gate_verdict_names_what_its_as_of_measures() -> None:

@@ -269,7 +269,19 @@ async def reconcile_merge_controller(
     clerk: bool,
     stage_fixture_merges: bool,
     branch_updates: bool,
+    observations_only: bool = False,
 ) -> None:
+    """Record merge observations, then reconcile each affected pull request's gate and items.
+
+    ``observations_only`` stops after the observations: a first pull request walk defers the
+    per-PR reconcile until its last page, but an open-to-merged transition is seen only once.
+    """
+    for number in sorted(uow.merge_observations):
+        pull, transition = uow.merge_observations[number]
+        if pull.repository == repository:
+            await observe_merge(uow, pull, transition=transition)
+    if observations_only:
+        return
     numbers = set(uow.merge_pull_numbers)
     pulls = None
     if uow.all_merge_pulls or uow.merge_check_heads or len(numbers) > 1:
@@ -282,10 +294,6 @@ async def reconcile_merge_controller(
     lane_index = (
         MergeLaneIndex(await uow.active_lanes(), pulls) if pulls is not None and numbers else None
     )
-    for number in sorted(uow.merge_observations):
-        pull, transition = uow.merge_observations[number]
-        if pull.repository == repository:
-            await observe_merge(uow, pull, transition=transition)
     for number in sorted(numbers):
         snapshot = replace(
             await load_gate_snapshot(uow, repository, number, lane_index=lane_index),

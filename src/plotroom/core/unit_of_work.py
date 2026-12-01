@@ -116,7 +116,6 @@ class UnitOfWork:
         self.merge_observations: dict[int, tuple[PullRequest, bool]] = {}
         self._ask_repositories: set[str] = set()
         self._tick = False
-        self.defer_reconcile = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
 
@@ -255,13 +254,17 @@ class UnitOfWork:
     def pull_overlaps_changed(self) -> None:
         self._pulls_changed = True
 
-    async def refresh_overlaps(self, repository: str | None, tree_path: str | None) -> None:
-        if not self._claims_changed and not (self._pulls_changed and repository is not None):
+    async def refresh_overlaps(
+        self, repository: str | None, tree_path: str | None, *, defer_pulls: bool = False
+    ) -> None:
+        """Reconcile claim pairs and, unless ``defer_pulls``, claims against open pull requests."""
+        pulls = self._pulls_changed and repository is not None and not defer_pulls
+        if not self._claims_changed and not pulls:
             return
         claims = await self.lane_claims()
         if self._claims_changed:
             await reconcile_claim_pairs(self, claims)
-        if repository is not None:
+        if pulls and repository is not None:
             await reconcile_pull_overlaps(self, repository, tree_path, claims)
 
     async def latest_merge_verdict(self, repository: str, number: int) -> Event | None:

@@ -345,8 +345,13 @@ class GitHubPoller:
         self._fetcher = fetcher
         self._seconds = seconds
         self._retry_at: datetime | None = None
+        self._marker_swept = False
 
     async def poll(self, client: httpx.AsyncClient) -> bool:
+        if not self._marker_swept:
+            # A walk this instance did not run (a crash or cancel) left its progress marker.
+            await self._ledger.clear_github_pull_backfill(self._repo)
+            self._marker_swept = True
         retry = await self._ledger.fetch_retry(self._repo, PULL_REQUESTS)
         detail_retry = await self._ledger.fetch_retry(self._repo, DETAILS)
         self._retry_at = max(
@@ -441,6 +446,9 @@ class GitHubPoller:
             # Pages already projected stay; the cursor is as the last commit left it.
             await self._ledger.clear_github_pull_backfill(self._repo)
             await self._fail(exc, retry)
+        finally:
+            if first:
+                self._ledger.end_first_walk()  # also when the walk is canceled
         return False
 
     async def _fail(
