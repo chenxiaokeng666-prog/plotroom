@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.2](https://github.com/mgd43b/plotroom/compare/v0.1.1...v0.1.2) (2026-12-01)
+
+Follow-ups from a trial of 0.1.1 as a clerk replacement on a real repository: the GitHub projection and merge gate behave on large private repositories, and Plotroom now records what a clerk's ledger needs.
+
+### Features
+
+* **Merge records.** Each observed merge records its merge commit, merge time, the merger and whether GitHub auto-merge was armed ([#279](https://github.com/mgd43b/plotroom/issues/279), [#290](https://github.com/mgd43b/plotroom/pull/290)).
+* **`prs`.** One call lists the project's PRs with head, branch, state, merge state, labels, merge details and owning lane ([#280](https://github.com/mgd43b/plotroom/issues/280)).
+* **Red-main reports.** When main's latest CI run goes red, the orchestrator gets one item naming the failing jobs and tests with short log excerpts, and `ci_log` reads the kept job logs ([#281](https://github.com/mgd43b/plotroom/issues/281)).
+* **Lane merge notices.** A lane's worker is told once, over its configured route, when its PR merges ([#282](https://github.com/mgd43b/plotroom/issues/282)).
+* **Secret-manager references.** The GitHub credential can be named by a reference (`op://` first) that the daemon resolves, so no token sits in the environment or a plain file ([#274](https://github.com/mgd43b/plotroom/issues/274)).
+
+### Bug Fixes
+
+* A GitHub read the credential is refused now logs its endpoint and status, shows in `snapshot()`, and gives `merge_gate` a reason; the GitHub App requests Commit statuses read ([#271](https://github.com/mgd43b/plotroom/issues/271)).
+* Recently merged PRs get their merge commit first, and a read that keeps failing stops after bounded attempts ([#272](https://github.com/mgd43b/plotroom/issues/272)).
+* The first poll of a busy repository shows its progress and wakes waiters a bounded number of times ([#273](https://github.com/mgd43b/plotroom/issues/273)).
+* A PR whose comparison passes GitHub's 300-file compare cap is refused with a reason naming the cap, and the cause is logged ([#275](https://github.com/mgd43b/plotroom/issues/275)).
+* A CI policy job configured as ignored is no longer reported as a flake candidate ([#276](https://github.com/mgd43b/plotroom/issues/276)).
+* A `merge_refusal` item stays open while its reason holds instead of closing and reopening ([#277](https://github.com/mgd43b/plotroom/issues/277)).
+* The epic 2 live witness keeps its archived merge facts current, and accepts a complete merge record outside the merger backfill window ([#291](https://github.com/mgd43b/plotroom/pull/291)).
+
+### Repository
+
+* A required `Merge gate` job accepts a Kody review on any commit of a PR, the branch ruleset is kept in `.github/rulesets/main.json`, and an update-behind workflow keeps auto-merge PRs current with main ([#286](https://github.com/mgd43b/plotroom/issues/286), [#287](https://github.com/mgd43b/plotroom/pull/287)).
+
+### Documentation
+
+* The README is rewritten around the problem Plotroom solves and a real session; operator procedures moved to `docs/` ([#292](https://github.com/mgd43b/plotroom/pull/292)).
+* New guides for lane merge notices and secret-manager references, and the public chart smoke and 0.1.1 links were refreshed.
+
 ## [0.1.1](https://github.com/mgd43b/plotroom/compare/v0.1.0...v0.1.1) (2026-11-30)
 
 
