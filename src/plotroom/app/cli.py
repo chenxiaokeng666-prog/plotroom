@@ -64,7 +64,12 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="how long to wait for a daemon started on demand (default: %(default)s)",
     )
-    connect.add_argument("--existing-local", action="store_true", help=argparse.SUPPRESS)
+    connect.add_argument(
+        "--existing-local",
+        action="store_true",
+        help="use only a daemon already running on this machine and a locally stored token; "
+        "never start a daemon",
+    )
     command = commands.add_parser("import", help="import a clerk template into the local daemon")
     command.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
     command.add_argument(
