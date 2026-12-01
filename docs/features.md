@@ -5,9 +5,12 @@ How to configure GitHub reads, the merge gate, lane briefs, post-merge checklist
 ## Local GitHub reads
 
 The daemon polls one GitHub repository per configured project. Use the existing
-`PLOTROOM_<PROJECT>_GITHUB_TOKEN` environment variable or configure `token_file` in
-the GitHub table. The PAT needs read access to Contents, Pull requests, Checks,
-Actions, and Issues. `image_jobs` matches workflow job names exactly.
+`PLOTROOM_<PROJECT>_GITHUB_TOKEN` environment variable (the project ID in capitals, with
+hyphens as underscores, so `myapp` reads `PLOTROOM_MYAPP_GITHUB_TOKEN`) or configure `token_file`
+in the GitHub table. To read a private repository, use a fine-grained personal access token with
+that repository selected and read access to Actions, Checks, Commit statuses, Contents,
+Deployments, Issues, and Pull requests. A token without Commit statuses leaves the merge gate
+refusing with `commit_statuses_unreadable`. `image_jobs` matches workflow job names exactly.
 
 ```toml
 [projects.example.github]
@@ -16,14 +19,27 @@ poll_seconds = 60
 image_jobs = ["build image"]
 ```
 
-The first poll of a busy repository reads every pull request page and commits each page as it
-arrives. While it runs, `snapshot().github.backfill` shows `pages_done`, `pages_total` (null when
-GitHub sends no last page) and `pulls_seen`; it disappears when the walk ends. The first walk
-raises its next items together at the end, so a client waiting with `wait` wakes a bounded number
-of times (about once for each role that received items), not once per item.
+The first poll of a busy repository reads every pull request page, 100 per request, and commits
+each page as it arrives. It lasts as long as that many GitHub requests. While it runs,
+`snapshot().github.backfill` shows `pages_done`, `pages_total` (null when GitHub sends no last page)
+and `pulls_seen`; it disappears when the walk ends. The first walk of an empty ledger raises its
+next items together at the end, so a client waiting with `wait` wakes a bounded number of times
+(about once for each role that received items), not once per item.
 `snapshot().github.as_of_is` says that `as_of` is the time of the last pull request list poll;
 a later full reconciliation advances it when it passes the point an incremental poll would have
 read, before the walk finishes.
+
+The first poll after every daemon start is the same full pass, because an incremental poll never
+reads a pull request nobody touched, and after downtime those rows are older than the merge gate
+accepts. Once it finishes, open pull requests have fresh evidence; later polls read only recent
+changes, with a full pass again every 60th poll.
+
+Merge records (the merge commit and who merged) for pull requests merged before the daemon saw
+them arrive in the background, after each poll: up to 10 reads per poll, within a quarter of the
+gate's freshness window (twice `poll_seconds`), newest first. At the default 60-second poll that
+is at most 600 reads an hour, and a history of 760 merged pull requests finishes in about 76
+polls. A pull request that cannot be read after repeated attempts is skipped until it changes.
+The merger is read only for pull requests updated in the last 14 days.
 
 When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rate limit, such as
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
@@ -31,9 +47,9 @@ once, `snapshot().github.unreadable` lists the resource with its status (refusal
 fifteen minutes after the last refused read), and `merge_gate` says the credential cannot read it.
 A compare that cannot be read for the overlap check records why (the file list reached GitHub's
 300-file compare limit, the PR was not ahead, or head or main moved during the read); the cause appears in
-the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. A failed check is
-not a flake candidate when it is in `ignore_checks`, and an annotation inside `.github/` is never
-an unchanged-path test candidate.
+the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. How failed checks
+become flake candidates, and what `ignore_checks` does to them, is under
+[flake candidates](#flake-candidates-and-ci-policy-jobs).
 
 ### GitHub App credentials
 
@@ -204,6 +220,34 @@ and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs
 This repository's own CI also accepts one Kody review for a whole PR through a `Merge gate`
 job; see [auto-merge and the Merge gate](auto-merge.md).
 
+### Flake candidates and CI policy jobs
+
+A failed check becomes a flake candidate, an item for the clerk, in three ways:
+
+- **Fail, then pass on the same head** (`same_head_pass`). The check failed, and a later attempt
+  on the same head passed. This ignores `ignore_checks`, because the retry proved the failure
+  flaky. A policy job that fails and then passes on its own retry shows up this way.
+- **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a
+  file the PR does not change. An annotation whose path is under `.github/` is never a candidate,
+  with no setting. Naming the check in `ignore_checks` keeps all of that check's candidates on the
+  PR's own head out, which matters for a policy job whose annotations point at paths outside
+  `.github/`.
+- **Across main commits** (`main_unchanged_test_pass`). A test that failed on one main commit,
+  passed on a later one and that the earlier change did not touch. An annotation under `.github/`
+  is never a candidate here either; `ignore_checks` is not consulted.
+
+To keep a policy job's failures on a PR out of the candidates, name the job as GitHub lists it:
+
+```toml
+[projects.example.github]
+repository = "owner/repository"
+ignore_checks = ["Policy check"]
+```
+
+An ignored check still holds the merge gate while pending, and `ignore_checks` also keeps a
+failing check from refusing the gate. When a policy job still appears as a candidate, read its
+`pattern`: `same_head_pass` means it passed on a retry, which no setting changes.
+
 ## Lane briefs
 
 The orchestrator can call `brief(work_item, worker)` for a configured worker.
@@ -231,7 +275,11 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 ## Post-merge checklists
 
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its
-current head SHA before `lane_ready` can attach one.
+current head SHA before `lane_ready` can attach one. A `lane_ready` call for another head, another
+PR or a PR the projection has not seen yet is refused with `conflict`. The refusal gives the head the
+projection holds for that PR and when the projection was last current. It also says the projection is
+behind when a fresh read from GitHub shows the head you gave, so wait for the next poll and call
+again. If GitHub cannot be read, the refusal says nothing about why.
 
 Pass `checklist` to `lane_ready` as an ordered array of records with `step`,
 `owner`, and `ref`. The named lane snapshot shows the declared version and
@@ -255,8 +303,9 @@ Goal evaluation needs an available GitHub issue projection. Configure
 [GitHub reads](#local-github-reads) for the project before evaluating a goal.
 
 1. Set `human_login` in the project table to use the human's GitHub login.
-2. With an orchestrator token, call `goal_set` with a name, goal text, and
-   request ID. For example, name the goal below `milestone-1-owners`.
+2. With an orchestrator token, call `goal_set` with a `name`, the goal `text`, and a
+   `request_id`, such as `goal_set(name="milestone-1-owners", text="every issue where ...",
+   request_id="goal-1")`. The goal below is the `text`.
 3. Call `goal` with that name to check progress. Omit the name to check all
    stored goals.
 
