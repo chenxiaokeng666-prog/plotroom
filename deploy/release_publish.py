@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -219,14 +219,39 @@ def stage_packages(
     return bool(missing)
 
 
+# PyPI lists an upload some seconds to a couple of minutes after it succeeds (0.1.1 and 0.1.2 each
+# lagged past the old 30-second window). Wait up to ten minutes, with a growing delay, inside the
+# publish job's 20-minute timeout.
+PYPI_WAIT_SECONDS = 600
+PYPI_DELAYS = (5, 10, 20, 30)
+
+
 def verify_pypi(proof: dict[str, Any]) -> None:
-    for count in range(6):
-        if not missing_packages(proof, pypi_files(proof["version"])):
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        try:
+            missing = missing_packages(proof, pypi_files(proof["version"]))
+            problem = "the verified distribution set is incomplete on PyPI"
+        except HTTPError as exc:
+            if exc.code < 500:
+                raise
+            exc.close()
+            missing, problem = ["(PyPI could not be read)"], f"PyPI answered HTTP {exc.code}"
+        except (URLError, TimeoutError) as exc:
+            missing, problem = ["(PyPI could not be read)"], f"PyPI could not be read: {exc}"
+        if not missing:
             print(f"PyPI version {proof['version']} matches the verified wheel and sdist.")
             return
-        if count < 5:
-            time.sleep(5)
-    raise ValueError("the verified distribution set is incomplete on PyPI")
+        elapsed = time.monotonic() - started
+        delay = PYPI_DELAYS[min(attempt, len(PYPI_DELAYS) - 1)]
+        if elapsed + delay > PYPI_WAIT_SECONDS:
+            raise ValueError(
+                f"{problem}: still missing {', '.join(missing)} after {elapsed:.0f} seconds"
+            )
+        print(f"PyPI does not list {', '.join(missing)} yet; checking again in {delay} seconds.")
+        time.sleep(delay)
+        attempt += 1
 
 
 def logged_output(key: str, value: str) -> None:

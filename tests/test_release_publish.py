@@ -286,6 +286,99 @@ def test_pypi_partial_resume_and_conflict(
         assert not (args.bundle / "refused").exists()
 
 
+class PypiClock:
+    """A fake clock and sleep, and PyPI answers that arrive in order."""
+
+    def __init__(self, answers: list[Any]) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.answers = answers
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def files(self, _version: str) -> list[dict[str, Any]]:
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def pypi_clock(
+    monkeypatch: pytest.MonkeyPatch, publisher: ModuleType, answers: list[Any]
+) -> PypiClock:
+    clock = PypiClock(answers)
+    monkeypatch.setattr(publisher.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(publisher.time, "sleep", clock.sleep)
+    monkeypatch.setattr(publisher, "pypi_files", clock.files)
+    return clock
+
+
+def listed(proof: dict[str, Any], *names: str) -> list[dict[str, Any]]:
+    return [
+        {"filename": name, "digests": {"sha256": proof["artifacts"][name]}, "yanked": False}
+        for name in names
+    ]
+
+
+def test_pypi_verify_waits_past_the_old_thirty_second_window(
+    monkeypatch: pytest.MonkeyPatch, publisher: ModuleType, proof: dict[str, Any]
+) -> None:
+    # The old loop made six reads five seconds apart. PyPI listed the files after about 100 seconds.
+    nothing: list[dict[str, Any]] = []
+    answers: list[Any] = [nothing] * 7
+    answers += [listed(proof, WHEEL), listed(proof, WHEEL, SDIST)]
+    clock = pypi_clock(monkeypatch, publisher, answers)
+    publisher.verify_pypi(proof)
+    assert sum(clock.sleeps) > 30
+    assert clock.sleeps[:4] == [5, 10, 20, 30]
+    assert max(clock.sleeps) == 30
+
+
+def test_pypi_verify_gives_up_at_the_deadline_naming_what_is_missing(
+    monkeypatch: pytest.MonkeyPatch, publisher: ModuleType, proof: dict[str, Any]
+) -> None:
+    clock = pypi_clock(monkeypatch, publisher, [listed(proof, WHEEL)])
+    with pytest.raises(ValueError, match=rf"incomplete on PyPI.*{SDIST}.*after \d+ seconds"):
+        publisher.verify_pypi(proof)
+    assert 500 < sum(clock.sleeps) <= publisher.PYPI_WAIT_SECONDS
+    assert publisher.PYPI_WAIT_SECONDS < 20 * 60
+
+
+@pytest.mark.parametrize("bad", ["hash", "yanked", "extra"])
+def test_pypi_verify_fails_at_once_on_a_different_file(
+    monkeypatch: pytest.MonkeyPatch, publisher: ModuleType, proof: dict[str, Any], bad: str
+) -> None:
+    entry = listed(proof, WHEEL)[0]
+    entry = {
+        "hash": {**entry, "digests": {"sha256": "0" * 64}},
+        "yanked": {**entry, "yanked": True},
+        "extra": {**entry, "filename": "extra.whl"},
+    }[bad]
+    clock = pypi_clock(monkeypatch, publisher, [[entry]])
+    with pytest.raises(ValueError, match="unexpected, yanked, or different"):
+        publisher.verify_pypi(proof)
+    assert clock.sleeps == []
+
+
+def test_pypi_verify_retries_a_transient_read_error(
+    monkeypatch: pytest.MonkeyPatch, publisher: ModuleType, proof: dict[str, Any]
+) -> None:
+    unavailable = HTTPError("https://pypi.org", 503, "unavailable", Message(), None)
+    answers: list[Any] = [unavailable, TimeoutError("slow"), listed(proof, WHEEL, SDIST)]
+    clock = pypi_clock(monkeypatch, publisher, answers)
+    publisher.verify_pypi(proof)
+    assert clock.sleeps == [5, 10]
+    client_error = HTTPError("https://pypi.org", 403, "forbidden", Message(), None)
+    pypi_clock(monkeypatch, publisher, [client_error])
+    with pytest.raises(HTTPError):
+        publisher.verify_pypi(proof)
+
+
 @pytest.mark.parametrize(
     "mode", ["absent", "existing", "different", "race", "bad-label", "broken-pull", "wrong-receipt"]
 )
