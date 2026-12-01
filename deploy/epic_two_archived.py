@@ -595,8 +595,8 @@ async def verify_merge_record(ledger: Ledger) -> None:
     The merge time comes with the pull request listing, so it is always pinned. The merger and
     the auto-merge fields come from one extra read that the daemon makes only for a pull request
     updated within ``MERGER_BACKFILL_WINDOW``. The archived pull request ages out of that window,
-    so the witness expects the read while the window is surely open, no read while it is surely
-    closed, and checks neither in the hour around the edge.
+    so the witness expects the read while the window is surely open, accepts the pinned record or
+    none while it is surely closed, and checks neither in the hour around the edge.
     """
     merged = await ledger.pull_request(REPO, 1)
     reviewed = await ledger.pull_request(REPO, 2)
@@ -614,9 +614,9 @@ async def verify_merge_record(ledger: Ledger) -> None:
     if updated >= edge + MERGER_WINDOW_MARGIN:
         assert fields == (MERGED_BY, False, None, None), error
     elif updated < edge - MERGER_WINDOW_MARGIN:
-        assert fields == (None, None, None, None), (
-            "archived pull #1 merge record was read outside the backfill window"
-        )
+        # Outside the window the merger is read only if the listing lacked the merge commit, and
+        # then the read fills the whole record. Either the complete pin or no record is correct.
+        assert fields in ((MERGED_BY, False, None, None), (None, None, None, None)), error
 
 
 async def verify_projection(ledger: Ledger) -> None:

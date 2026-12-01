@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import json
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -227,7 +228,15 @@ def test_integrated_failure_names_the_failing_site_without_provider_data(
         error,
     )
     assert "provider-secret-payload" not in error
-    assert acceptance.failure_site(RuntimeError("raised outside the repository")) == ""
+    helper = tmp_path / "external_failure.py"
+    helper.write_text(
+        'try:\n    raise RuntimeError("raised outside the repository")\n'
+        "except RuntimeError as error:\n    failure = error\n",
+        encoding="utf-8",
+    )
+    outside: BaseException = runpy.run_path(str(helper))["failure"]
+    assert outside.__traceback__ is not None
+    assert acceptance.failure_site(outside) == ""
 
 
 @pytest.mark.parametrize(
@@ -445,6 +454,7 @@ def test_archive_graphql_query_is_bound_to_the_fixture(acceptance: Any) -> None:
         ("missing", "archived pull roster changed", [[1, 2]]),
         ("extra", None, [[1, 2], [4, 5], [2]]),
         ("aged", None, [[1, 2], [4, 5], [2]]),
+        ("aged_time", "archived pull #1 merge record did not match its pin", [[1, 2], [4, 5], [2]]),
         ("merger", "archived pull #1 merge record did not match its pin", [[1, 2], [4, 5], [2]]),
         ("incomplete", "incomplete or unexpected detail attempt", [[1, 2], [4, 5]]),
         ("skipped", "incomplete or unexpected detail attempt", [[1, 2], []]),
@@ -465,9 +475,13 @@ async def test_archived_witness_accounts_for_terminal_polls_and_cleans_up(
     main = "a" * 40
     # The daemon reads a merger only for a pull request updated inside its backfill window, so
     # the fixture's update time is relative to the real clock. "aged" falls outside the window.
-    instant = datetime.now(UTC) - (timedelta(days=60) if fault == "aged" else timedelta())
+    instant = datetime.now(UTC) - (
+        timedelta(days=60) if fault in ("aged", "aged_time") else timedelta()
+    )
     now = instant.strftime("%Y-%m-%dT%H:%M:%SZ")
-    merged_at = archive.MERGED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged_at = (archive.MERGED_AT + timedelta(minutes=5 if fault == "aged_time" else 0)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     pulls: dict[int, dict[str, Any]] = {}
     for number, branch, head in (
         (1, archive.MERGED_BRANCH, archive.MERGED_HEAD),
