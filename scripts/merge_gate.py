@@ -9,7 +9,7 @@ It reads the live state of the pull request each time, never an event, so a re-r
 Kody reviews a PR's first head and posts no "Kody Code Review" check on later pushes, so a required
 check of that name leaves every later head BLOCKED. The rule here:
 
-  kody   some commit of the PR has a "Kody Code Review" check run, from the Kody app, that is
+  kody   some commit of the PR has a "Kody Code Review" check run (from the Kody app, when GitHub shows the app) that is
          COMPLETED with success or neutral. A later commit with no Kody run, or a skipped one, is
          fine once a qualifying review has completed. When the final diff touches code (a file
          outside the ticket tree, `_bmad-output/`), the PR's diff as of at least one reviewed
@@ -37,8 +37,9 @@ from typing import Any, cast
 
 KODY = "Kody Code Review"
 KODY_OK = frozenset({"success", "neutral"})
-# The numeric GitHub App id that branch protection pins for the Kody check. A check of the same
-# name from any other app does not count (override with KODY_APP_ID).
+# The numeric GitHub App id of the Kody check. A same-named run from a different app is rejected
+# when GitHub shows its app; the Actions token does not show other apps, so there the name decides
+# (override with KODY_APP_ID).
 KODY_APP_ID = 5822892
 TICKET_TREE = "_bmad-output/"
 PAGE = 100
@@ -125,11 +126,13 @@ def _nodes(value: Any, what: str) -> list[Mapping[str, Any]]:
 
 
 def _accepted_run(suite: Mapping[str, Any], run: Mapping[str, Any], app_id: int) -> bool:
+    # An installation token (the Actions GITHUB_TOKEN) cannot see another app's identity, so the
+    # suite's app is null there. A run is rejected only when GitHub shows a different app.
     app = suite.get("app")
+    shown = cast("Mapping[str, Any]", app).get("databaseId") if isinstance(app, dict) else None
     conclusion = run.get("conclusion")
     return (
-        isinstance(app, dict)
-        and cast("Mapping[str, Any]", app).get("databaseId") == app_id
+        shown in (None, app_id)
         and run.get("name") == KODY
         and run.get("status") == "COMPLETED"
         and isinstance(conclusion, str)

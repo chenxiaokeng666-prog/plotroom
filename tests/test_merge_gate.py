@@ -176,6 +176,14 @@ def test_a_refusal_names_the_kody_runs_it_saw(gate: Any) -> None:
     assert f"aaaaaaa app={OTHER_APP} COMPLETED/SKIPPED" in reason
 
 
+def test_a_run_whose_app_the_token_cannot_see_counts_by_name(gate: Any) -> None:
+    hidden = {"app": None, "checkRuns": {"pageInfo": {"hasNextPage": False}, "nodes": [run()]}}
+    assert (
+        judge(gate, Fake([payload([commit(A, [hidden])], head=A)], {PR_FILES: files("docs/a.md")}))
+        == []
+    )
+
+
 def test_check_run_from_another_app_does_not_count(gate: Any) -> None:
     fake = Fake([payload([commit(A, [suite([run()], app=OTHER_APP)])])])
     assert judge(gate, fake) != []

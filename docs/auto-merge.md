@@ -33,10 +33,12 @@ posted by the time it runs) turns that one review into a check every head gets.
 `scripts/merge_gate.py` (standard library only; `GITHUB_TOKEN` with `contents`, `pull-requests`
 and `checks` read) passes when:
 
-1. Some commit of the pull request has a `Kody Code Review` check run from the Kody GitHub App
-   (id `5822892`, the app branch protection pinned; override with `KODY_APP_ID`) that is
-   `COMPLETED` with conclusion `success` or `neutral`. A later head with no Kody run, or a skipped
-   one, is fine. A failed, cancelled or unfinished Kody run does not count.
+1. Some commit of the pull request has a `Kody Code Review` check run that is `COMPLETED` with conclusion `success` or `neutral`. A later head with no Kody run, or a skipped
+   one, is fine. A failed, cancelled or unfinished Kody run does not count. A same-named run from a different
+   app is rejected when GitHub shows the app (id `5822892` is Kody's; override with `KODY_APP_ID`),
+   but the Actions token cannot see other apps, so in CI the check run's name decides.
+   Branch protection pinned the app; this gate does not, so a repository app that posts a check
+   with Kody's name could satisfy it.
 2. If the final diff touches code (any file outside the ticket tree, `_bmad-output/`; a rename
    counts by both names), the pull request's diff as of at least one Kody-reviewed commit (the
    base to that commit) touches code too. Kody reviews the whole pull request as of the commit it
