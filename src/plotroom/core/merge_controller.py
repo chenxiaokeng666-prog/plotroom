@@ -1,5 +1,6 @@
 """Durable merge decisions and work items derived from a committed project view."""
 
+from collections.abc import Mapping
 from dataclasses import asdict, replace
 from hashlib import sha256
 from shlex import join
@@ -10,6 +11,7 @@ from plotroom.core.branch_updates import eligible_branch_update, stage_branch_up
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import recorded_refusal
+from plotroom.core.lane_merge_notice import notify_lane_merged
 from plotroom.core.merge_gate import (
     GatePolicy,
     GateSnapshot,
@@ -23,6 +25,7 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.merge_lane import MergeLaneIndex
 from plotroom.core.next_items import ItemKind
+from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.core.unit_of_work import UnitOfWork
 
 MERGE_VERDICT = "core.merge_verdict"
@@ -85,7 +88,13 @@ def pull_fields(pull: PullRequest) -> dict[str, Any]:
     return {"repository": pull.repository, "number": pull.number, "head_sha": pull.head_sha}
 
 
-async def observe_merge(uow: UnitOfWork, pull: PullRequest, *, transition: bool) -> None:
+async def observe_merge(
+    uow: UnitOfWork,
+    pull: PullRequest,
+    *,
+    transition: bool,
+    routes: Mapping[str, DeliveryRoute],
+) -> None:
     observation_key = f"{pull.repository}#{pull.number}@{pull.head_sha}"
     pending = await uow.find_event("core", MERGE_OBSERVATION_PENDING, observation_key)
     if not transition and pending is None:
@@ -123,8 +132,10 @@ async def observe_merge(uow: UnitOfWork, pull: PullRequest, *, transition: bool)
     receipt = await uow.append(
         NewEvent("core", MERGE_OBSERVED, key, context, f"MERGED #{pull.number} ({classification})")
     )
-    if receipt.created and classification == "outside_gate":
-        await uow.raise_item(OUTSIDE_GATE_MERGE, key, "orchestrator", context)
+    if receipt.created:
+        await notify_lane_merged(uow, pull, receipt.event, pull.merge_commit_sha, routes)
+        if classification == "outside_gate":
+            await uow.raise_item(OUTSIDE_GATE_MERGE, key, "orchestrator", context)
 
 
 async def log_verdict(
@@ -301,6 +312,7 @@ async def reconcile_merge_controller(
     stage_fixture_merges: bool,
     branch_updates: bool,
     observations_only: bool = False,
+    delivery_routes: Mapping[str, DeliveryRoute] | None = None,
 ) -> None:
     """Record merge observations, then reconcile each affected pull request's gate and items.
 
@@ -310,7 +322,7 @@ async def reconcile_merge_controller(
     for number in sorted(uow.merge_observations):
         pull, transition = uow.merge_observations[number]
         if pull.repository == repository:
-            await observe_merge(uow, pull, transition=transition)
+            await observe_merge(uow, pull, transition=transition, routes=delivery_routes or {})
     if observations_only:
         return
     numbers = set(uow.merge_pull_numbers)

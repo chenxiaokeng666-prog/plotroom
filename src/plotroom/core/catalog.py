@@ -53,6 +53,7 @@ from plotroom.core.intake import (
     TURN_FIELDS,
     TURN_REPORT,
 )
+from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED_ITEM
 from plotroom.core.lanes import (
     LANE_WAITING,
     archive_lane,
@@ -105,6 +106,7 @@ class Catalog:
     trigger_leaves: LeafRegistry | None = None
     workers: frozenset[str] = frozenset()
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    delivery_routes: Mapping[str, DeliveryRoute] = field(default_factory=lambda: {})
 
     def register_item(self, kind: ItemKind) -> None:
         if kind.name in self.items:
@@ -137,6 +139,7 @@ def build_catalog(
         trigger_leaves=leaves,
         workers=workers,
         read_roles={BRIEF: frozenset({"orchestrator"})},
+        delivery_routes=routes,
     )
     catalog.commands.register(
         Command(
@@ -210,6 +213,7 @@ def build_catalog(
     events.register(EventKind(CHECKLIST_EMPTY, CHECKLIST_EMPTY_FIELDS, frozenset({"system"})))
     events.register(EventKind(MAIN_RED_REPORTED, MAIN_RED_FIELDS, frozenset({"system"})))
     catalog.register_item(MAIN_RED_ITEM)
+    catalog.register_item(LANE_MERGE_UNROUTED_ITEM)
     events.register(EventKind(FLAKE_EVENT, FLAKE_FIELDS, frozenset({"system"})))
     events.register(EventKind(MAIN_FLAKE_EVENT, FAILURE_FIELDS, frozenset({"system"})))
     catalog.register_item(ItemKind(FLAKE_CANDIDATE, 10, False, ("Investigate the flaky check",)))

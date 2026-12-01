@@ -437,6 +437,7 @@ class Ledger:
                 stage_fixture_merges=self._fixture_merge_enabled,
                 branch_updates=self._fixture_branch_updates,
                 observations_only=deferred,
+                delivery_routes=self._catalog.delivery_routes,
             )
 
     async def _evaluate_triggers(self, tx: Transaction) -> None:
