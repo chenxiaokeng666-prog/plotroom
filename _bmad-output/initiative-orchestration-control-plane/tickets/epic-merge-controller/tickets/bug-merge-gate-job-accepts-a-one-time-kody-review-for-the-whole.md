@@ -30,3 +30,4 @@ Verify: Fixture tests show a reviewed commit followed by unreviewed ones passes,
 
 - Decision: 2026-11-30, mgd43b in the batch 1 lane: "we should fix this", then "start a session", and that this repository should work the same way as another of their repositories, which requires a Merge gate job instead of the Kody check.
 - Post-merge for mgd43b: in main's required checks, replace 'Kody Code Review' with 'Merge gate'.
+- Decision: 2026-11-30, scope widened to match the owner's ask that this repository work like their other one: the PR also adds `.github/rulesets/main.json` (required checks "Merge gate" and both Python checks, no Kody check, no bypass user id in the public file) and `docs/auto-merge.md`. Applying the ruleset on GitHub stays with mgd43b.
