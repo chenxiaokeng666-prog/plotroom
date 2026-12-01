@@ -18,8 +18,15 @@ from plotroom.core.catalog import build_catalog
 from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.github_projection import CHECKS, MAIN_CI, GitHubRecord, GitHubResource
+from plotroom.core.job_failure import locate_failure, log_lines
 from plotroom.core.ledger import Ledger
-from plotroom.core.main_red import MAIN_RED, MAIN_RED_REPORTED, MAX_LOG_CHARS
+from plotroom.core.main_red import (
+    MAIN_RED,
+    MAIN_RED_REPORTED,
+    MAX_LOG_CHARS,
+    log_excerpt,
+    root_cause,
+)
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.snapshot import estimate_tokens, render_job_log
@@ -141,10 +148,13 @@ LOG = (
 )
 
 
-def serve_logs(monkeypatch: pytest.MonkeyPatch, seen: list[int]) -> httpx.MockTransport:
+def serve_logs(
+    monkeypatch: pytest.MonkeyPatch, seen: list[int], texts: dict[int, str] | None = None
+) -> httpx.MockTransport:
     async def tail(url: httpx.URL, keep: int, limit: int) -> tuple[bytes, int]:
         assert url.host == "results-receiver.actions.githubusercontent.com"
-        body = LOG.encode()
+        job = int(url.path.rsplit("/", 1)[1])
+        body = (texts or {}).get(job, LOG).encode()
         return body[-keep:], len(body)
 
     monkeypatch.setattr(job_logs_module, "download_tail", tail)
@@ -217,7 +227,7 @@ async def test_red_run_opens_one_item_with_tests_excerpts_and_readable_logs(
         await store.close()
 
 
-async def test_a_job_without_test_evidence_gets_the_log_tail_as_its_excerpt(
+async def test_a_job_without_test_evidence_gets_the_log_from_its_first_error_line_as_its_excerpt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store = await build(tmp_path)
@@ -228,7 +238,8 @@ async def test_a_job_without_test_evidence_gets_the_log_tail_as_its_excerpt(
         [item] = await items(ledger)
         [job] = item.context["jobs"]
         assert "tests" not in job
-        assert job["log_excerpt"] == "line 300\nFAILED tests/test_x.py::test_y\nassert 1 == 2"
+        assert job["log_excerpt"] == "FAILED tests/test_x.py::test_y\nassert 1 == 2"
+        assert job["failing_tests"] == ["tests/test_x.py::test_y"]
     finally:
         await ledger.stop()
         await store.close()
@@ -538,3 +549,209 @@ async def test_an_acknowledged_report_is_not_reopened_by_later_evidence(
     finally:
         await ledger.stop()
         await store.close()
+
+
+def actions_log(
+    steps: list[tuple[str, list[str]]], *, error_at: str, cleanup: bool = True, second: int = 0
+) -> str:
+    """A raw job log: timestamped lines, step groups, the ##[error] mark, then the cleanup."""
+    out: list[str] = []
+    for name, output in steps:
+        out += [
+            f"##[group]Run {name}",
+            name,
+            "shell: /usr/bin/bash -e {0}",
+            "##[endgroup]",
+            *output,
+        ]
+    out.append(f"##[error]{error_at}")
+    if cleanup:
+        out += [
+            "Post job cleanup.",
+            "[command]/usr/bin/git submodule foreach --recursive git config --local --name-only",
+            "Cleaning up orphan processes",
+            "##[warning]Node.js 20 actions are deprecated.",
+        ]
+    return "\n".join(f"2026-11-30T11:00:{second:02d}.1234567Z {line}" for line in out)
+
+
+PYTEST_FAILURE = actions_log(
+    [
+        ("actions/checkout@v4", ["Syncing repository", "error: none of these is a failure"]),
+        (
+            "uv run pytest -q",
+            [
+                "collected 40 items",
+                "_____ test_y _____",
+                "E   assert 1 == 2",
+                "FAILED tests/test_x.py::test_y - assert 1 == 2",
+                "FAILED tests/test_x.py::test_z",
+                "2 failed, 38 passed in 3.2s",
+            ],
+        ),
+    ],
+    error_at="Process completed with exit code 1.",
+)
+
+
+def test_the_failure_is_the_failing_step_not_the_cleanup_after_it() -> None:
+    failure = locate_failure(PYTEST_FAILURE)
+    assert failure is not None
+    assert failure.step == "Run uv run pytest -q"
+    lines = log_lines(PYTEST_FAILURE)
+    assert lines[failure.line] == "E   assert 1 == 2"
+    assert lines[failure.step_line or 0] == "##[group]Run uv run pytest -q"
+    assert failure.tests == ("tests/test_x.py::test_y", "tests/test_x.py::test_z")
+    assert log_excerpt(PYTEST_FAILURE) == (
+        "E   assert 1 == 2\nFAILED tests/test_x.py::test_y - assert 1 == 2\n"
+        "FAILED tests/test_x.py::test_z"
+    )
+
+
+def test_a_failure_with_no_error_text_starts_at_the_error_mark() -> None:
+    log = actions_log(
+        [("make build", ["compiling", "linking"])], error_at="Process completed with exit code 2."
+    )
+    failure = locate_failure(log)
+    assert failure is not None
+    assert failure.step == "Run make build"
+    assert log_lines(log)[failure.line] == "##[error]Process completed with exit code 2."
+    assert log_excerpt(log).splitlines()[0] == "##[error]Process completed with exit code 2."
+
+
+def test_a_log_without_markers_has_no_failure_and_skips_the_cleanup_in_its_excerpt() -> None:
+    text = "setup\nrunning\nall quiet\nPost job cleanup.\n[command]git config\nCleaning up"
+    assert locate_failure(text) is None
+    assert log_excerpt(text) == "setup\nrunning\nall quiet"
+    assert locate_failure("") is None
+    assert log_excerpt("") == ""
+
+
+def test_a_log_cut_before_its_step_marker_still_finds_the_failure() -> None:
+    cut = "\n".join(PYTEST_FAILURE.splitlines()[-14:])
+    failure = locate_failure(cut)
+    assert failure is not None
+    assert failure.step is None
+    assert log_excerpt(cut).splitlines()[0].startswith("E ")
+
+
+async def test_every_failing_job_names_its_step_and_the_excerpt_starts_at_the_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(ledger, run_record("failure"))
+        async with httpx.AsyncClient(
+            transport=serve_logs(monkeypatch, [], {7: PYTEST_FAILURE})
+        ) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        [job] = item.context["jobs"]
+        assert job["failing_step"] == "Run uv run pytest -q"
+        assert job["log_excerpt"].startswith("E   assert 1 == 2\n")
+        assert "Post job cleanup" not in job["log_excerpt"]
+        assert job["failing_tests"] == ["tests/test_x.py::test_y", "tests/test_x.py::test_z"]
+        assert "root_cause" not in item.context  # one failing job is not a comparison
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def eleven_jobs() -> tuple[list[dict[str, Any]], dict[int, str]]:
+    jobs = [
+        {
+            "id": 100 + n,
+            "name": f"job-{n}",
+            "status": "completed",
+            "conclusion": "failure",
+            "check_run_id": 1000 + n,
+        }
+        for n in range(11)
+    ]
+    texts: dict[int, str] = {
+        100 + n: actions_log(
+            [("uv run pytest -q", ["FAILED tests/test_a.py::test_b" if n == 4 else "boom"])],
+            error_at="Process completed with exit code 1.",
+            second=10 + n if n != 4 else 1,
+        )
+        for n in range(11)
+    }
+    return jobs, texts
+
+
+async def test_the_item_names_the_job_that_failed_first_and_its_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        jobs, texts = eleven_jobs()
+        await seed(ledger, run_record("failure", jobs=jobs))
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [], texts)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert item.context["jobs_omitted"] == 1
+        assert item.context["root_cause"] == {
+            "job": 104,
+            "name": "job-4",
+            "failing_step": "Run uv run pytest -q",
+            "tests": ["tests/test_a.py::test_b"],
+        }
+        assert all(job["failing_step"] == "Run uv run pytest -q" for job in item.context["jobs"])
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def test_no_root_cause_is_named_when_the_first_failures_tie() -> None:
+    jobs = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+    same = actions_log([("go", ["x"])], error_at="Process completed with exit code 1.")
+    logs = {1: {"text": same}, 2: {"text": same}}
+    reports = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+    assert root_cause(jobs, logs, reports) is None
+    assert root_cause(jobs[:1], logs, reports[:1]) is None
+
+
+def log_with_failure_at(line_count: int, at: int) -> dict[str, Any]:
+    text = "\n".join(
+        ["##[group]Run pytest", "pytest", "##[endgroup]"]
+        + [f"ok {n}" if n != at else "E   boom" for n in range(1, line_count)]
+        + ["##[error]Process completed with exit code 1.", "Post job cleanup."]
+    )
+    return {"job": 1, "run": "1/1", "truncated": False, "bytes": len(text), "text": text}
+
+
+def test_ci_log_opens_the_page_with_the_first_error_line_of_a_long_log() -> None:
+    log = log_with_failure_at(1200, 900)
+    start = render_job_log(log, 0, 2000)
+    assert "E   boom" not in start["lines"]
+    assert start["failure_offset"] == 3 + 899
+    assert start["step_offset"] == 0
+    page = render_job_log(log, 0, 2000, at="failure")
+    assert page["lines"][0] == "E   boom"
+    assert page["offset"] == start["failure_offset"]
+    step = render_job_log(log, 0, 2000, at="step")
+    assert step["lines"][0] == "##[group]Run pytest"
+    # Paging on from the failure reads the rest of the log.
+    rest = [*page["lines"]]
+    while "next_offset" in page:
+        page = render_job_log(log, page["next_offset"], 2000)
+        rest += page["lines"]
+    assert rest[-2:] == ["##[error]Process completed with exit code 1.", "Post job cleanup."]
+
+
+def test_ci_log_without_a_failure_starts_at_the_offset_whatever_at_says() -> None:
+    log = {"job": 1, "run": "1/1", "truncated": False, "bytes": 9, "text": "a\nb\nc"}
+    page = render_job_log(log, 1, 2000, at="failure")
+    assert page["lines"] == ["b", "c"]
+    assert "failure_offset" not in page
+
+
+@pytest.mark.parametrize("budget", [160, 400])
+def test_log_pages_with_failure_marks_still_fit_a_small_budget(budget: int) -> None:
+    log = log_with_failure_at(30, 12)
+    pages = [render_job_log(log, 0, budget, at="failure")]
+    while "next_offset" in pages[-1]:
+        pages.append(render_job_log(log, pages[-1]["next_offset"], budget))
+    for page in pages:
+        assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= budget
+    assert pages[0]["lines"][0] == "E   boom"

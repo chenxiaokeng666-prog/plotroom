@@ -12,6 +12,7 @@ from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError
 from plotroom.core.github import GITHUB_AS_OF_IS, GitHubSummary
+from plotroom.core.job_failure import locate_failure
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
@@ -210,12 +211,13 @@ def render_pulls(
     )
 
 
-def _log_segment_width(log: dict[str, Any], budget: int) -> int:
+def _log_segment_width(log: dict[str, Any], budget: int, *, marked: bool = False) -> int:
     """The widest segment that fits one page alone, found from the budget so every page agrees."""
     width = LOG_SEGMENT_WIDTH
     while width > 1:
         probe = {
             **_log_header(log, 10**9, 10**9),
+            **({"failure_offset": 10**9, "step_offset": 10**9} if marked else {}),
             "lines": ["\u20ac" * width],
             "next_offset": 10**9,
         }
@@ -236,18 +238,34 @@ def _log_header(log: dict[str, Any], total: int, offset: int) -> dict[str, Any]:
     }
 
 
-def render_job_log(log: dict[str, Any], offset: int, budget: int) -> dict[str, Any]:
+LOG_STARTS = ("start", "step", "failure")
+
+
+def render_job_log(
+    log: dict[str, Any], offset: int, budget: int, *, at: str = "start"
+) -> dict[str, Any]:
     """One budgeted page of a kept job log, by segment offset.
 
     A line wider than a page is cut into fixed-width segments, so the whole log can be read.
+    ``at`` starts the page at the failing step (``step``) or its first error line (``failure``)
+    when the log shows them, and at ``offset`` otherwise. The page always says where they are.
     """
-    width = _log_segment_width(log, budget)
-    lines = [
-        line[start : start + width]
-        for line in str(log["text"]).splitlines()
-        for start in range(0, max(len(line), 1), width)
-    ]
-    data: dict[str, Any] = {**_log_header(log, len(lines), offset), "lines": []}
+    failure = locate_failure(str(log["text"]))
+    width = _log_segment_width(log, budget, marked=failure is not None)
+    lines: list[str] = []
+    first: list[int] = []  # the segment offset where each source line begins
+    for line in str(log["text"]).splitlines():
+        first.append(len(lines))
+        lines.extend(line[start : start + width] for start in range(0, max(len(line), 1), width))
+    marks: dict[str, int] = {}
+    if failure is not None:
+        marks["failure_offset"] = first[failure.line]
+        if failure.step_line is not None:
+            marks["step_offset"] = first[failure.step_line]
+    wanted = {"step": "step_offset", "failure": "failure_offset"}.get(at)
+    if wanted is not None and wanted in marks:
+        offset = marks[wanted]
+    data: dict[str, Any] = {**_log_header(log, len(lines), offset), **marks, "lines": []}
     if not _fits(data, budget):
         raise LedgerError("unavailable", "log page exceeds the configured token budget")
     page: list[str] = data["lines"]

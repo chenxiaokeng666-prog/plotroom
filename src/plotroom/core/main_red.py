@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
+from plotroom.core.job_failure import Failure, locate_failure, log_lines
 from plotroom.core.merge_flakes import FAILURES
 from plotroom.core.merge_gate import (
     GatePolicy,
@@ -40,7 +41,7 @@ MAIN_RED_ITEM = ItemKind(
     5,
     True,
     (
-        "Read each failing job's log with ci_log(job=...)",
+        'Read a failing job\'s log at its failure with ci_log(job=..., at="failure")',
         "Fix main or start a lane for the fix; the merge gate refuses while main is red",
     ),
 )
@@ -56,6 +57,21 @@ def excerpt(text: str, *, tail: bool = False) -> str:
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     chosen = lines[-EXCERPT_LINES:] if tail else lines[:EXCERPT_LINES]
     return "\n".join(line[:EXCERPT_LINE_WIDTH] for line in chosen)
+
+
+def log_excerpt(text: str) -> str:
+    """Three lines from where the log shows the job failed, never its post-job cleanup.
+
+    The failing step's first error line starts it. A log with no recognizable failure gives the
+    last lines before Actions' cleanup, or its first lines when the cleanup is all it holds.
+    """
+    failure = locate_failure(text)
+    lines = log_lines(text)
+    if failure is not None:
+        return excerpt("\n".join(lines[failure.line :]))
+    if "Post job cleanup." in lines:
+        lines = lines[: lines.index("Post job cleanup.")]
+    return excerpt("\n".join(lines), tail=True)
 
 
 def run_key(run: GitHubRecord) -> str:
@@ -144,9 +160,42 @@ def job_report(
         report["tests"] = tests[:MAX_TESTS_PER_JOB]
         if len(tests) > MAX_TESTS_PER_JOB:
             report["tests_omitted"] = len(tests) - MAX_TESTS_PER_JOB
-    elif log is not None:
-        report["log_excerpt"] = excerpt(log["text"], tail=True)
+    if log is not None:
+        failure = locate_failure(log["text"])
+        if failure is not None and failure.step is not None:
+            report["failing_step"] = failure.step
+        if not tests:
+            report["log_excerpt"] = log_excerpt(log["text"])
+            if failure is not None and failure.tests:
+                report["failing_tests"] = list(failure.tests)
     return report
+
+
+def root_cause(
+    jobs: list[dict[str, Any]], logs: dict[int, dict[str, Any]], reports: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The job whose log shows the earliest failure, named only when it is unambiguous.
+
+    The jobs of one run fail together, and the first to fail is the likeliest cause of the
+    others. It needs two failures with logged times, and a strictly earliest one.
+    """
+    found: list[tuple[Any, dict[str, Any], Failure]] = []
+    for job, report in zip(jobs, reports, strict=True):
+        log = logs.get(job["id"])
+        failure = locate_failure(log["text"]) if log is not None else None
+        if failure is not None and failure.at is not None:
+            found.append((failure.at, report, failure))
+    found.sort(key=lambda entry: entry[0])
+    if len(found) < 2 or found[0][0] == found[1][0]:
+        return None
+    _, report, failure = found[0]
+    cause: dict[str, Any] = {"job": report["id"], "name": report["name"]}
+    if failure.step is not None:
+        cause["failing_step"] = failure.step
+    tests = [entry["test"] for entry in report.get("tests", [])] or list(failure.tests)
+    if tests:
+        cause["tests"] = tests
+    return cause
 
 
 async def report_red_main(
@@ -179,14 +228,17 @@ async def report_red_main(
     active = await uow.active_item(MAIN_RED, key)
     if reported is not None and (active is None or active.state != "open"):
         return  # reported and since acknowledged (snoozed): later evidence does not reopen it
+    reports = [job_report(job, checks, logs.get(job["id"])) for job in jobs[:MAX_JOBS]]
     context: dict[str, Any] = {
         "repository": repository,
         "run": run.fields["id"],
         "attempt": run.fields["attempt"],
         "head_sha": head,
         "conclusion": run.fields["conclusion"],
-        "jobs": [job_report(job, checks, logs.get(job["id"])) for job in jobs[:MAX_JOBS]],
+        "jobs": reports,
     }
+    if (cause := root_cause(jobs[:MAX_JOBS], logs, reports)) is not None:
+        context["root_cause"] = cause
     if len(jobs) > MAX_JOBS:
         context["jobs_omitted"] = len(jobs) - MAX_JOBS
     if reported is None:

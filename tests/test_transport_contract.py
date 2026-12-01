@@ -630,6 +630,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert [(row["number"], row["lane"]) for row in listed][:1] == [(1, "lane")]
         assert listed[0]["state"] == "open"
         await call("ci_log", job=1, error="not_found")
+        await call("ci_log", job=1, at="middle", error="invalid")
+        await call("ci_log", job=1, at="failure", offset=3, error="invalid")
         assert (await call("release", lane="lane", globs=["src/**"]))["changed"]
         assert (
             await call(

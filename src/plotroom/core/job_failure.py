@@ -1,0 +1,99 @@
+"""Find where a failing Actions job went wrong in its raw log.
+
+A raw job log is one line per output line, each prefixed with a timestamp. A step opens with a
+``##[group]Run ...`` line, GitHub marks the failure with ``##[error]``, and then Actions appends
+its post-job cleanup, which says nothing about why the job failed. Both the red-main excerpts and
+``ci_log`` use this one reading of the log, so they agree on where the failure is.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+STEP_WIDTH = 120
+MAX_TEST_IDS = 20
+
+_TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?")
+_STEP = "##[group]Run "
+_GROUP_END = "##[endgroup]"
+_ERROR = "##[error]"
+_CLEANUP = "Post job cleanup."
+_ERROR_LINE = re.compile(
+    r"(?i)(\b(error|errors|fail|failed|failure|fatal|exception|traceback|panic|assertionerror)\b"
+    r"|^E {2,}\S)"
+)
+_NO_ERROR = re.compile(r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b")
+_TEST_ID = (
+    re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)"),  # pytest's short summary
+    re.compile(r"^--- FAIL: (\S+)"),  # go test
+)
+
+
+@dataclass(frozen=True)
+class Failure:
+    """Where a job's log shows it failed, as indexes into the log's lines."""
+
+    line: int  # the first error line
+    step: str | None = None  # the failing step as the log names it, "Run ..."
+    step_line: int | None = None  # the line that opens that step
+    tests: tuple[str, ...] = ()  # failing test ids the step's output lists
+    at: datetime | None = None  # when the first error line was logged
+
+
+def _clean(line: str) -> tuple[str, datetime | None]:
+    match = _TIMESTAMP.match(line)
+    if match is None:
+        return line.strip(), None
+    try:
+        stamp = datetime.fromisoformat(match.group(1))
+    except ValueError:
+        stamp = None
+    return line[match.end() :].strip(), stamp
+
+
+def log_lines(text: str) -> list[str]:
+    """The log's lines without their timestamps."""
+    return [_clean(line)[0] for line in text.splitlines()]
+
+
+def locate_failure(text: str) -> Failure | None:
+    """The failing step and its first error line, or None when the log shows neither."""
+    cleaned = [_clean(line) for line in text.splitlines()]
+    texts = [line for line, _ in cleaned]
+    end = next((i for i, line in enumerate(texts) if line == _CLEANUP), len(texts))
+    marker = next((i for i, line in enumerate(texts[:end]) if line.startswith(_ERROR)), None)
+    stop = marker if marker is not None else end - 1
+    step_line = next(
+        (i for i in range(min(stop, end - 1), -1, -1) if texts[i].startswith(_STEP)), None
+    )
+    first = 0
+    if step_line is not None:
+        first = step_line + 1
+        # The step's own header (its script and environment) is not its output.
+        for i in range(step_line + 1, stop + 1):
+            if texts[i] == _GROUP_END:
+                first = i + 1
+                break
+            if texts[i].startswith("##["):
+                break
+    line = next(
+        (
+            i
+            for i in range(first, stop + 1)
+            if _ERROR_LINE.search(texts[i]) and not _NO_ERROR.search(texts[i])
+        ),
+        marker,
+    )
+    if line is None:
+        return None
+    step = None
+    if step_line is not None:
+        step = texts[step_line].removeprefix("##[group]")[:STEP_WIDTH]
+    tests: list[str] = []
+    for i in range(first, stop + 1):
+        for pattern in _TEST_ID:
+            if (found := pattern.match(texts[i])) and found.group(1) not in tests:
+                tests.append(found.group(1))
+    return Failure(line, step, step_line, tuple(tests[:MAX_TEST_IDS]), cleaned[line][1])
