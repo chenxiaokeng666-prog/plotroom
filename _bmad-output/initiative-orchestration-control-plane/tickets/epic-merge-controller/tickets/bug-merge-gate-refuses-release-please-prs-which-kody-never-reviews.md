@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "299"
 remote: "https://github.com/mgd43b/plotroom/issues/299"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Merge gate refuses Release Please PRs, which Kody never reviews
