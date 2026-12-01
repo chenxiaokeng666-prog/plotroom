@@ -215,6 +215,8 @@ async def _projection_mismatch(
         )
     elif held.branch != lane.branch:
         seen = f"the projection holds PR #{number} on branch {held.branch}{when}, not the lane's"
+    elif open_pull is None:
+        seen = f"the projection has no single open PR on the lane's branch{when}"
     else:
         message = (
             f"{PROJECTION_REFUSAL}: the projection holds head {held.head_sha} for PR #{number}"

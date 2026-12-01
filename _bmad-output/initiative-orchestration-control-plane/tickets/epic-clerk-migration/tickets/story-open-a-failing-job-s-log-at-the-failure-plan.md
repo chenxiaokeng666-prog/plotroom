@@ -61,3 +61,5 @@ One quick lens over the combined diff (five tickets), then triage by the lane.
 - medium, patched: `root_cause` named a job while a listed job had no kept log; every listed job must now have a located failure with a time; `test_no_root_cause_is_named_while_a_listed_job_has_no_located_failure`.
 - medium, patched: the time compared was the first error-looking line's, so noise could win; it is the failing step's `##[error]` time.
 - accepted, documented: "first failure" is a heuristic for a root cause; the field keeps the ticket's name, and the plan and `docs/tools.md` say how it is chosen and that jobs beyond the ten listed are not compared.
+- Kody review, patched: a failure with no `##[error]` mark took its time from the first error-looking line, so a stray warning could rank a job; `Failure.at` is now the mark's time only; `test_a_stray_error_line_without_a_failure_mark_cannot_rank_a_job`.
+- Kody review, patched: failed-test collection kept scanning past the 20 it returns, with a membership check on a growing list; it stops at the cap; `test_only_the_first_twenty_failed_tests_are_collected`.

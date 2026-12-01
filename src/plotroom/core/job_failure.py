@@ -101,8 +101,11 @@ def locate_failure(text: str) -> Failure | None:
         step = texts[step_line].removeprefix("##[group]")[:STEP_WIDTH]
     tests: list[str] = []
     for i in range(first, stop + 1):
+        if len(tests) >= MAX_TEST_IDS:
+            break
         for pattern in _TEST_ID:
             if (found := pattern.match(texts[i])) and found.group(1) not in tests:
                 tests.append(found.group(1))
-    at = cleaned[marker][1] if marker is not None else cleaned[line][1]
+    # Only the failure mark's own time ranks jobs; a stray error-looking line proves nothing.
+    at = cleaned[marker][1] if marker is not None else None
     return Failure(line, end, step, step_line, tuple(tests[:MAX_TEST_IDS]), at)

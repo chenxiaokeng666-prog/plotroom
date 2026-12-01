@@ -831,6 +831,26 @@ def test_ansi_colors_do_not_hide_the_failure_or_reach_the_excerpt() -> None:
     assert "\x1b" not in log_excerpt(text)
 
 
+def test_a_stray_error_line_without_a_failure_mark_cannot_rank_a_job() -> None:
+    stamp = "2026-11-30T11:00:01.1Z "
+    text = f"{stamp}##[group]Run go\n{stamp}##[endgroup]\n{stamp}warning: error recovered\n"
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.at is None  # found for the excerpt, but it proves no time
+    jobs = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+    marked = actions_log([("go", ["x"])], error_at="Process completed with exit code 1.")
+    reports = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+    assert root_cause(jobs, {1: {"text": text}, 2: {"text": marked}}, reports) is None
+
+
+def test_only_the_first_twenty_failed_tests_are_collected() -> None:
+    summary = [f"FAILED tests/test_x.py::test_{n}" for n in range(500)]
+    text = "\n".join(["##[group]Run pytest", "##[endgroup]", *summary, "##[error]exit 1"])
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.tests == tuple(f"tests/test_x.py::test_{n}" for n in range(20))
+
+
 def test_no_root_cause_is_named_while_a_listed_job_has_no_located_failure() -> None:
     jobs = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}]
     early = actions_log([("go", ["x"])], error_at="Process completed with exit code 1.", second=1)

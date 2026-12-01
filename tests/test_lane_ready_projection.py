@@ -1,5 +1,6 @@
 """lane_ready's refusal says what the projection holds, and that it is behind only when proven."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -200,29 +201,68 @@ async def test_the_daemon_says_nothing_when_the_pr_is_not_an_open_readable_head(
     assert await head_reader(board, monkeypatch, answer).read_pull_head(12) is None
 
 
-async def test_a_retry_loop_is_answered_from_the_last_read_for_a_few_seconds(
-    board: Ledger, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reads: list[int] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
+def counting_poller(
+    board: Ledger,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[int],
+    gate: asyncio.Event | None = None,
+) -> GitHubDetailPoller:
+    async def answer(_request: httpx.Request) -> httpx.Response:
         reads.append(1)
+        if gate is not None:
+            await gate.wait()
         return httpx.Response(200, json=pull_json())
 
     def client(_credential: object) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(answer))
 
     monkeypatch.setattr(github_details, "repository_client", client)
-    poller = GitHubDetailPoller(
+    return GitHubDetailPoller(
         board,
         FixedClock(),
         GitHubReadClient("https://api.github.com", REPO),
         LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
     )
+
+
+async def test_a_retry_loop_is_not_answered_with_a_head_that_may_have_moved(
+    board: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    poller = counting_poller(board, monkeypatch, reads)
     now = [100.0]
     monkeypatch.setattr(github_details, "monotonic", lambda: now[0])
-    assert [await poller.read_pull_head(12) for _ in range(3)] == [PUSHED] * 3
+    assert await poller.read_pull_head(12) == PUSHED
+    # Inside the window nothing is read and nothing is asserted.
+    assert [await poller.read_pull_head(12) for _ in range(3)] == [None] * 3
     assert len(reads) == 1
     now[0] += github_details.PULL_HEAD_CACHE_SECONDS + 1
     assert await poller.read_pull_head(12) == PUSHED
     assert len(reads) == 2
+
+
+async def test_callers_that_arrive_during_a_read_share_it(
+    board: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    gate = asyncio.Event()
+    poller = counting_poller(board, monkeypatch, reads, gate)
+    waiting = [asyncio.create_task(poller.read_pull_head(12)) for _ in range(4)]
+    await asyncio.sleep(0.05)
+    waiting[0].cancel()  # one caller giving up does not cancel the shared read
+    gate.set()
+    results = await asyncio.gather(*waiting, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert results[1:] == [PUSHED] * 3
+    assert len(reads) == 1
+
+
+async def test_two_open_prs_on_the_lanes_branch_are_not_called_a_head_mismatch(
+    board: Ledger,
+) -> None:
+    await project(board, open_pull(12), open_pull(13, head="d" * 40))
+    message = await refusal(board, pr=12, head=HELD)
+    assert message.endswith(
+        f"the projection has no single open PR on the lane's branch as of {AS_OF}"
+    )
+    assert "not the given" not in message

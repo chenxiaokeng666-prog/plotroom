@@ -59,5 +59,8 @@ context: ['AGENTS.md']
 
 One quick lens over the combined diff (five tickets), then triage by the lane.
 
-- medium, patched: every refused `lane_ready` made a GitHub call, so a retry loop could spend the rate limit; the read is cached per PR for 10 seconds; `test_a_retry_loop_is_answered_from_the_last_read_for_a_few_seconds`.
+- medium, patched: every refused `lane_ready` made a GitHub call, so a retry loop could spend the rate limit; the read is not repeated for 10 seconds per PR (see the Kody entries below).
 - low, patched: `docs/features.md` said every mismatch names the held head; only the same-PR case does, and the text now says what the other cases say.
+- Kody review, patched: a cached head could be shown as current confirmation. A caller inside the 10-second window now gets no diagnosis (None) instead of the cached head; `test_a_retry_loop_is_not_answered_with_a_head_that_may_have_moved`.
+- Kody review, patched: overlapping refusals each started a GitHub read; callers during a read now share one task, shielded from any one caller's cancellation; `test_callers_that_arrive_during_a_read_share_it`.
+- Kody review, patched: two open PRs on the lane's branch were reported as a head mismatch; the refusal now says the projection has no single open PR there; `test_two_open_prs_on_the_lanes_branch_are_not_called_a_head_mismatch`.
