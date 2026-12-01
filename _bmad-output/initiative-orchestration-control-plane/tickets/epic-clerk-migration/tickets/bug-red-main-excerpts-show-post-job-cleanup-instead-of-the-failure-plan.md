@@ -66,3 +66,5 @@ One quick lens over the combined diff (five tickets), then triage by the lane.
 - low, patched: the `log_excerpt` docstring promised a fallback the code lacks; a log that is only cleanup gives an empty excerpt, now stated.
 - low, patched: a log with no step header can still start at a stray error-looking line; the plan's wording now says so.
 - low, patched: `docs/tools.md` said every job gives a step and excerpt; it now says a job with a kept log, and an excerpt when it has no test evidence.
+- Copilot review, patched: a pytest node id with spaces in a parameter was cut at the space; it now ends at ` - message`; `test_a_parametrized_test_id_with_spaces_is_kept_whole`.
+- Copilot review, patched: a failure in a post step (its `##[error]` after `Post job cleanup.`) was dropped by the cutoff; when nothing errored before the cleanup, the last error after it counts; `test_a_failure_in_a_post_step_after_the_cleanup_line_is_found`.

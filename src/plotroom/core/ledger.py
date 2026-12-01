@@ -135,7 +135,7 @@ class Ledger:
             None
         )
         # The head GitHub reports for an open PR now, or None when it cannot say.
-        self.read_pull_head: Callable[[int], Awaitable[str | None]] | None = None
+        self.read_pull_head: Callable[[int, str], Awaitable[str | None]] | None = None
         self._fixture_merge_enabled = fixture_merge_enabled
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
@@ -636,7 +636,7 @@ class Ledger:
         """Add to the refusal what a fresh read of the PR confirms; say nothing it does not."""
         read = self.read_pull_head
         try:
-            current = await read(mismatch.pr) if read is not None else None
+            current = await read(mismatch.pr, mismatch.given) if read is not None else None
         except Exception:
             current = None
         if current is None:

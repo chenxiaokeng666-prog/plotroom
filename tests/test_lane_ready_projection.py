@@ -88,7 +88,7 @@ async def test_a_fresh_read_with_the_given_head_says_the_projection_is_behind(
     await project(board, open_pull())
     asked: list[int] = []
 
-    async def read(number: int) -> str | None:
+    async def read(number: int, _given: str) -> str | None:
         asked.append(number)
         return PUSHED
 
@@ -107,7 +107,7 @@ async def test_a_fresh_read_with_another_head_says_the_given_head_is_wrong(
 ) -> None:
     await project(board, open_pull())
 
-    async def read(_number: int) -> str | None:
+    async def read(_number: int, _given: str) -> str | None:
         return answer
 
     board.read_pull_head = read
@@ -120,7 +120,7 @@ async def test_a_fresh_read_with_another_head_says_the_given_head_is_wrong(
 async def test_an_unavailable_read_asserts_no_reason(board: Ledger, failure: str) -> None:
     await project(board, open_pull())
 
-    async def read(_number: int) -> str | None:
+    async def read(_number: int, _given: str) -> str | None:
         if failure == "raises":
             raise RuntimeError("provider payload")
         return None
@@ -134,7 +134,7 @@ async def test_an_unavailable_read_asserts_no_reason(board: Ledger, failure: str
 async def test_a_wrong_pr_number_or_a_closed_pr_is_described_without_a_read(
     board: Ledger,
 ) -> None:
-    async def read(_number: int) -> str | None:
+    async def read(_number: int, _given: str) -> str | None:
         raise AssertionError("only a head mismatch is read")
 
     board.read_pull_head = read
@@ -181,7 +181,7 @@ async def test_the_daemon_reads_an_open_prs_current_head(
     board: Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     poller = head_reader(board, monkeypatch, httpx.Response(200, json=pull_json()))
-    assert await poller.read_pull_head(12) == PUSHED
+    assert await poller.read_pull_head(12, PUSHED) == PUSHED
 
 
 @pytest.mark.parametrize(
@@ -198,7 +198,7 @@ async def test_the_daemon_reads_an_open_prs_current_head(
 async def test_the_daemon_says_nothing_when_the_pr_is_not_an_open_readable_head(
     board: Ledger, monkeypatch: pytest.MonkeyPatch, answer: httpx.Response
 ) -> None:
-    assert await head_reader(board, monkeypatch, answer).read_pull_head(12) is None
+    assert await head_reader(board, monkeypatch, answer).read_pull_head(12, PUSHED) is None
 
 
 def counting_poller(
@@ -232,12 +232,12 @@ async def test_a_retry_loop_is_not_answered_with_a_head_that_may_have_moved(
     poller = counting_poller(board, monkeypatch, reads)
     now = [100.0]
     monkeypatch.setattr(github_details, "monotonic", lambda: now[0])
-    assert await poller.read_pull_head(12) == PUSHED
+    assert await poller.read_pull_head(12, PUSHED) == PUSHED
     # Inside the window nothing is read and nothing is asserted.
-    assert [await poller.read_pull_head(12) for _ in range(3)] == [None] * 3
+    assert [await poller.read_pull_head(12, PUSHED) for _ in range(3)] == [None] * 3
     assert len(reads) == 1
     now[0] += github_details.PULL_HEAD_CACHE_SECONDS + 1
-    assert await poller.read_pull_head(12) == PUSHED
+    assert await poller.read_pull_head(12, PUSHED) == PUSHED
     assert len(reads) == 2
 
 
@@ -247,7 +247,7 @@ async def test_callers_that_arrive_during_a_read_share_it(
     reads: list[int] = []
     gate = asyncio.Event()
     poller = counting_poller(board, monkeypatch, reads, gate)
-    waiting = [asyncio.create_task(poller.read_pull_head(12)) for _ in range(4)]
+    waiting = [asyncio.create_task(poller.read_pull_head(12, PUSHED)) for _ in range(4)]
     await asyncio.sleep(0.05)
     waiting[0].cancel()  # one caller giving up does not cancel the shared read
     gate.set()
@@ -266,3 +266,15 @@ async def test_two_open_prs_on_the_lanes_branch_are_not_called_a_head_mismatch(
         f"the projection has no single open PR on the lane's branch as of {AS_OF}"
     )
     assert "not the given" not in message
+
+
+async def test_a_newly_pushed_head_gets_its_own_read_inside_the_throttle_window(
+    board: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    poller = counting_poller(board, monkeypatch, reads)
+    monkeypatch.setattr(github_details, "monotonic", lambda: 100.0)
+    assert await poller.read_pull_head(12, "b" * 40) == PUSHED  # a refusal read, B
+    assert await poller.read_pull_head(12, "b" * 40) is None  # the same head, throttled
+    assert await poller.read_pull_head(12, "c" * 40) == PUSHED  # head C pushed since: fresh read
+    assert len(reads) == 2

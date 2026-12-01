@@ -176,8 +176,8 @@ class GitHubDetailPoller:
         # An entry goes only when that resource is read again and comes back clean (or fails).
         self._unreadable: dict[tuple[str, str], str] = {}
         self._junit_offset = 0
-        # PR -> (when its last read began, that read)
-        self._pull_head_reads: dict[int, tuple[float, asyncio.Task[str | None]]] = {}
+        # (PR, head asked about) -> (when its last read began, that read)
+        self._pull_head_reads: dict[tuple[int, str], tuple[float, asyncio.Task[str | None]]] = {}
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -201,14 +201,16 @@ class GitHubDetailPoller:
         ):
             return None
 
-    async def read_pull_head(self, number: int) -> str | None:
+    async def read_pull_head(self, number: int, given: str) -> str | None:
         """The head GitHub reports for an open PR right now; None when it cannot say.
 
-        A read is not repeated for a few seconds: callers inside that window get None, which
-        asserts nothing, rather than a head that may no longer be current. Callers that arrive
-        while a read is under way share it.
+        Reads are throttled per PR and given head, so a retry loop with one head does not hammer
+        GitHub, while a newly pushed head always gets its own read. Inside the window a repeat
+        gets None, which asserts nothing, rather than a head that may no longer be current.
+        Callers with the same head that arrive while a read is under way share it.
         """
-        seen = self._pull_head_reads.get(number)
+        key = (number, given)
+        seen = self._pull_head_reads.get(key)
         if seen is not None:
             started, task = seen
             if not task.done():
@@ -217,12 +219,12 @@ class GitHubDetailPoller:
                 return None
         now = monotonic()
         self._pull_head_reads = {
-            pr: (began, read)
-            for pr, (began, read) in self._pull_head_reads.items()
+            known: (began, read)
+            for known, (began, read) in self._pull_head_reads.items()
             if not read.done() or now - began < PULL_HEAD_CACHE_SECONDS
         }
         task = asyncio.create_task(self._read_pull_head(number))
-        self._pull_head_reads[number] = (now, task)
+        self._pull_head_reads[key] = (now, task)
         return await asyncio.shield(task)
 
     async def _read_pull_head(self, number: int) -> str | None:

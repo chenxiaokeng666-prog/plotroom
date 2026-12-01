@@ -17,7 +17,7 @@ MAX_TEST_IDS = 20
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?")
-_STEP = "##[group]Run "
+_STEPS = ("##[group]Run ", "##[group]Post Run ")
 _GROUP_END = "##[endgroup]"
 _ERROR = "##[error]"
 _CLEANUP = "Post job cleanup."
@@ -27,7 +27,8 @@ _ERROR_LINE = re.compile(
 )
 _NO_ERROR = re.compile(r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b")
 _TEST_ID = (
-    re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)"),  # pytest's short summary
+    # pytest's short summary: a node id may hold spaces (a parameter), and ends at " - message"
+    re.compile(r"^(?:FAILED|ERROR) (\S+::.+?)(?: - .*)?\s*$"),
     re.compile(r"^--- FAIL: (\S+)"),  # go test
 )
 
@@ -72,9 +73,16 @@ def locate_failure(text: str) -> Failure | None:
         (i for i in range(end - 1, -1, -1) if texts[i].startswith(_ERROR)),
         None,
     )
+    if marker is None:
+        # The job passed up to its cleanup, so an error after it is a post step's own failure.
+        marker = next(
+            (i for i in range(len(texts) - 1, end - 1, -1) if texts[i].startswith(_ERROR)), None
+        )
+        if marker is not None:
+            end = len(texts)
     stop = marker if marker is not None else end - 1
     step_line = next(
-        (i for i in range(min(stop, end - 1), -1, -1) if texts[i].startswith(_STEP)), None
+        (i for i in range(min(stop, end - 1), -1, -1) if texts[i].startswith(_STEPS)), None
     )
     first = 0
     if step_line is not None:

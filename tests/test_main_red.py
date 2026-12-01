@@ -863,3 +863,53 @@ def test_no_root_cause_is_named_while_a_listed_job_has_no_located_failure() -> N
         "name": "b",
         "failing_step": "Run go",
     }
+
+
+def test_a_parametrized_test_id_with_spaces_is_kept_whole() -> None:
+    text = "\n".join(
+        [
+            "##[group]Run pytest",
+            "##[endgroup]",
+            "FAILED tests/test_api.py::test_value[hello world] - AssertionError: mismatch",
+            "FAILED tests/test_api.py::test_value[a - b]",
+            "FAILED tests/test_api.py::test_plain",
+            "##[error]Process completed with exit code 1.",
+        ]
+    )
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.tests == (
+        "tests/test_api.py::test_value[hello world]",
+        "tests/test_api.py::test_value[a",
+        "tests/test_api.py::test_plain",
+    )
+
+
+def test_a_failure_in_a_post_step_after_the_cleanup_line_is_found() -> None:
+    text = "\n".join(
+        [
+            "##[group]Run uv run pytest",
+            "##[endgroup]",
+            "all passed",
+            "Post job cleanup.",
+            "##[group]Post Run actions/cache@v4",
+            "##[endgroup]",
+            "Cache save failed: disk full",
+            "##[error]Failed to save cache",
+        ]
+    )
+    failure = locate_failure(text)
+    assert failure is not None
+    assert failure.step == "Post Run actions/cache@v4"
+    assert log_lines(text)[failure.line] == "Cache save failed: disk full"
+    assert log_excerpt(text).splitlines() == [
+        "Cache save failed: disk full",
+        "##[error]Failed to save cache",
+    ]
+    # An error before the cleanup still wins over noise after it.
+    earlier = text.replace(
+        "all passed", "E   assert False\n##[error]Process completed with exit code 1."
+    )
+    kept = locate_failure(earlier)
+    assert kept is not None
+    assert kept.step == "Run uv run pytest"
