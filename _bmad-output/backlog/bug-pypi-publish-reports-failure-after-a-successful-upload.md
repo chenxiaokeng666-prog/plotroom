@@ -57,3 +57,4 @@ Expected: the job passes once PyPI lists the uploaded files, and fails only when
 ## Notes
 
 - Decision: 2026-12-01, mgd43b: "Yes, file them" (the three release-process fixes found while releasing 0.1.2).
+- Built: https://github.com/mgd43b/plotroom/pull/303

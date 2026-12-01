@@ -3,7 +3,7 @@ title: 'Hold merges to main from the release PR merge until the release run ends
 type: bugfix
 ticket: 'bug-finalize-fails-when-main-moves-after-the-release-pr-merges'
 created: '2026-12-01'
-status: ready-for-dev
+status: built
 baseline_revision: '8a6c41042969bb0cd49054fbedaab5b7cbcad370'
 route: full
 route_source: auto
@@ -86,3 +86,4 @@ Release Please applies `autorelease: pending` at PR creation and Plotroom's fina
 **Commands:**
 - `uv run pytest tests/test_merge_gate.py tests/test_repo_config.py` -- expected: pass
 - `actionlint .github/workflows/*.yml` -- expected: clean
+- Built: https://github.com/mgd43b/plotroom/pull/303

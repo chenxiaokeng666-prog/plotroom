@@ -3,7 +3,7 @@ title: 'Verify PyPI with a bounded backoff that outlasts the index lag'
 type: bugfix
 ticket: 'bug-pypi-publish-reports-failure-after-a-successful-upload'
 created: '2026-12-01'
-status: ready-for-dev
+status: built
 baseline_revision: '8a6c41042969bb0cd49054fbedaab5b7cbcad370'
 route: oneshot
 route_source: auto
@@ -51,3 +51,4 @@ context: ['AGENTS.md']
 
 **Commands:**
 - `uv run pytest tests/test_release_publish.py` -- expected: pass
+- Built: https://github.com/mgd43b/plotroom/pull/303
