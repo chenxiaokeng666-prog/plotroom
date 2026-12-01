@@ -195,6 +195,21 @@ async def bounded_github_check(witness: Awaitable[None]) -> None:
         await witness
 
 
+def failure_site(error: BaseException) -> str:
+    """Name where a witness failed: the innermost frame in this repository's deploy or src code, as file and line only.
+
+    Both are constants of this repository, never provider data or credentials, so they are safe
+    to print from a credential-backed step where the exception message is not.
+    """
+    owned = tuple((ROOT / name).resolve() for name in ("deploy", "src"))
+    site = ""
+    for frame in traceback.extract_tb(error.__traceback__):
+        path = Path(frame.filename).resolve()
+        if any(path.is_relative_to(directory) for directory in owned):
+            site = f" at {path.relative_to(ROOT.resolve()).as_posix()}:{frame.lineno}"
+    return site
+
+
 def verify_integrated(tag: str, token_file: Path) -> int:
     def check(label: str, witness: Callable[[], None]) -> bool:
         try:
@@ -205,7 +220,11 @@ def verify_integrated(tag: str, token_file: Path) -> int:
         except Exception as error:
             # Exceptions from lower-level clients and provider data are not
             # safe evidence to print in a credential-backed step.
-            print(f"{label} FAILED ({type(error).__name__}).", file=sys.stderr, flush=True)
+            print(
+                f"{label} FAILED ({type(error).__name__}{failure_site(error)}).",
+                file=sys.stderr,
+                flush=True,
+            )
             return False
         print(f"{label} passed.", flush=True)
         return True

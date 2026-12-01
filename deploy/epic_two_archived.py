@@ -19,6 +19,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -30,6 +31,7 @@ import httpx
 from plotroom.adapters.github import GitHubPoller, github_secret_name
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import PULL_MERGE_SHA_QUERY, REVIEW_THREADS_QUERY
+from plotroom.adapters.store_sqlite.github_sql import MERGER_BACKFILL_WINDOW
 from plotroom.app.config import load_config
 from plotroom.app.serve import Daemon
 from plotroom.core.events import Event
@@ -42,6 +44,9 @@ PROJECT = "archive-witness"
 MERGED_HEAD = "6972a064fb370b26d35bab6af54cc49823828f30"
 MERGED_BRANCH = "plotroom-fixture/45845942573"
 MERGED_COMMIT = "9a6ce8a89a15046c18dbfa5d7d2af88bb0edbc14"
+MERGED_AT = datetime(2026, 11, 26, 15, 9, 3, tzinfo=UTC)
+MERGED_BY = "mgd43b"
+MERGER_WINDOW_MARGIN = timedelta(hours=1)
 REVIEW_HEAD = "3b130ec9573e8ac6829bc81af85c346fb79bdeb8"
 REVIEW_BRANCH = "plotroom-33/acceptance-20261126"
 THREAD = "PRRT_kwDOV88CwM68exro"
@@ -118,6 +123,31 @@ def _scoped_endpoint(method: str, path: str, body: bytes) -> str:
         ):
             return "graphql"
     raise ValueError("request outside the archived fixture read scope")
+
+
+def archived_roster(read: Reader) -> Reader:
+    """Show the daemon only the pinned pull requests of the shared fixture repository.
+
+    Other lanes' acceptance runs open disposable pull requests in the same repository, so the
+    full listing grows. The archived facts are about the pinned numbers alone: drop any other
+    pull request from the listing so the daemon never reads or counts it.
+    """
+    listing = f"/repos/{REPO}/pulls"
+
+    def narrowed(method: str, path: str, body: bytes) -> Response:
+        headers, payload = read(method, path, body)
+        if method == "GET" and urlsplit(path).path == listing:
+            document = json.loads(payload)
+            if isinstance(document, list):
+                pinned = [
+                    row
+                    for row in document
+                    if isinstance(row, dict) and row.get("number") in FIXTURE_PR_NUMBERS
+                ]
+                payload = json.dumps(pinned).encode()
+        return headers, payload
+
+    return narrowed
 
 
 def archive_read_boundary(method: str, endpoint: str, body: bytes) -> str:
@@ -382,7 +412,7 @@ async def witness(read: Reader) -> dict[str, int]:
     if github_secret_name(PROJECT) in os.environ:
         raise RuntimeError("an archive fixture credential override would replace its local marker")
     marker = secrets.token_urlsafe(24)
-    async with loopback(read, marker) as (endpoint, errors):
+    async with loopback(archived_roster(read), marker) as (endpoint, errors):
         try:
             with tempfile.TemporaryDirectory(prefix="plotroom-epic-two-archive-") as directory:
                 result = await project_witness(Path(directory), endpoint, marker)
@@ -515,6 +545,7 @@ controller_merges = false
             await observe_pass(3, (1, 2, 1, 1))
             await verify_projection(ledger)
             assert await detail_generations(ledger) == (previous[0] + 1, previous[1] + 1)
+            await verify_merge_record(ledger)
             assert await ledger.events_after(0, 500) == events
             assert await asyncio.to_thread(count_actions) == 0
     return {"events": len(events), "actions": 0, "cursor_generation": 3}
@@ -556,6 +587,36 @@ async def detail_generations(ledger: Ledger) -> tuple[int, int]:
     assert checks is not None
     assert threads is not None
     return checks.generation, threads.generation
+
+
+async def verify_merge_record(ledger: Ledger) -> None:
+    """Check the archived merged pull request's merge record (#279).
+
+    The merge time comes with the pull request listing, so it is always pinned. The merger and
+    the auto-merge fields come from one extra read that the daemon makes only for a pull request
+    updated within ``MERGER_BACKFILL_WINDOW``. The archived pull request ages out of that window,
+    so the witness expects the read while the window is surely open, accepts the pinned record or
+    none while it is surely closed, and checks neither in the hour around the edge.
+    """
+    merged = await ledger.pull_request(REPO, 1)
+    reviewed = await ledger.pull_request(REPO, 2)
+    assert merged is not None
+    assert reviewed is not None
+    error = "archived pull #1 merge record did not match its pin"
+    assert merged.merged_at is not None, error
+    assert datetime.fromisoformat(merged.merged_at) == MERGED_AT, error
+    assert (reviewed.merged_at, reviewed.merged_by) == (None, None), (
+        "archived pull #2 unexpectedly has a merge record"
+    )
+    edge = datetime.now(UTC) - MERGER_BACKFILL_WINDOW
+    updated = datetime.fromisoformat(merged.updated_at)
+    fields = (merged.merged_by, merged.auto_merge_armed, merged.auto_merge_by, merged.auto_merge_at)
+    if updated >= edge + MERGER_WINDOW_MARGIN:
+        assert fields == (MERGED_BY, False, None, None), error
+    elif updated < edge - MERGER_WINDOW_MARGIN:
+        # Outside the window the merger is read only if the listing lacked the merge commit, and
+        # then the read fills the whole record. Either the complete pin or no record is correct.
+        assert fields in ((MERGED_BY, False, None, None), (None, None, None, None)), error
 
 
 async def verify_projection(ledger: Ledger) -> None:
