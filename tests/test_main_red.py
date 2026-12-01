@@ -29,7 +29,7 @@ from plotroom.core.main_red import (
 )
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy
-from plotroom.core.snapshot import estimate_tokens, render_job_log
+from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/repo"
@@ -670,7 +670,12 @@ def eleven_jobs() -> tuple[list[dict[str, Any]], dict[int, str]]:
     ]
     texts: dict[int, str] = {
         100 + n: actions_log(
-            [("uv run pytest -q", ["FAILED tests/test_a.py::test_b" if n == 4 else "boom"])],
+            [
+                (
+                    "uv run pytest -q",
+                    ["FAILED tests/test_a.py::test_b" if n == 4 else f"boom {n}: " + "x" * 190] * 3,
+                )
+            ],
             error_at="Process completed with exit code 1.",
             second=10 + n if n != 4 else 1,
         )
@@ -755,3 +760,22 @@ def test_log_pages_with_failure_marks_still_fit_a_small_budget(budget: int) -> N
     for page in pages:
         assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= budget
     assert pages[0]["lines"][0] == "E   boom"
+
+
+async def test_the_eleven_job_item_still_renders_whole_in_the_default_next_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        jobs, texts = eleven_jobs()
+        await seed(ledger, run_record("failure", jobs=jobs))
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [], texts)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        _, rows = await ledger.read_next("orchestrator", 0, 50)
+        page = render_next(0, [row for row in rows if row.kind == MAIN_RED], 0, 2000)
+        [rendered] = page["items"]
+        assert "details_omitted" not in rendered
+        assert rendered["context"]["root_cause"]["job"] == 104
+    finally:
+        await ledger.stop()
+        await store.close()

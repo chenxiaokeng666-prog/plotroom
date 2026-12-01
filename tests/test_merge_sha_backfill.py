@@ -549,10 +549,10 @@ async def test_optional_read_budget_scales_to_fast_poll_freshness(
         poller = details(ledger, clock, monkeypatch)
         with monkeypatch.context() as patched:
             patched.setattr(github_details.asyncio, "timeout", record_timeout)
+            patched.setattr(github_details, "monotonic", lambda: 100.0)  # no time passes
             await poller.poll(client)
-    # Two reads share a quarter of the two-second window: neither may outlast it.
-    assert len(observed) == 2
-    assert all(delay is not None and 0 < delay <= 0.5 for delay in observed)
+    # The reads share a quarter of the two-second window, and none may outlast what is left.
+    assert observed == [0.5, 0.5]
 
 
 def attempt_resource(number: int) -> str:
@@ -950,7 +950,8 @@ async def test_other_graphql_errors_still_count_toward_the_end_state(
 async def test_the_backfill_reads_a_bounded_batch_each_poll_and_finishes_a_long_history(
     tmp_path: Path,
 ) -> None:
-    clock = FixedClock(datetime.fromisoformat(NOW))
+    # The merged PRs are a month old, past the window that once kept their mergers unread.
+    clock = FixedClock(datetime.fromisoformat(NOW) + timedelta(days=30))
     calls: list[int] = []
 
     def handle(request: httpx.Request) -> httpx.Response:

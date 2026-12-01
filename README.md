@@ -125,9 +125,10 @@ default_tools_approval_mode = "approve"
   local clients still find it. The ledger goes in `~/.local/share/plotroom`.
 - **GitHub reads**, which `merge_gate`, `prs`, checklists and goals need, come from a token the
   daemon reads from `PLOTROOM_<PROJECT>_GITHUB_TOKEN` (for project `myapp`, `PLOTROOM_MYAPP_GITHUB_TOKEN`)
-  or a `token_file`. For a private repository, use a fine-grained token with that repository
-  selected and read access to Actions, Checks, Commit statuses, Contents, Deployments, Issues and
-  Pull requests. A GitHub App needs the same permissions. Add the repository to the project in
+  or a `token_file`. A private repository needs a classic token (the `repo` scope) or a GitHub
+  App. A fine-grained token cannot read a private repository's check runs, and `merge_gate` then
+  answers `checks_unreadable`. A GitHub App needs read access to Actions, Checks, Commit
+  statuses, Contents, Deployments, Issues and Pull requests. Add the repository to the project in
   `config.toml`:
 
   ```toml

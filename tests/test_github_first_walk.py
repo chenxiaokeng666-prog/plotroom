@@ -35,7 +35,13 @@ from plotroom.core.merge_controller import (
     MERGE_VERDICT,
     OUTSIDE_GATE_MERGE,
 )
-from plotroom.core.merge_gate import GATE_AS_OF_IS, GatePolicy, GateSnapshot, evaluate_gate
+from plotroom.core.merge_gate import (
+    GATE_AS_OF_IS,
+    GatePolicy,
+    GateSnapshot,
+    _projection_reason,  # pyright: ignore[reportPrivateUsage]
+    evaluate_gate,
+)
 from plotroom.core.snapshot import render_snapshot
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -566,6 +572,17 @@ async def test_the_first_poll_after_a_restart_reconciles_every_row_and_later_pol
             assert paged_github.requested == [1, 2, 3]
             row_after = await restarted.ledger.pull_request(REPO, oldest_open)
             assert row_after is not None
+            # The gate's verdict: the row from before the restart is stale at this time, the
+            # row the restart's own walk wrote is not.
+            policy = GatePolicy(
+                max_age=timedelta(seconds=2), pull_max_age=timedelta(seconds=62), min_checks=1
+            )
+            cursor = await restarted.ledger.fetch_cursor(REPO, PULL_REQUESTS)
+            now = restarted.clock.now()
+            stale = _projection_reason(GateSnapshot(before, None, cursor), policy, now)
+            assert stale is not None
+            assert stale.code == "pr_stale"
+            assert _projection_reason(GateSnapshot(row_after, None, cursor), policy, now) is None
             # The row is as fresh as the restart's own poll, not as old as the downtime.
             assert row_after.as_of == format_time(restarted.clock.now()) != before.as_of
             paged_github.requested.clear()

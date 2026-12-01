@@ -27,7 +27,7 @@ context: ['AGENTS.md']
 
 **Always:** Keep the cursor, retry and rate-limit rules of #273 and #272 (a walk that fails leaves the next poll owing one). Keep the backfill's order (recent merges first), attempt caps and exhaustion rules.
 
-**Never:** Let the backfill outlast the freshness window it protects, or widen the 14-day bound on the merger read without asking.
+**Never:** Let the backfill outlast the freshness window it protects, or leave older merged PRs without a merger (the ticket's Verify line asks for them).
 
 </frozen-after-approval>
 
@@ -48,7 +48,7 @@ context: ['AGENTS.md']
 
 - `checks_stale` after a restart is read from the code, not reproduced: the details pass that follows the first poll refreshes the active PRs' checks (oldest first, 17 a poll), so the evidence is fresh a pass later. The restart's full walk now delays that pass by the walk's length; the backfill no longer delays the next poll. No separate change was made for checks.
 - The backfill shares a quarter of `max_age` (half a poll interval) across its reads, as the job-log reads do; what the window leaves waits for the next poll.
-- Left as is: the merger read stays bound to PRs updated in the last 14 days (#281's decision). Older merged PRs get their merge commit but not a merger.
+- Changed from #281: the merger read no longer stops at PRs updated in the last 14 days, because #307's Verify line asks for older PRs' mergers and the bounded rate now finishes the history. Each PR still costs at most 5 reads. The one-line revert is the \`merged_by IS NULL\` condition in \`PENDING_MERGE_SHAS\`.
 
 ## Verification
 

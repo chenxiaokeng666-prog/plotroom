@@ -7,10 +7,11 @@ How to configure GitHub reads, the merge gate, lane briefs, post-merge checklist
 The daemon polls one GitHub repository per configured project. Use the existing
 `PLOTROOM_<PROJECT>_GITHUB_TOKEN` environment variable (the project ID in capitals, with
 hyphens as underscores, so `myapp` reads `PLOTROOM_MYAPP_GITHUB_TOKEN`) or configure `token_file`
-in the GitHub table. To read a private repository, use a fine-grained personal access token with
-that repository selected and read access to Actions, Checks, Commit statuses, Contents,
-Deployments, Issues, and Pull requests. A token without Commit statuses leaves the merge gate
-refusing with `commit_statuses_unreadable`. `image_jobs` matches workflow job names exactly.
+in the GitHub table. A private repository needs a classic personal access token (the `repo`
+scope) or a GitHub App, because a fine-grained token cannot read a private repository's check
+runs and `merge_gate` then refuses with `checks_unreadable`. A token without commit status read
+access leaves the gate refusing with `commit_statuses_unreadable`.
+`image_jobs` matches workflow job names exactly.
 
 ```toml
 [projects.example.github]
@@ -38,8 +39,7 @@ Merge records (the merge commit and who merged) for pull requests merged before 
 them arrive in the background, after each poll: up to 10 reads per poll, within a quarter of the
 gate's freshness window (twice `poll_seconds`), newest first. At the default 60-second poll that
 is at most 600 reads an hour, and a history of 760 merged pull requests finishes in about 76
-polls. A pull request that cannot be read after repeated attempts is skipped until it changes.
-The merger is read only for pull requests updated in the last 14 days.
+polls. A pull request that cannot be read after 5 attempts is skipped until it changes.
 
 When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rate limit, such as
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
