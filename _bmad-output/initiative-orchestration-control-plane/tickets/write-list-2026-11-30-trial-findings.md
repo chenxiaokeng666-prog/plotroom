@@ -5,7 +5,7 @@ Status: PUBLISHED 2026-11-30 on mgd43b's go-ahead "Yes, publish". Created #271-#
 Source: a trial of Plotroom 0.1.1 on a private repository, reported 2026-11-30 and checked against the code on main fa26935.
 mgd43b's decisions, recorded in epic 2's and epic 9's Notes: "Allow classic token" (R2), "Plan it now" (R12), "Add to epic 9" (R3-R6).
 
-Summary: 13 new issues, 2 body edits, 13 parent links, 39 blocked-by relations, no label changes on existing issues, no comments, nothing closed.
+Summary: 13 new issues, 4 body edits, 13 parent links, 39 blocked-by relations, no label changes on existing issues, no comments, nothing closed.
 
 ## Creates (in this order; milestone "Orchestration control plane"; no assignee)
 | # | Entry | Type | Title | Parent | Blocked by | Labels |
@@ -29,8 +29,9 @@ Summary: 13 new issues, 2 body edits, 13 parent links, 39 blocked-by relations, 
 |---|---|---|
 | #2 | epic 2 | R2 amended (classic token or GitHub App for a private repository); R12 added (secret-manager reference); three Decision lines |
 | #9 | epic 9 | R3-R6 added (merge records, one PR listing, red-main reports, telling a lane its PR merged); one Decision line |
+| #110 | 9.3 | `after` gains 9.9-9.13 (#279-#283) |
+| #112 | 9.5 | `after` gains 9.9-9.13 (#279-#283) |
 
-#110 (9.3) and #112 (9.5) change only their `after` lists, which their bodies render, so they are body edits too once the new issue numbers are mirrored into those lists.
 
 ## Relations
 - Each new issue: parent is its epic's issue (#2, #4 or #9).
@@ -46,3 +47,5 @@ Summary: 13 new issues, 2 body edits, 13 parent links, 39 blocked-by relations, 
 - #67 (4.3) and #110 (9.3) stay with mgd43b as before.
 - Epics #2 and #4 stay open until their new entries are done.
 
+## Follow-up from review (2026-11-30)
+- 9.3 (#110) also waits on 4.24 (#278), the live MERGE verdict, since the pilot relies on MERGE items. Tree changed in this PR; on GitHub this is one more blocked-by relation (#110 blocked by #278) and a #110 body edit.
