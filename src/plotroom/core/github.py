@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import (
@@ -93,6 +93,7 @@ class FetchRetry:
 class GitHubSummary:
     open_prs: int
     as_of: str | None
+    unreadable: tuple[dict[str, Any], ...] = ()
 
 
 def valid_git_sha(value: object) -> bool:

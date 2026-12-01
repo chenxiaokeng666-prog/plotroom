@@ -30,6 +30,7 @@ _READ_PERMISSIONS = {
     "deployments": "read",
     "issues": "read",
     "pull_requests": "read",
+    "statuses": "read",
 }
 _BEARER = re.compile(r"[A-Za-z0-9._~-]+")
 _MAX_RESPONSE_BYTES = 64 * 1024

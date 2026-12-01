@@ -8,7 +8,12 @@ from typing import Any, cast
 
 import httpx
 
-from plotroom.adapters.github import GitHubRateLimited, GitHubUnavailable, is_rate_limited
+from plotroom.adapters.github import (
+    GitHubRateLimited,
+    GitHubRefused,
+    GitHubUnavailable,
+    is_rate_limited,
+)
 from plotroom.core.github import PullRequest, valid_git_sha
 
 type Row = dict[str, Any]
@@ -128,6 +133,8 @@ class GitHubReadClient:
                 raise GitHubRateLimited(response.headers)
             if response.status_code == 404:
                 raise GitHubNotFound("GitHub resource is unavailable")
+            if response.status_code in (401, 403):
+                raise GitHubRefused(response.status_code, httpx.URL(url).path)
             if response.status_code != 200:
                 raise GitHubUnavailable(f"GitHub read returned HTTP {response.status_code}")
             try:

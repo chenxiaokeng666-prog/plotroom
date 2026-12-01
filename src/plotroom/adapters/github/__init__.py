@@ -35,6 +35,15 @@ class GitHubUnavailable(Exception):
     """A provider error with a message safe to expose to the project."""
 
 
+class GitHubRefused(GitHubUnavailable):
+    """GitHub answered 401 or 403 (not a rate limit) to a read."""
+
+    def __init__(self, status: int, endpoint: str) -> None:
+        super().__init__(f"GitHub read returned HTTP {status}")
+        self.status = status
+        self.endpoint = endpoint
+
+
 class GitHubRateLimited(GitHubUnavailable):
     def __init__(self, headers: httpx.Headers) -> None:
         super().__init__("GitHub rate limit reached")

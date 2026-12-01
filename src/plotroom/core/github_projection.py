@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from plotroom.core.events import FieldSpec, LedgerError, NewEvent
 from plotroom.core.lanes import infer_lane
@@ -35,6 +35,9 @@ ASK_COMMENT_HISTORY = "ask_comment_history"
 ISSUE_TREE = "issue_tree"
 ISSUE_PAGINATION_VERIFIED = "pagination_verified"
 ISSUE_RELATION_RETRY = "relationship_retry"
+# Attribute of an incomplete resource whose read GitHub refused with HTTP 401 or 403.
+REFUSED = "refused"
+_RESOURCE_LABELS = {CHECKS: "check runs", COMMIT_STATUSES: "commit statuses"}
 
 REPOSITORY = FieldSpec("repository", "str")
 NUMBER = FieldSpec("number", "int")
@@ -121,6 +124,24 @@ class GitHubResource:
     attributes: dict[str, Any] = field(default_factory=lambda: {})
     generation: int = 0
     as_of: str = ""
+
+
+def refusal_reason(resource: str, status: object) -> str:
+    """Say which resource the credential cannot read and why the operator should care."""
+    label = _RESOURCE_LABELS.get(resource, resource.replace("_", " "))
+    return f"the credential cannot read the {label} (HTTP {status})"
+
+
+def recorded_refusal(resource: GitHubResource | None) -> dict[str, Any] | None:
+    """Return the recorded refusal of an incomplete resource, if any."""
+    if resource is None or resource.complete:
+        return None
+    refused = resource.attributes.get(REFUSED)
+    if isinstance(refused, dict):
+        recorded = cast("dict[str, Any]", refused)
+        if type(recorded.get("status")) is int:
+            return recorded
+    return None
 
 
 async def apply_resource(

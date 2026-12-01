@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
-from typing import Any
+from typing import Any, cast
 
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.envelope import ok
@@ -101,9 +101,10 @@ def render_snapshot(
         board["triggers"] = trigger_counts
     if github is not None:
         board["open_prs"] = github.open_prs
-        board["github"] = {"available": github_error is None, "as_of": github.as_of}
+        summary: dict[str, Any] = {"available": github_error is None, "as_of": github.as_of}
         if github_error is not None:
-            board["github"]["error"] = github_error
+            summary["error"] = github_error
+        board["github"] = summary
     page: list[dict[str, Any]] = []
     if lane_details:
         board["lane_details"] = page
@@ -115,6 +116,14 @@ def render_snapshot(
             board["freezes"] = {"deploy": {"reason_omitted": True}}
     if not _fits(board, budget):
         raise LedgerError("unavailable", "snapshot summary exceeds the configured token budget")
+    if github is not None and github.unreadable:
+        unreadable: list[dict[str, Any]] = []
+        cast("dict[str, Any]", board["github"])["unreadable"] = unreadable
+        for entry in github.unreadable:
+            if not _add(board, unreadable, entry, budget):
+                break
+        if not unreadable:
+            del cast("dict[str, Any]", board["github"])["unreadable"]
     if lane_details:
         for index, lane in enumerate(lane_details[lane_offset:], start=lane_offset):
             board["next_lane_offset"] = index + 1

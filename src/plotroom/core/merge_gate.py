@@ -24,6 +24,8 @@ from plotroom.core.github_projection import (
     GitHubRecord,
     GitHubResource,
     checks_for_head,
+    recorded_refusal,
+    refusal_reason,
     unresolved_threads,
 )
 from plotroom.core.kodus_review import KodusReviewPolicy, trusted_current_check
@@ -209,17 +211,27 @@ def _commit_status_buckets(statuses: GitHubResource) -> list[tuple[str, str]] | 
     return list(latest.values())
 
 
+def _unreadable_message(resource: str, evidence: GitHubResource | None, plain: str) -> str:
+    refused = recorded_refusal(evidence)
+    if refused is not None:
+        return refusal_reason(resource, refused["status"])
+    return f"could not read {plain}"
+
+
 def _rule_checks(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     pull, checks = snapshot.pull, snapshot.checks
     if pull is None or checks is None or not checks.complete:
-        return GateReason("checks_unreadable", "could not read the checks")
+        return GateReason("checks_unreadable", _unreadable_message(CHECKS, checks, "the checks"))
     if not fresh(checks.as_of, now, policy.max_age):
         return GateReason("checks_stale", "check evidence is stale")
     buckets = _check_buckets(checks, pull.head_sha)
     if buckets is None:
         return GateReason("checks_unreadable", "could not read the checks")
     statuses = snapshot.commit_statuses
-    unreadable = GateReason("commit_statuses_unreadable", "could not read the commit statuses")
+    unreadable = GateReason(
+        "commit_statuses_unreadable",
+        _unreadable_message(COMMIT_STATUSES, statuses, "the commit statuses"),
+    )
     if (
         statuses is None
         or not statuses.complete

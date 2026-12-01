@@ -19,7 +19,7 @@ from plotroom.core.github import (
     GitHubSummary,
     PullRequest,
 )
-from plotroom.core.github_projection import GitHubRecord, GitHubResource
+from plotroom.core.github_projection import GitHubRecord, GitHubResource, refusal_reason
 from plotroom.core.lanes import Lane, with_projected_pr
 
 PULL = text(
@@ -191,10 +191,43 @@ async def save_fetch_retry(
         await connection.execute(SAVE_RETRY, {**keys, **asdict(retry)})
 
 
+MAX_UNREADABLE = 8
+# A refusal counts only while it is the newest word on its resource: a later successful read
+# (of any scope) or a later failure of another kind means the credential is no longer refused.
+UNREADABLE = text("""
+    SELECT resource, status FROM (
+      SELECT r.resource AS resource, json_extract(r.attributes, '$.refused.status') AS status,
+             MAX(r.as_of) AS latest
+      FROM github_resources AS r
+      WHERE r.repository = :repository AND NOT r.complete
+        AND json_type(r.attributes, '$.refused') = 'object'
+        AND NOT EXISTS (
+          SELECT 1 FROM github_resources AS newer
+          WHERE newer.repository = r.repository AND newer.resource = r.resource
+            AND newer.as_of > r.as_of
+        )
+      GROUP BY r.resource, status
+    )
+    ORDER BY latest DESC, resource, status
+    LIMIT :limit
+""")
+
+
 async def summary(connection: AsyncConnection, repository: str) -> GitHubSummary:
     opened = (await connection.execute(OPEN_COUNT, {"repository": repository})).scalar_one()
     cursor = await fetch_cursor(connection, repository, PULL_REQUESTS)
-    return GitHubSummary(int(opened), cursor.as_of if cursor is not None else None)
+    refused = await connection.execute(
+        UNREADABLE, {"repository": repository, "limit": MAX_UNREADABLE}
+    )
+    unreadable = tuple(
+        {
+            "resource": row.resource,
+            "status": row.status,
+            "reason": refusal_reason(row.resource, row.status),
+        }
+        for row in refused
+    )
+    return GitHubSummary(int(opened), cursor.as_of if cursor is not None else None, unreadable)
 
 
 RESOURCE = text("""
