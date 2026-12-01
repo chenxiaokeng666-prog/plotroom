@@ -98,6 +98,8 @@ def graph_record(number: int, oid: str | None = MERGE_SHA) -> dict[str, Any]:
         "mergedAt": OLD,
         "headRefOid": HEAD,
         "mergeCommit": None if oid is None else {"oid": oid},
+        "mergedBy": {"login": "fixture-merger"},
+        "autoMergeTimeline": {"nodes": []},
     }
 
 
@@ -222,7 +224,13 @@ async def test_old_row_finalizes_once_and_preserves_list_watermark(
         poller = details(ledger, clock, monkeypatch, phases)
         await poller.poll(client)
         recovered = await ledger.pull_request(REPO, 1)
-        assert recovered == replace(old, merge_commit_sha=MERGE_SHA)
+        assert recovered == replace(
+            old,
+            merge_commit_sha=MERGE_SHA,
+            merged_at=OLD,
+            merged_by="fixture-merger",
+            auto_merge_armed=False,
+        )
         assert await ledger.fetch_cursor(REPO, PULL_REQUESTS) == expected_cursor
         after = await audit(ledger, 1)
         assert after == [*before, (MERGE_OBSERVED, {**pending, "merge_sha": MERGE_SHA})]

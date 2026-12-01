@@ -31,16 +31,21 @@ PULL = text(
 SAVE_PULL = text("""
     INSERT INTO github_pull_requests
       (repository, number, branch, head_sha, head_repository, state, updated_at,
-       as_of, complete, version, draft, merge_commit_sha)
+       as_of, complete, version, draft, merge_commit_sha, merged_at, merged_by,
+       auto_merge_armed, auto_merge_by, auto_merge_at)
     VALUES (
       :repository, :number, :branch, :head_sha, :head_repository, :state, :updated_at,
-      :as_of, :complete, :version, :draft, :merge_commit_sha
+      :as_of, :complete, :version, :draft, :merge_commit_sha, :merged_at, :merged_by,
+      :auto_merge_armed, :auto_merge_by, :auto_merge_at
     )
     ON CONFLICT (repository, number) DO UPDATE SET branch = excluded.branch,
       head_sha = excluded.head_sha, state = excluded.state, updated_at = excluded.updated_at,
       head_repository = excluded.head_repository,
       as_of = excluded.as_of, complete = excluded.complete, version = excluded.version,
-      draft = excluded.draft, merge_commit_sha = excluded.merge_commit_sha
+      draft = excluded.draft, merge_commit_sha = excluded.merge_commit_sha,
+      merged_at = excluded.merged_at, merged_by = excluded.merged_by,
+      auto_merge_armed = excluded.auto_merge_armed, auto_merge_by = excluded.auto_merge_by,
+      auto_merge_at = excluded.auto_merge_at
 """)
 CURSOR = text("""
     SELECT watermark, as_of, generation FROM github_fetch_cursors
@@ -118,6 +123,11 @@ def pull_from_row(row: Row[Any]) -> PullRequest:
         row.version,
         None if row.draft is None else bool(row.draft),
         row.merge_commit_sha,
+        row.merged_at,
+        row.merged_by,
+        None if row.auto_merge_armed is None else bool(row.auto_merge_armed),
+        row.auto_merge_by,
+        row.auto_merge_at,
     )
 
 
@@ -279,7 +289,7 @@ PENDING_MERGE_SHAS = text("""
     LEFT JOIN github_fetch_cursors AS attempt
       ON attempt.repository = pr.repository AND attempt.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete AND pr.state = 'merged'
-      AND pr.merge_commit_sha IS NULL
+      AND (pr.merge_commit_sha IS NULL OR pr.merged_by IS NULL)
       AND (attempt.watermark IS NULL
            OR attempt.watermark != :exhausted || pr.updated_at || ':' || pr.version)
     ORDER BY (attempt.generation IS NULL) DESC,

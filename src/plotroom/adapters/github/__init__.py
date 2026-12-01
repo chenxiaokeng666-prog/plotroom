@@ -218,6 +218,7 @@ def _pull(value: Any) -> ObservedPull:
         body or "",
         draft,
         merge_sha if merged_at is not None else None,
+        format_time(datetime.fromisoformat(merged_at)) if merged_at is not None else None,
     )
 
 

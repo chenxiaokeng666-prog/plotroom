@@ -327,12 +327,12 @@ class GitHubDetailPoller:
             self.api.repository, as_of, MAX_MERGE_SHA_READS
         )
         for pull in pending:
-            sha = None
+            record = None
             rate_limit = None
             conclusive = True  # False when the failure says nothing about this PR
             try:
                 async with asyncio.timeout(timeout):
-                    sha = await self.api.pull_merge_sha(client, token, pull)
+                    record = await self.api.pull_merge_record(client, token, pull)
             except GitHubRateLimited as exc:
                 rate_limit = exc
                 conclusive = False
@@ -345,7 +345,7 @@ class GitHubDetailPoller:
                 partial(
                     apply_merge_sha_backfill,
                     target=pull,
-                    merge_sha=sha,
+                    record=record,
                     as_of=as_of,
                     exhaust=conclusive,
                 ),
