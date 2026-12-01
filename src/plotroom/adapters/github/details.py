@@ -76,11 +76,13 @@ from plotroom.core.github_projection import (
     PULL_TEXT,
     REFUSED,
     THREADS,
+    UNREADABLE,
     GitHubRecord,
     GitHubResource,
     apply_resource,
     ask_history_version,
     main_verdict,
+    recorded_unreadable,
 )
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import (
@@ -155,6 +157,9 @@ class GitHubDetailPoller:
         # The HTTP status each resource was last refused with, so a standing refusal logs once.
         self._refused: dict[str, int] = {}
         self._refused_this_pass: set[str] = set()
+        # The cause each resource's unreadable result last had, so a standing cause logs once.
+        # An entry goes only when that resource is read again and comes back clean (or fails).
+        self._unreadable: dict[tuple[str, str], str] = {}
         self._junit_offset = 0
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
@@ -781,6 +786,8 @@ class GitHubDetailPoller:
                 attributes[REFUSED] = refused
             elif previous is not None and previous.attributes.get(REFUSED) is not None:
                 attributes[REFUSED] = None
+            if previous is not None and previous.attributes.get(UNREADABLE) is not None:
+                attributes[UNREADABLE] = None
             if retry_issues:
                 pending: set[int] = (
                     set(previous.attributes.get(ISSUE_RELATION_RETRY, [])) if previous else set()
@@ -820,6 +827,23 @@ class GitHubDetailPoller:
                 },
             )
 
+    def _log_unreadable(self, resource: str, scope: str, cause: str) -> None:
+        key = (resource, scope)
+        if self._unreadable.get(key) != cause:
+            log.warning(
+                "GitHub comparison unreadable: resource %s, scope %s, cause %s",
+                resource,
+                scope,
+                cause,
+                extra={
+                    "project": self.ledger.project_id,
+                    "resource": resource,
+                    "scope": scope,
+                    "cause": cause,
+                },
+            )
+        self._unreadable[key] = cause
+
     async def _refresh(
         self,
         resource: str,
@@ -837,6 +861,7 @@ class GitHubDetailPoller:
             result = await read(previous)
         except IssueRelationshipReadError as exc:
             self._refused.pop(resource, None)
+            self._unreadable.pop((resource, scope), None)
             await self._mark_incomplete(resource, scope, pulls, retry_issues=exc.numbers)
             if isinstance(exc.cause, GitHubRateLimited):
                 raise exc.cause from exc
@@ -847,9 +872,11 @@ class GitHubDetailPoller:
             return None
         except GitHubRateLimited:
             self._refused.pop(resource, None)
+            self._unreadable.pop((resource, scope), None)
             await self._mark_incomplete(resource, scope, pulls, pull=pull)
             raise
         except GitHubRefused as exc:
+            self._unreadable.pop((resource, scope), None)
             self._log_refusal(resource, exc)
             # Rewrite a standing refusal too, so the row's as_of shows it is still observed.
             await self._mark_incomplete(
@@ -862,8 +889,12 @@ class GitHubDetailPoller:
             return None
         except _READ_ERRORS:
             self._refused.pop(resource, None)
-            was_refused = previous is not None and previous.attributes.get(REFUSED) is not None
-            if previous is None or previous.complete or was_refused:
+            self._unreadable.pop((resource, scope), None)
+            was_marked = previous is not None and (
+                previous.attributes.get(REFUSED) is not None
+                or previous.attributes.get(UNREADABLE) is not None
+            )
+            if previous is None or previous.complete or was_marked:
                 log.warning(
                     "GitHub projection refresh failed",
                     extra={"project": self.ledger.project_id, "resource": resource},
@@ -872,10 +903,24 @@ class GitHubDetailPoller:
                 resource in (ISSUE_TREE, KODUS_REVIEW)
                 or previous is None
                 or previous.complete
-                or was_refused
+                or was_marked
             ):
                 await self._mark_incomplete(resource, scope, pulls, pull=pull)
             return None
+
+        if not result.complete and previous is not None:
+            # An incomplete result merges into the row; a read that got through drops a stale
+            # refusal or unreadable cause unless it carries its own.
+            stale = {
+                name: None
+                for name in (REFUSED, UNREADABLE)
+                if name not in result.attributes and previous.attributes.get(name) is not None
+            }
+            if stale:
+                result = replace(result, attributes={**result.attributes, **stale})
+        cause = recorded_unreadable(result)
+        if cause is None:
+            self._unreadable.pop((resource, scope), None)
 
         statuses = None
         if read_statuses is not None:
@@ -910,14 +955,14 @@ class GitHubDetailPoller:
                         extra={"project": self.ledger.project_id, "resource": COMMIT_STATUSES},
                     )
 
-        async def write(uow: UnitOfWork) -> None:
+        async def write(uow: UnitOfWork) -> bool:
             if (
                 resource == ISSUE_TREE
                 and await uow.github_resource(repository, resource, scope) != previous
             ):
-                return
+                return False
             if pull is not None and not await _pull_revision_current(uow, pull):
-                return
+                return False
             observed = result
             if resource == LABELS and pull is not None:
                 previous_labels = await uow.github_resource(repository, LABELS, scope)
@@ -950,8 +995,11 @@ class GitHubDetailPoller:
                 )
             if resource == CHECKS:
                 await record_same_head(uow, repository, result)
+            return True
 
-        await self.ledger.run("system", write)
+        if await self.ledger.run("system", write) and cause is not None:
+            # Say it only once the row that carries the cause is written.
+            self._log_unreadable(resource, scope, cause)
         return result
 
     async def issue_tree(self) -> tuple[dict[str, Any], ...]:

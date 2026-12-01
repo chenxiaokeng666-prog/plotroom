@@ -14,6 +14,7 @@ from plotroom.core.github_projection import (
     CHECKS,
     COMMIT_STATUS_BUCKETS,
     COMMIT_STATUSES,
+    COMPARISON_CAUSES,
     KODUS_REVIEW,
     LABELS,
     MAIN,
@@ -25,6 +26,7 @@ from plotroom.core.github_projection import (
     GitHubResource,
     checks_for_head,
     recorded_refusal,
+    recorded_unreadable,
     refusal_reason,
     unresolved_threads,
 )
@@ -546,6 +548,17 @@ def _rule_overlap(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> 
         return unreadable
     overlap = pinned_overlap(comparison, pull, branch, tip)
     if overlap is None:
+        # Name the cause only when the comparison itself is the reason and the recorded cause
+        # belongs to this head and this tip.
+        cause = recorded_unreadable(comparison)
+        if (
+            cause is not None
+            and comparison.attributes.get("head_sha") == pull.head_sha
+            and comparison.attributes.get("main_tip") == tip
+        ):
+            return GateReason(
+                "overlap_unreadable", f"{unreadable.detail}: {COMPARISON_CAUSES[cause]}"
+            )
         return unreadable
     merge_base, paths = overlap
     if not paths:
