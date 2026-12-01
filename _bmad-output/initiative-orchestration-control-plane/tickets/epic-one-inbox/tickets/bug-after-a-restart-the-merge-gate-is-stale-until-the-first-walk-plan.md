@@ -35,6 +35,7 @@ context: ['AGENTS.md']
 
 - `src/plotroom/adapters/github/__init__.py` -- `GitHubPoller._reconciled`, `poll`, `_walk`
 - `src/plotroom/adapters/github/details.py` -- `MAX_MERGE_SHA_READS`, `_backfill_merge_shas`
+- `deploy/epic_two_archived.py`, `tests/test_epic_two_acceptance.py` -- the archived witness imported the removed 14-day constant; it now always expects the pinned merge record
 - `tests/test_github_first_walk.py`, `tests/test_merge_sha_backfill.py`
 
 ## Tasks & Acceptance
@@ -64,3 +65,4 @@ One quick lens over the combined diff (five tickets), then triage by the lane.
 - low, patched: an orphaned comment about the 14-day window is gone, and the docs now give the real read order and say the 76-poll figure assumes every read succeeds.
 - low, left: `github_pending_merge_shas` keeps its unused `as_of` argument, because it is part of the store port and removing it touches four files for no behavior.
 - low, patched: the docs said open pull requests have fresh evidence after the walk; they now say the rows are fresh and checks follow on the details pass, 17 PRs at a time.
+- CI, patched: the 14-day constant was imported by `deploy/epic_two_archived.py`, which my greps of `src`, `tests` and `docs` missed; both Python checks failed on the import and nothing else. The witness now expects the pinned record for any age; `tests/test_epic_two_acceptance.py` passes.
