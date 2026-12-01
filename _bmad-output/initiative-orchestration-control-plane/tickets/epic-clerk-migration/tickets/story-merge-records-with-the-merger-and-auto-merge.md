@@ -9,7 +9,7 @@ hitl: false
 risk: low
 tracker_id: "279"
 remote: "https://github.com/mgd43b/plotroom/issues/279"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Merge records with the merger and auto-merge
