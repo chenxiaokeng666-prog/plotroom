@@ -260,6 +260,26 @@ def test_a_300_file_comparison_without_code_fails_closed(gate: Any) -> None:
         judge(gate, fake)
 
 
+@pytest.mark.parametrize("count", [100, 150, 299])
+def test_a_comparison_of_100_to_299_files_is_read_once_from_the_first_page(
+    gate: Any, count: int
+) -> None:
+    listed = files(*[f"_bmad-output/{i}.md" for i in range(count - 1)], "src/x.py")
+    ticket_only = files(*[f"_bmad-output/{i}.md" for i in range(count)])
+    base_pages = [payload([commit(A, [suite([run()])]), commit(B, [])])]
+    fake = Fake(base_pages, {PR_FILES: files("src/x.py"), compare(A): {"files": listed}})
+    assert judge(gate, fake) == []
+    assert [p for p in fake.paths if "/compare/" in p] == [f"{compare(A)}?per_page=1"]
+    refused = Fake(
+        [payload([commit(A, [suite([run()])]), commit(B, [])])],
+        {PR_FILES: files("src/x.py"), compare(A): {"files": ticket_only}},
+    )
+    reasons = judge(gate, refused)
+    assert len(reasons) == 1
+    assert "no changes outside _bmad-output/" in reasons[0]
+    assert [p for p in refused.paths if "/compare/" in p] == [f"{compare(A)}?per_page=1"]
+
+
 def test_unreadable_comparison_fails_closed_unless_another_shows_code(gate: Any) -> None:
     boom = {PR_FILES: files("src/x.py"), compare(A): {"nofiles": 1}}
     pages = [payload([commit(A, [suite([run()])]), commit(B, [suite([run()])]), commit(C, [])])]
