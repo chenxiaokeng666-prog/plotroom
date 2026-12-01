@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "301"
 remote: "https://github.com/mgd43b/plotroom/issues/301"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # PyPI publish reports failure after a successful upload

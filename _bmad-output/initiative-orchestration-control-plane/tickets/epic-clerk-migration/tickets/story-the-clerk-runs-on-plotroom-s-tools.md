@@ -4,7 +4,7 @@ type: story
 title: "The clerk runs on plotroom's tools"
 parent: epic-clerk-migration
 covers: [R2]
-after: [2, 4.5, 1.9, 3.6, 3.7, 6.3, 6.4, 9, 10, 11, 12, 13, 4.24]
+after: [2, 4.5, 1.9, 3.6, 3.7, 6.3, 6.4, 9, 10, 11, 12, 13, 4.24, 14]
 hitl: true
 risk: high
 tracker_id: "110"

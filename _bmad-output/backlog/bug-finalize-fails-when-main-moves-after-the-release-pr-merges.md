@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "300"
 remote: "https://github.com/mgd43b/plotroom/issues/300"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Finalize fails when main moves after the release PR merges

@@ -88,7 +88,7 @@ title = "The clerk runs on plotroom's tools"
 description = "A clerk goal and procedure for plotroom (coordination/goals/clerk-plotroom.txt): the clerk wakes with plotroom watch, executes MERGE items from merge_gate, and leaves triggers to plotroom; epic 6's checklists replace the clerk's 'any other open PR merges' trigger. A person copies the live ledger.md and triggers.md from the clerk's state folder, runs plotroom import, keeps a drain session running, and runs the clerk this way for a working day with the sweep scripts stopped."
 verify = "For one working day the clerk merges only through MERGE items, every imported trigger whose condition held fired once and none fired twice, and the day's log shows no sweep.sh run and no missed or double merge."
 covers = ["R2"]
-after = [2, "4.5", "1.9", "3.6", "3.7", "6.3", "6.4", 9, 10, 11, 12, 13, "4.24"]
+after = [2, "4.5", "1.9", "3.6", "3.7", "6.3", "6.4", 9, 10, 11, 12, 13, "4.24", 14]
 hitl = true
 risk = "high"
 notes = ["Check beyond its criteria: a merge made by hand during the day is logged outside_gate and reaches the orchestrator."]
@@ -111,7 +111,7 @@ title = "Refactor sweep"
 description = "Cleanup only, scoped at its start from the plans and review findings the epic deferred."
 verify = "Deferred findings are resolved or re-filed, and CI passes."
 covers = []
-after = [1, 2, 3, 4, 9, 10, 11, 12, 13]
+after = [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15]
 hitl = false
 risk = "low"
 
@@ -148,3 +148,25 @@ covers = ["R2"]
 after = [1, "1.9"]
 hitl = false
 risk = "medium"
+
+[[entry]]
+id = 14
+type = "bug"
+title = "Red-main excerpts show post-job cleanup instead of the failure"
+description = "The main_red item's three-line excerpt is the tail of each failing job's log, which for most jobs is GitHub Actions' post-job cleanup, so the item says nothing about why main is red. Found in a trial of 0.1.2 on a private repository (2026-12-01)."
+verify = "On fixture logs where the failure is followed by Actions cleanup, each failing job's excerpt shows its failing step and first error line, and a job with no annotations or JUnit still names the failing step."
+covers = ["R5"]
+after = [11]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 15
+type = "story"
+title = "Open a failing job's log at the failure"
+description = "ci_log pages a kept job log 90 lines at a time from the start, so finding a failure in a 1,200-line log means paging through it. ci_log can start at the failing step or the first error line, and the main_red item names the root-cause job and its failing tests where the logs show them. Found in a trial of 0.1.2 on a private repository (2026-12-01)."
+verify = "On a fixture 1,200-line job log, ci_log returns the page holding the first error line in one call. For a fixture run with 11 failing jobs whose logs identify one root-cause job and its failing tests, the main_red item names that root-cause job and those test ids, as well as each listed job's failing step."
+covers = ["R5"]
+after = [14]
+hitl = false
+risk = "low"
