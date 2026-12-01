@@ -25,6 +25,7 @@ from plotroom.adapters.github import (
 )
 from plotroom.adapters.github.ticket_tree import validate_tree_path
 from plotroom.adapters.openrouter import OpenRouterRun
+from plotroom.adapters.secret_resolvers import ONE_PASSWORD_SCHEME, reference_scheme
 from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import valid_git_sha
@@ -95,6 +96,10 @@ class GitHubAppConfig:
     private_key_file: Path
 
 
+# The secret-manager schemes a token_ref may use.
+SECRET_REFERENCE_SCHEMES = frozenset({ONE_PASSWORD_SCHEME})
+
+
 @dataclass(frozen=True)
 class GitHubConfig:
     repository: str
@@ -104,6 +109,7 @@ class GitHubConfig:
     image_jobs: tuple[str, ...] = ()
     merge_gate_policy: GatePolicy = field(default_factory=GatePolicy)
     app: GitHubAppConfig | None = None
+    token_ref: str | None = None  # a secret-manager reference the daemon resolves
 
 
 @dataclass(frozen=True)
@@ -662,7 +668,10 @@ def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[
         if not _REPOSITORY.fullmatch(repository) or repository.split("/")[1] in (".", ".."):
             raise ConfigError(f"{label}.repository must be a GitHub owner/repository")
         app = _github_app(settings, label, base)
-        if app is None:
+        token_ref = _token_ref(settings, label)
+        if token_ref is not None and app is not None:
+            raise ConfigError(f"{label}.token_ref and app cannot be combined")
+        if app is None and token_ref is None:
             name = github_secret_name(project_id)
             if name in names:
                 raise ConfigError(f"{label} credential environment variable must be unique")
@@ -688,8 +697,22 @@ def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[
             _string_list(f"{label}.image_jobs", settings.get("image_jobs"), ()),
             _merge_gate_policy(label, settings, poll_seconds, repository),
             app,
+            token_ref,
         )
     return configured
+
+
+def _token_ref(settings: dict[str, Any], label: str) -> str | None:
+    if "token_ref" not in settings:
+        return None
+    if "token_file" in settings:
+        raise ConfigError(f"{label}.token_ref and token_file cannot be combined")
+    reference = _string(f"{label}.token_ref", settings["token_ref"])
+    scheme = reference_scheme(reference)
+    if scheme not in SECRET_REFERENCE_SCHEMES:
+        known = ", ".join(f"{name}://" for name in sorted(SECRET_REFERENCE_SCHEMES))
+        raise ConfigError(f"{label}.token_ref must be a secret-manager reference ({known})")
+    return reference
 
 
 def _github_app(settings: dict[str, Any], label: str, base: Path) -> GitHubAppConfig | None:
