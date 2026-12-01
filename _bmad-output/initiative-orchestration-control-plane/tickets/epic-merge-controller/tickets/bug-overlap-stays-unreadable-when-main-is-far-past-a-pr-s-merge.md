@@ -26,3 +26,7 @@ Verify: With a fixture where main is more than 300 changed files past the merge 
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-merge-controller/epic-merge-controller.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/284
