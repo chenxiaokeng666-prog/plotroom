@@ -23,22 +23,22 @@ tracker_status: open
 
 ## Reproduction
 
-1. Start 0.2.2 on a large private repository (about 770 merged PRs, several open) at the default `poll_seconds` (60).
+1. Start 0.2.2 cold (a fresh ledger with no stored poll-cycle measurement) on a large private repository (about 770 merged PRs, several open) at the default `poll_seconds` (60).
 2. Poll `merge_gate` every 20 s for an open PR with CI running.
 3. The first cycle took 189 s. For about three minutes the answer flapped between pending and stale; once the window stretched to the measured cycle (409 s, later 503 s), it held steady for the remaining 22 minutes.
 
-Expected: a steady `checks_pending` from the first poll.
+Expected: a steady `checks_pending` from the moment the first detail pass publishes the PR's CI evidence.
 
 ## Cause Hypothesis
 
-`widen_for_cycle` in `src/plotroom/core/merge_gate.py` returns the configured policy when `cycle_period` is `None`, which it is until a cycle has completed. The cycle in progress (time since it started) is a lower bound on the period, and could widen the window until the first measurement lands.
+On a cold start (no stored `poll_cycle` measurement in the ledger), `cycle_period` is `None` until the first cycle completes, and `widen_for_cycle` in `src/plotroom/core/merge_gate.py` then returns the configured policy. A restart with an existing ledger can reload a previous measurement, so a reproduction must start cold. The cycle in progress (time since it started) is a lower bound on the period, and could widen the window until the first measurement lands.
 
 ## Acceptance Criteria
 
 1. **The gate is steady from start-up**
-   **Given** an open PR with CI running and a first polling cycle slower than the configured window
-   **When** `merge_gate` is called repeatedly during that first cycle
-   **Then** it answers `checks_pending` throughout, never `pr_stale` or `checks_stale`, and a poller that has stopped still turns stale
+   **Given** a cold start with no stored poll-cycle measurement, an open PR with CI running, and a first polling cycle slower than the configured window
+   **When** `merge_gate` is called repeatedly during that first cycle, after the first detail pass has published the PR's CI evidence
+   **Then** it answers `checks_pending` from then on, never `pr_stale` or `checks_stale`, and a poller that has stopped still turns stale
 2. **Tests cover the condition found and fixed**
    **Given** the test suite
    **When** it runs
