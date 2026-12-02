@@ -4,7 +4,7 @@ type: story
 title: "A live MERGE verdict on a private repository"
 parent: epic-merge-controller
 covers: [R1, R2, R3]
-after: [21, 22, 23, 2.20]
+after: [21, 22, 23, 2.20, 27]
 hitl: true
 risk: medium
 tracker_id: "278"
