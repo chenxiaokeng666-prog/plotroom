@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "316"
 remote: "https://github.com/mgd43b/plotroom/issues/316"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A gate job retried on the same head still becomes a flake candidate
@@ -56,3 +56,4 @@ Same-head candidate detection (`record_same_head`) does not consult `ignore_chec
 ## Notes
 
 - Decision: 2026-12-01, from the 0.2.0 trial on a private repository, filed for mgd43b's go-ahead.
+- Built: https://github.com/mgd43b/plotroom/pull/319

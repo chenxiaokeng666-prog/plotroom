@@ -12,7 +12,7 @@ risk: high
 severity: P1
 tracker_id: "315"
 remote: "https://github.com/mgd43b/plotroom/issues/315"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # merge_gate flaps between pending and stale on an open PR
@@ -56,3 +56,4 @@ Expected: a steady `checks_pending` that updates as checks finish, then a final 
 ## Notes
 
 - Decision: 2026-12-01, from the 0.2.0 trial on a private repository, filed for mgd43b's go-ahead.
+- Built: https://github.com/mgd43b/plotroom/pull/319
