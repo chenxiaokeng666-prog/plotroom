@@ -36,6 +36,7 @@ from plotroom.core.merge_gate import (
     RECONCILE_EVERY,
     evidence_window,
 )
+from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
@@ -374,6 +375,7 @@ class GitHubPoller:
         self._marker_swept = False
         self._reconciled = False  # a full walk has finished since this process started
         self._periods: deque[float] = deque(maxlen=PERIODS_KEPT)  # recent seconds per cycle
+        self._told_period: int | None = None  # the period the merge gate was last told
         self._walked_at: datetime | None = None  # when the last full list walk finished
         self._walk_gaps: deque[float] = deque(maxlen=WALK_GAPS_KEPT)  # seconds between walks
         self._overruns = 0  # cycles past the window since the last report
@@ -560,9 +562,17 @@ class GitHubPoller:
             span = max((now - self._walked_at).total_seconds(), *self._walk_gaps, 0.0)
             attributes["walk_span"] = math.ceil(span)
         resource = GitHubResource((), attributes=attributes, as_of=format_time(now))
-        await self._ledger.run(
-            "system", lambda uow: uow.save_github_resource(self._repo, POLL_CYCLE, "", resource)
-        )
+        changed = attributes["period"] != self._told_period
+        self._told_period = attributes["period"]
+
+        async def save(uow: UnitOfWork) -> None:
+            await uow.save_github_resource(self._repo, POLL_CYCLE, "", resource)
+            if changed:
+                # A new window changes what the merge controller may conclude from evidence it
+                # already holds, so it judges every open pull request again.
+                uow.all_merge_pulls = True
+
+        await self._ledger.run("system", save)
         configured = timedelta(seconds=FRESHNESS_INTERVALS * self._seconds)
         if took <= configured.total_seconds() - self._seconds / REST_DIVISOR:
             return

@@ -153,7 +153,8 @@ default 60). On a repository whose cycle takes longer than that, such as one wit
 per pull request, no `poll_seconds` setting is needed: the poller records its measured period,
 and the gate accepts evidence for twice the longest of the last five periods (a cycle of 280
 seconds gives about ten minutes). The window never shrinks below twice `poll_seconds`, and it
-stops growing at 15 minutes. Evidence older than the window still refuses, so a stopped poller
+stops growing at 15 minutes (the cap limits only this automatic widening: a longer window that
+`poll_seconds` itself gives, twice 600 seconds for example, is kept). Evidence older than the window still refuses, so a stopped poller
 makes `merge_gate` answer `pr_stale` or `checks_stale` within that window. A period that does not
 fit even the 15-minute window leaves `merge_gate` refusing until cycles are shorter. The first
 cycle after a start, a cycle much longer than its predecessors (the full pull request walk every

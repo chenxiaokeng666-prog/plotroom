@@ -92,14 +92,22 @@ async def poll_deployments(
     queued = rows(json.loads(pending_cursor.watermark)) if pending_cursor else []
     pending = {number(row["id"]): row for row in queued}
     scanned: set[int] = set()
+    rejected: set[int] = set()  # deployments a slice already counted as invalid
     rejects = _Rejects()
     candidates = [*newest[:_HEAD_DEPLOYMENTS], *queued[:_PENDING_BATCH], *current[offset:end]]
     try:
         for row in candidates:
             try:
                 deployment_id = number(row["id"])
+            except _READ_ERRORS as exc:
+                rejects.add("deployment row", exc)
+                continue
+            if deployment_id in rejected:
+                continue  # the newest slice and the sweep can both carry one row
+            try:
                 validate_report_sha(string(row["sha"]))  # a bad one would fail every status read
             except _READ_ERRORS as exc:
+                rejected.add(deployment_id)
                 rejects.add("deployment row", exc)
                 continue
             if deployment_id in scanned:

@@ -35,6 +35,7 @@ context: []
 
 - Low, patched. The reason came from `str(exc)`, which is empty for some exceptions; it falls back to the exception's type name, and a reason is cut at 80 characters so a future validator message cannot grow the counter's keys.
 - Medium, patched (independent reviewer). A deployment with a bad `sha` failed inside the status read and logged the generic "status refresh failed" line, unaggregated and indistinguishable from a network failure; the sha is now checked with the id and counted as an invalid deployment row, with a test.
+- Medium, patched (Kody). A deployment with a bad sha that both the newest slice and the sweep carried was counted twice; rejected deployment ids are now remembered for the poll, with a test.
 - Low, left. A bad row GitHub keeps serving on the newest page logs one line per reason on every poll; that is the specified cadence.
 
 ## Verification

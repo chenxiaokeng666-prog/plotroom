@@ -374,6 +374,33 @@ async def test_a_flood_of_invalid_rows_logs_each_kind_once_per_poll(
     ]
 
 
+async def test_a_bad_deployment_in_both_slices_is_counted_once(
+    deploy_store: SqliteStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path == "/deployments":
+            # The newest slice and the sweep slice both start at this page.
+            return httpx.Response(
+                200, json=[{"id": 1, "sha": "not-a-sha", "environment": "Preview"}]
+            )
+        return httpx.Response(200, json=[])
+
+    clock = FixedClock()
+    api = GitHubReadClient(API, REPO)
+    ledger = Ledger(deploy_store, build_catalog(github_repository=REPO), clock)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        ledger.start()
+        try:
+            with caplog.at_level(logging.WARNING, logger="plotroom.github"):
+                await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
+        finally:
+            await ledger.stop()
+    warnings = [record.message for record in caplog.records if record.name == "plotroom.github"]
+    assert len(warnings) == 1
+    assert warnings[0].endswith("(1 this poll)")
+
+
 async def test_status_history_read_error_retries_same_page(deploy_store: SqliteStore) -> None:
     current_status = 100
     status_pages: list[int] = []
