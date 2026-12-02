@@ -52,7 +52,7 @@ def test_a_fast_cycle_never_shrinks_the_window() -> None:
 def test_the_window_stops_growing_at_the_cap() -> None:
     widened = widen_for_cycle(measured(5000), POLICY)
     assert widened.max_age == MAX_WINDOW
-    assert widened.pull_max_age == timedelta(seconds=62 * MAX_WINDOW.total_seconds() / 2)
+    assert widened.pull_max_age == timedelta(seconds=62 * MAX_WINDOW.total_seconds())
 
 
 def test_the_pull_request_window_covers_the_time_since_the_last_walk() -> None:
@@ -62,7 +62,7 @@ def test_the_pull_request_window_covers_the_time_since_the_last_walk() -> None:
     assert widened.pull_max_age == timedelta(seconds=5 * 3600 + 120)
     # A record cannot stretch it without bound.
     absurd = widen_for_cycle(measured(60, walk_span=10**9), POLICY)
-    assert absurd.pull_max_age == timedelta(seconds=62 * 450)
+    assert absurd.pull_max_age == timedelta(seconds=62 * 900)
     assert widen_for_cycle(measured(60, walk_span=-1), POLICY) == POLICY
 
 
@@ -91,3 +91,11 @@ def test_main_ci_five_minutes_old_is_unreadable_unless_the_cycle_is_that_slow() 
     # Evidence older than the stretched window still refuses.
     old = replace(slow, main_ci=main_ci(700))
     assert determine_main_verdict(old, POLICY, NOW).kind == "unreadable"
+
+
+def test_a_cycle_that_fits_the_cap_keeps_its_rows_until_the_next_walk() -> None:
+    # 600 s cycles fit the 15 minute window; a full walk comes 60 of them, 36,000 s, apart.
+    widened = widen_for_cycle(measured(600), POLICY)
+    assert widened.max_age == MAX_WINDOW
+    assert widened.pull_max_age is not None
+    assert widened.pull_max_age >= timedelta(seconds=60 * 600)

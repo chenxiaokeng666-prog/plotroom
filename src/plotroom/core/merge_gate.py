@@ -192,9 +192,10 @@ def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy) -> GatePolicy:
     max_age = evidence_window(policy.max_age, period)
     # A pull request row nothing touched is refreshed only by the full list walk, every
     # RECONCILE_EVERY cycles: so by the cycles, or by the longest time between walks.
-    seconds = min(period, MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS)
+    # A cycle fits the evidence window up to the cap, so its walks are RECONCILE_EVERY of it apart.
+    seconds = min(period, MAX_WINDOW.total_seconds())
     pull_age = timedelta(seconds=(RECONCILE_EVERY + 2) * seconds)
-    widest = (RECONCILE_EVERY + 2) * MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS
+    widest = (RECONCILE_EVERY + 2) * MAX_WINDOW.total_seconds()
     if (span := walk_span(snapshot.poll_cycle)) is not None:
         pull_age = max(pull_age, timedelta(seconds=min(span + 2 * seconds, widest)))
     return replace(

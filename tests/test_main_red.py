@@ -28,7 +28,7 @@ from plotroom.core.main_red import (
     root_cause,
 )
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
-from plotroom.core.merge_gate import GatePolicy
+from plotroom.core.merge_gate import POLL_CYCLE, GatePolicy
 from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -391,6 +391,32 @@ async def test_stale_run_evidence_reports_nothing_and_leaves_an_open_item(
             await seed(ledger, run_record("success", run=101), as_of="2026-11-30T11:00:00.000000Z")
             await poller(ledger, monkeypatch).poll(client)
         assert len(await items(ledger)) == 1  # unreadable evidence neither clears nor opens
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_red_run_one_slow_cycle_old_is_still_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        # The run was read five minutes ago, as on a repository whose cycle takes that long:
+        # older than the 2 minute window, yet within the window the measured cycle earns.
+        await seed(ledger, run_record("failure"), as_of="2026-11-30T11:55:00.000000Z")
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            await poller(ledger, monkeypatch).poll(client)
+            assert len(await items(ledger)) == 0  # unreadable: no measure yet
+
+            async def measured(uow: UnitOfWork) -> None:
+                resource = GitHubResource(
+                    (), attributes={"period": 293}, as_of="2026-11-30T11:59:00.000000Z"
+                )
+                await uow.save_github_resource(REPO, POLL_CYCLE, "", resource)
+
+            await ledger.run("system", measured)
+            await poller(ledger, monkeypatch).poll(client)
+        assert len(await items(ledger)) == 1
     finally:
         await ledger.stop()
         await store.close()
