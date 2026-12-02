@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "316"
+remote: "https://github.com/mgd43b/plotroom/issues/316"
+tracker_status: backlog
 ---
 
 # A gate job retried on the same head still becomes a flake candidate

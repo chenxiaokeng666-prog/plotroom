@@ -1,6 +1,6 @@
 # Write-list: findings from the 0.2.0 trial (branch tree/trial-0.2.0-findings)
 
-Status: HELD, waiting for mgd43b's go-ahead.
+Status: PUBLISHED 2026-12-01 on mgd43b's go-ahead "Yes, file and fix": 4.27 as #315 and 4.28 as #316, with parents and blocked-by relations, and #278 also blocked by #315. Each checked on GitHub.
 
 | Entry | Type | Title | Parent | Blocked by | Labels |
 |---|---|---|---|---|---|

@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: high
 severity: P1
+tracker_id: "315"
+remote: "https://github.com/mgd43b/plotroom/issues/315"
+tracker_status: backlog
 ---
 
 # merge_gate flaps between pending and stale on an open PR
