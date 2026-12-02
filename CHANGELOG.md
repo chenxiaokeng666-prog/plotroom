@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.0](https://github.com/mgd43b/plotroom/compare/v0.1.2...v0.2.0) (2026-12-01)
+
+Fixes from a second trial on a real repository, aimed at running Plotroom beside a human-run clerk: red-main reports that say why main is red, a merge gate that is current after a restart, clearer refusals, and the setup docs. The release workflow itself now merges and finalizes releases without manual steps.
+
+### Features
+
+* `plotroom connect --help` now lists `--existing-local`, the option clerks and workers should use to reach an already-running daemon ([#283](https://github.com/mgd43b/plotroom/issues/283)).
+* `ci_log` can open a kept job log at the failing step instead of the first page ([#306](https://github.com/mgd43b/plotroom/issues/306)).
+
+### Bug Fixes
+
+* Red-main reports start each job's excerpt at its failing step and first error, not at GitHub Actions' post-job cleanup, find failures in post-action hooks, keep spaced pytest ids whole, and name a root-cause job when the logs show one ([#305](https://github.com/mgd43b/plotroom/issues/305), [#306](https://github.com/mgd43b/plotroom/issues/306)).
+* After a restart, the merge gate reconciles every PR row before answering, and the merge-record backfill fills older merged PRs in bounded batches ([#307](https://github.com/mgd43b/plotroom/issues/307)).
+* A `lane_ready` refusal names the head the projection holds for that PR and when it last polled, and says the projection is behind only when a fresh read confirms the given head ([#308](https://github.com/mgd43b/plotroom/issues/308)).
+
+### Repository and release process
+
+* Merge gate lets a Release Please PR that changes only the version files and changelog through without a Kody review, and holds other merges while a release is waiting to finalize ([#299](https://github.com/mgd43b/plotroom/issues/299), [#300](https://github.com/mgd43b/plotroom/issues/300)).
+* The PyPI publish step waits, with a bounded backoff, for PyPI to list the uploaded files before verifying them ([#301](https://github.com/mgd43b/plotroom/issues/301)).
+
+### Documentation
+
+* Setup and client docs from both trials: which GitHub token a private repository needs, a copy-paste Codex configuration, the local token file, watchers, the first poll, and how flake candidates treat CI policy jobs ([#283](https://github.com/mgd43b/plotroom/issues/283)).
+* The README is brought up to date with 0.1.2.
+
 ## [0.1.2](https://github.com/mgd43b/plotroom/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 Follow-ups from a trial of 0.1.1 as a clerk replacement on a real repository: the GitHub projection and merge gate behave on large private repositories, and Plotroom now records what a clerk's ledger needs.
