@@ -202,11 +202,30 @@ def test_a_bare_title_is_not_confirmed_by_the_same_name_in_another_file() -> Non
     assert report["log_excerpt"].startswith("E ")
 
 
+def test_a_bare_name_in_the_log_with_no_file_confirms_nothing() -> None:
+    # go test's "--- FAIL: TestFormat" names no file, so it cannot say where an annotation is.
+    go_log = (
+        "2026-12-01T10:00:00.0000000Z ##[group]Run go test ./...\n"
+        "2026-12-01T10:00:01.0000000Z --- FAIL: TestFormat (0.00s)\n"
+        "2026-12-01T10:00:01.0000000Z FAIL\n"
+        "2026-12-01T10:00:02.0000000Z ##[error]Process completed with exit code 1.\n"
+        "2026-12-01T10:00:03.0000000Z Post job cleanup.\n"
+    )
+    unrelated = {**RUFF_ROW, "title": "TestFormat"}
+    report = job_report(JOB, checks_with(unrelated), log_of(go_log))
+    assert "tests" not in report
+    assert report["failing_tests"] == ["TestFormat"]
+    assert report["log_excerpt"]
+
+
 def test_a_non_test_annotation_without_a_message_still_keeps_the_log_in_view() -> None:
     silent = {**RUFF_ROW, "message": ""}
     report = job_report(JOB, checks_with(VITEST_ROW, silent), log_of(RUFF_LOG))
     assert [test["test"] for test in report["tests"]] == [VITEST_ROW["title"]]
-    assert "annotations" not in report  # nothing to say, but the log is not hidden
+    # The title is still a diagnostic, and the log is not hidden.
+    assert report["annotations"] == [
+        {"path": RUFF_ROW["path"], "title": "ruff (F401)", "excerpt": ""}
+    ]
     assert report["log_excerpt"].splitlines()[0] == "Found 2 errors."
 
 

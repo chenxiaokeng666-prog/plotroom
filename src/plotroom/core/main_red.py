@@ -66,8 +66,11 @@ def log_excerpt(text: str) -> str:
     The failing step's first error line starts it. A log with no recognizable failure gives the
     last lines before Actions' cleanup; a log that is only cleanup gives nothing.
     """
-    lines = log_lines(text)
-    failure = locate_failure(text)
+    return _excerpt_from(log_lines(text), locate_failure(text))
+
+
+def _excerpt_from(lines: list[str], failure: Failure | None) -> str:
+    """``log_excerpt`` for a log already read, so its caller locates the failure once."""
     if failure is not None:
         return excerpt("\n".join(lines[failure.line : block_end(lines, failure)]))
     if "Post job cleanup." in lines:
@@ -145,11 +148,12 @@ def _in_log(path: str, title: str, logged: tuple[str, ...]) -> bool:
 
     A runner's test id starts with the file the annotation sits on, so a bare title confirms only
     with that file: ``test_y`` on ``tests/test_x.py`` matches ``tests/test_x.py::test_y`` and
-    ``tests/test_x.py::TestC::test_y``, not the same name in another file.
+    ``tests/test_x.py::TestC::test_y``, not the same name in another file. A logged name with no
+    file, such as go test's ``--- FAIL: TestFormat``, cannot say which file an annotation is on,
+    so it confirms nothing.
     """
     return bool(title) and any(
-        test == title or (test.startswith(f"{path}::") and test.endswith(f"::{title}"))
-        for test in logged
+        test.startswith(f"{path}::") and test.endswith(f"::{title}") for test in logged
     )
 
 
@@ -184,10 +188,10 @@ def job_report(
                         # GitHub annotates every failed step with its exit status, which names
                         # no test and gives no reason; it must not stand in for the log. Any
                         # other annotation that is not a test, such as a linter's or the
-                        # workflow's own, keeps the log in view and, with a message, is a note
-                        # that keeps its title.
+                        # workflow's own, keeps the log in view and, with a message or a title,
+                        # is a note that keeps its title.
                         other = True
-                        if message:
+                        if message or title:
                             note = {"path": path, "excerpt": excerpt(message)}
                             if title:
                                 note["title"] = title
@@ -202,7 +206,7 @@ def job_report(
         if failure is not None and failure.step is not None:
             report["failing_step"] = failure.step
         if not tests or other:
-            report["log_excerpt"] = log_excerpt(log["text"])
+            report["log_excerpt"] = _excerpt_from(log_lines(log["text"]), failure)
             if failure is not None and failure.tests:
                 report["failing_tests"] = list(failure.tests)
     return report
