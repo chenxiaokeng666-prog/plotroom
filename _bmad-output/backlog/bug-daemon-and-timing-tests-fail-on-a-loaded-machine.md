@@ -60,9 +60,9 @@ Wall-clock deadlines and sleeps sized for an idle machine: daemon start-up and s
    **When** it runs
    **Then** the fix removes the timing assumption at its source (an injected clock, a readiness signal instead of a sleep, or a deadline scaled for CI), not by raising timeouts alone, and each changed test still fails on the defect it guards
 3. **Or: no change is needed, with proof**
-   **Given** the reproduction
-   **When** it is run on the current code
-   **Then** no test fails, with the evidence recorded in Notes; this supersedes 1 and 2
+   **Given** the machine loaded as in the reproduction
+   **When** the full suite runs several times on the current code under load, as in criterion 1
+   **Then** every run passes, and the load conditions and the result of each run are recorded in Notes; only then does this criterion supersede 1 and 2
 
 ## References
 
