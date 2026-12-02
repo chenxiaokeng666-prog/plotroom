@@ -63,3 +63,13 @@ One quick lens over the combined diff (five tickets), then triage by the lane.
 - accepted, documented: "first failure" is a heuristic for a root cause; the field keeps the ticket's name, and the plan and `docs/tools.md` say how it is chosen and that jobs beyond the ten listed are not compared.
 - Kody review, patched: a failure with no `##[error]` mark took its time from the first error-looking line, so a stray warning could rank a job; `Failure.at` is now the mark's time only; `test_a_stray_error_line_without_a_failure_mark_cannot_rank_a_job`.
 - Kody review, patched: failed-test collection kept scanning past the 20 it returns, with a membership check on a growing list; it stops at the cap; `test_only_the_first_twenty_failed_tests_are_collected`.
+
+## Reopened: the live trial of 0.2.2 (2026-12-02)
+
+On the same red main, `ci_log`'s `failure_offset` (1263) pointed at a page of passing tests. The frozen text is unchanged; this records the cause and the fix.
+
+**Cause.** `locate_failure` took the first line of the failing step's output that matched a loose word pattern (`error`, `fail`, `failure`, ...). A passing test line matches it whenever the test id spells one of those words (`tests/errors/test_x.py::test_y[error-case] PASSED`), so the offset landed on passing tests. The real log of this repository's own CI does not trip it (its first match is the pytest `ERRORS` banner), so the case is covered by real `pytest -v` output with such ids. A line with a byte order mark was also left unparsed (first line only), and a step with no error-looking line fell back to the generic `##[error]` mark, which names nothing.
+
+**Fix.** Pytest is read by its structure: the first `E` line of its FAILURES or ERRORS section, else the first failed test its short summary lists (text that survives a log cut at its head). Any other step uses the loose pattern, which now skips lines that report a test passing, and a step with no error-looking line gives its last lines before the mark. The excerpt stops at the runner's exit status and, for pytest, at the next report's header. A byte order mark is removed. The adapter fetches the raw per-job log with timestamps from the same endpoint `gh api repos/.../actions/jobs/<id>/logs` reads, and `failure_offset` counts raw-line segments exactly as `ci_log` pages (asserted at two budgets).
+
+**Evidence.** `tests/test_actions_log_failure.py`: the real pytest log, the same log cut at its head, real `pytest -v --color=yes` output, real `ruff check` and `ruff format --check` output.

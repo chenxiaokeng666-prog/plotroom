@@ -1,0 +1,49 @@
+﻿2026-12-01T17:41:00.1000000Z Current runner version: '2.338.2'
+2026-12-01T17:41:00.1007919Z ##[group]Run actions/checkout@v6
+2026-12-01T17:41:00.1015838Z with:
+2026-12-01T17:41:00.1023757Z   repository: example/demo
+2026-12-01T17:41:00.1031676Z ##[endgroup]
+2026-12-01T17:41:00.1039595Z Syncing repository: example/demo
+2026-12-01T17:41:00.1047514Z ##[group]Run uv run pytest -v --color=yes
+2026-12-01T17:41:00.1055433Z [36;1muv run pytest -v --color=yes[0m
+2026-12-01T17:41:00.1063352Z shell: /usr/bin/bash -e {0}
+2026-12-01T17:41:00.1071271Z ##[endgroup]
+2026-12-01T17:41:00.1079190Z   warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+2026-12-01T17:41:00.1087109Z [1m============================= test session starts ==============================[0m
+2026-12-01T17:41:00.1095028Z platform darwin -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0 -- /home/runner/work/demo/demo/.venv/bin/python
+2026-12-01T17:41:00.1102947Z rootdir: /home/runner/work/demo/demo
+2026-12-01T17:41:00.1110866Z plugins: anyio-4.16.0, asyncio-1.5.0
+2026-12-01T17:41:00.1118785Z asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+2026-12-01T17:41:00.1126704Z [1mcollecting ... [0mcollected 4 items
+2026-12-01T17:41:00.1134623Z 
+2026-12-01T17:41:00.1142542Z tests/errors/test_error_paths.py::test_handles_cases[error-case] [32mPASSED[0m[32m  [ 25%][0m
+2026-12-01T17:41:00.1150461Z tests/errors/test_error_paths.py::test_handles_cases[failure-case] [32mPASSED[0m[32m [ 50%][0m
+2026-12-01T17:41:00.1158380Z tests/errors/test_error_paths.py::test_handles_cases[fatal exception] [32mPASSED[0m[32m [ 75%][0m
+2026-12-01T17:41:00.1166299Z tests/errors/test_error_paths.py::test_reports_error_when_broken [31mFAILED[0m[31m  [100%][0m
+2026-12-01T17:41:00.1174218Z 
+2026-12-01T17:41:00.1182137Z =================================== FAILURES ===================================
+2026-12-01T17:41:00.1190056Z [31m[1m________________________ test_reports_error_when_broken ________________________[0m
+2026-12-01T17:41:00.1197975Z 
+2026-12-01T17:41:00.1205894Z     [0m[94mdef[39;49;00m[90m [39;49;00m[92mtest_reports_error_when_broken[39;49;00m():[90m[39;49;00m
+2026-12-01T17:41:00.1213813Z >       [94massert[39;49;00m [[94m1[39;49;00m, [94m2[39;49;00m, [94m3[39;49;00m] == [[94m1[39;49;00m, [94m2[39;49;00m, [94m4[39;49;00m][90m[39;49;00m
+2026-12-01T17:41:00.1221732Z [1m[31mE       AssertionError: assert [1, 2, 3] == [1, 2, 4][0m
+2026-12-01T17:41:00.1229651Z [1m[31mE         [0m
+2026-12-01T17:41:00.1237570Z [1m[31mE         At index 2 diff: [0m[94m3[39;49;00m[90m[39;49;00m != [0m[94m4[39;49;00m[90m[39;49;00m[0m
+2026-12-01T17:41:00.1245489Z [1m[31mE         [0m
+2026-12-01T17:41:00.1253408Z [1m[31mE         Full diff: (-: missing in left side, +: extra in left side)[0m
+2026-12-01T17:41:00.1261327Z [1m[31mE         [0m[90m [39;49;00m [[90m[39;49;00m[0m
+2026-12-01T17:41:00.1269246Z [1m[31mE         [0m[90m [39;49;00m     1,[90m[39;49;00m[0m
+2026-12-01T17:41:00.1277165Z [1m[31mE         [0m[90m [39;49;00m     2,[90m[39;49;00m...[0m
+2026-12-01T17:41:00.1285084Z [1m[31mE         [0m
+2026-12-01T17:41:00.1293003Z [1m[31mE         ...Full output truncated, use '-vv' to show[0m
+2026-12-01T17:41:00.1300922Z 
+2026-12-01T17:41:00.1308841Z [1m[31mtests/errors/test_error_paths.py[0m:10: AssertionError
+2026-12-01T17:41:00.1316760Z [36m[1m=========================== short test summary info ============================[0m
+2026-12-01T17:41:00.1324679Z [31mFAILED[0m tests/errors/test_error_paths.py::[1mtest_reports_error_when_broken[0m - AssertionError: assert [1, 2, 3] == [1, 2, 4]
+2026-12-01T17:41:00.1332598Z [31m========================= [31m[1m1 failed[0m, [32m3 passed[0m[31m in 0.02s[0m[31m ==========================[0m
+2026-12-01T17:41:00.1340517Z ##[error]Process completed with exit code 1.
+2026-12-01T17:41:00.1348436Z Post job cleanup.
+2026-12-01T17:41:00.1356355Z [command]/usr/bin/git version
+2026-12-01T17:41:00.1364274Z git version 2.56.1
+2026-12-01T17:41:00.1372193Z Cleaning up orphan processes
+2026-12-01T17:41:00.1380112Z ##[warning]Node.js 20 actions are deprecated.

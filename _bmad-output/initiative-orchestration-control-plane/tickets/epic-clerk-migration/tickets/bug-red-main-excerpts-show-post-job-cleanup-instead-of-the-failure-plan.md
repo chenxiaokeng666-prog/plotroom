@@ -68,3 +68,21 @@ One quick lens over the combined diff (five tickets), then triage by the lane.
 - low, patched: `docs/tools.md` said every job gives a step and excerpt; it now says a job with a kept log, and an excerpt when it has no test evidence.
 - Copilot review, patched: a pytest node id with spaces in a parameter was cut at the space; it now ends at ` - message`; `test_a_parametrized_test_id_with_spaces_is_kept_whole`.
 - Copilot review, patched: a failure in a post step (its `##[error]` after `Post job cleanup.`) was dropped by the cutoff; when nothing errored before the cleanup, the last error after it counts; `test_a_failure_in_a_post_step_after_the_cleanup_line_is_found`.
+
+## Reopened: the live trial of 0.2.2 (2026-12-02)
+
+The 0.1.2 fix was built from GitHub's documentation, not from a real log, and missed. On 0.2.2 a real red main opened a `main_red` item that named the root job and seven downstream jobs correctly, but every excerpt read `Process completed with exit code 1.` and no failing test was named. This section supersedes nothing in the frozen Intent; it records a second cause.
+
+**Cause.** `job_report` treated every annotation on the job's check run as a test. GitHub annotates every failed step with `Process completed with exit code N.`, at path `.github` with an empty title (the real annotation of the CI job below), so `tests` was never empty: the log excerpt and `failing_tests` were skipped and the annotation's own message became the excerpt. The log parser was not reached. (Reproduced on a real annotation and a real log before any change.)
+
+**Fix.** Only an annotation that names a test (`has_test_identity`) counts as a test. A runner exit-status annotation is dropped; any other annotation without a test is kept as `annotations` when the job's log is not kept. The log parser also now reads pytest by its structure (see 9.15) and, for a step whose output names no error, shows the step's last lines, not the `##[error]` mark GitHub adds after it.
+
+**Evidence.** `tests/test_actions_log_failure.py` runs against a trimmed copy of the raw log of this repository's own CI job 142847381969 (run 46704598881), with the real annotation. All of its tests fail on the 0.2.2 code.
+
+**Review.** See the Review Triage Log below.
+
+**Review Triage (reopened, quick lens).**
+- medium, patched: `_PASSING` ignored lines with lowercase "passed", so a genuine `Error: expected 3 tests passed` line was skipped; it now matches pytest's and go test's own status tokens only; `test_an_error_line_that_mentions_passed_tests_is_still_an_error_line`.
+- medium, patched: a workflow's own annotation with a title (`::error title=...`, path `.github`) counted as a test; workflow-folder annotations are notes, not tests.
+- low, patched: the new `annotations` key is documented in `docs/tools.md`.
+- low, declined: `annotations` are given only when the log is not kept; with a log, the excerpt carries the reason.

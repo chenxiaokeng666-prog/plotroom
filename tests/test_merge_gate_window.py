@@ -34,45 +34,45 @@ def measured(period: object, *, complete: bool = True, walk_span: object = None)
 
 
 def test_the_window_is_as_configured_until_a_period_is_measured() -> None:
-    assert widen_for_cycle(GateSnapshot(None, None), POLICY) == POLICY
+    assert widen_for_cycle(GateSnapshot(None, None), POLICY, NOW) == POLICY
 
 
 def test_a_slow_cycle_stretches_the_window_and_the_pull_request_window() -> None:
-    widened = widen_for_cycle(measured(293), POLICY)
+    widened = widen_for_cycle(measured(293), POLICY, NOW)
     assert widened.max_age == timedelta(seconds=586)
     assert widened.pull_max_age == timedelta(seconds=62 * 293)
     assert replace(widened, max_age=POLICY.max_age, pull_max_age=POLICY.pull_max_age) == POLICY
 
 
 def test_a_fast_cycle_never_shrinks_the_window() -> None:
-    assert widen_for_cycle(measured(20), POLICY) == POLICY
+    assert widen_for_cycle(measured(20), POLICY, NOW) == POLICY
     assert evidence_window(timedelta(seconds=360), 100) == timedelta(seconds=360)
 
 
 def test_the_window_stops_growing_at_the_cap() -> None:
-    widened = widen_for_cycle(measured(5000), POLICY)
+    widened = widen_for_cycle(measured(5000), POLICY, NOW)
     assert widened.max_age == MAX_WINDOW
     assert widened.pull_max_age == timedelta(seconds=62 * MAX_WINDOW.total_seconds())
 
 
 def test_the_pull_request_window_covers_the_time_since_the_last_walk() -> None:
     # The cycles have sped up to the poll interval, yet the last walk was five hours ago.
-    widened = widen_for_cycle(measured(60, walk_span=5 * 3600), POLICY)
+    widened = widen_for_cycle(measured(60, walk_span=5 * 3600), POLICY, NOW)
     assert widened.max_age == POLICY.max_age
     assert widened.pull_max_age == timedelta(seconds=5 * 3600 + 120)
     # A record cannot stretch it without bound.
-    absurd = widen_for_cycle(measured(60, walk_span=10**9), POLICY)
+    absurd = widen_for_cycle(measured(60, walk_span=10**9), POLICY, NOW)
     assert absurd.pull_max_age == timedelta(seconds=62 * 900)
-    assert widen_for_cycle(measured(60, walk_span=-1), POLICY) == POLICY
+    assert widen_for_cycle(measured(60, walk_span=-1), POLICY, NOW) == POLICY
 
 
 @pytest.mark.parametrize("period", [True, "300", None, -5, 0, math.inf, math.nan, 10**400])
 def test_a_bad_record_leaves_the_window_alone(period: object) -> None:
-    assert widen_for_cycle(measured(period), POLICY) == POLICY
+    assert widen_for_cycle(measured(period), POLICY, NOW) == POLICY
 
 
 def test_an_incomplete_record_leaves_the_window_alone() -> None:
-    assert widen_for_cycle(measured(293, complete=False), POLICY) == POLICY
+    assert widen_for_cycle(measured(293, complete=False), POLICY, NOW) == POLICY
 
 
 def main_ci(age_seconds: int) -> GitHubResource:
@@ -95,7 +95,59 @@ def test_main_ci_five_minutes_old_is_unreadable_unless_the_cycle_is_that_slow() 
 
 def test_a_cycle_that_fits_the_cap_keeps_its_rows_until_the_next_walk() -> None:
     # 600 s cycles fit the 15 minute window; a full walk comes 60 of them, 36,000 s, apart.
-    widened = widen_for_cycle(measured(600), POLICY)
+    widened = widen_for_cycle(measured(600), POLICY, NOW)
     assert widened.max_age == MAX_WINDOW
     assert widened.pull_max_age is not None
     assert widened.pull_max_age >= timedelta(seconds=60 * 600)
+
+
+def running(began_ago: object, *, period: object = None, complete: bool = True) -> GateSnapshot:
+    """A snapshot whose poller says a cycle began ``began_ago`` seconds before NOW."""
+    attributes: dict[str, object] = {}
+    if isinstance(began_ago, int | float):
+        attributes["began"] = (NOW - timedelta(seconds=began_ago)).isoformat()
+    elif began_ago is not None:
+        attributes["began"] = began_ago
+    if period is not None:
+        attributes["period"] = period
+    cycle = GitHubResource((), complete, attributes, 1, NOW.isoformat())
+    return GateSnapshot(None, None, poll_cycle=cycle)
+
+
+def test_a_cycle_in_progress_stretches_the_window_until_one_is_measured() -> None:
+    # The first cycle of a trial took 189 s; judged at 150 s into it the window is 300 s.
+    assert widen_for_cycle(running(150), POLICY, NOW).max_age == timedelta(seconds=300)
+    assert widen_for_cycle(running(189), POLICY, NOW).max_age == timedelta(seconds=378)
+    assert widen_for_cycle(running(30), POLICY, NOW) == POLICY  # a short run changes nothing
+    # The pull request row window rests on the cycles between full walks, not on a lower bound.
+    assert widen_for_cycle(running(189), POLICY, NOW).pull_max_age == POLICY.pull_max_age
+
+
+def test_the_window_of_a_cycle_in_progress_stops_growing_at_the_cap() -> None:
+    capped = widen_for_cycle(running(50_000), POLICY, NOW)
+    assert capped.max_age == MAX_WINDOW
+    assert widen_for_cycle(running(MAX_WINDOW.total_seconds()), POLICY, NOW).max_age == MAX_WINDOW
+
+
+def test_a_measured_period_wins_over_the_cycle_in_progress() -> None:
+    assert widen_for_cycle(running(700, period=293), POLICY, NOW).max_age == timedelta(seconds=586)
+
+
+@pytest.mark.parametrize("began", ["yesterday", "2026-12-02T12:00:00", 12, "", None])
+def test_a_bad_mark_of_a_cycle_in_progress_leaves_the_window_alone(began: object) -> None:
+    assert widen_for_cycle(running(began), POLICY, NOW) == POLICY
+    future = (NOW + timedelta(minutes=10)).isoformat()
+    assert widen_for_cycle(running(future), POLICY, NOW) == POLICY
+    assert widen_for_cycle(running(500, complete=False), POLICY, NOW) == POLICY
+
+
+def test_main_ci_is_readable_through_a_slow_first_cycle_and_stale_once_the_poller_stops() -> None:
+    # 200 s into the first cycle, a run read 190 s ago is in the window (120 s configured);
+    # a poller that stopped mid-cycle 40 minutes ago has no run young enough, whatever the
+    # lower bound says.
+    plain = GateSnapshot(None, None, main_ci=main_ci(190))
+    assert determine_main_verdict(plain, POLICY, NOW).kind == "unreadable"
+    slow = replace(plain, poll_cycle=running(200).poll_cycle)
+    assert determine_main_verdict(slow, POLICY, NOW).kind == "none"  # read, with no verdict yet
+    stopped = GateSnapshot(None, None, main_ci=main_ci(2400), poll_cycle=running(2400).poll_cycle)
+    assert determine_main_verdict(stopped, POLICY, NOW).kind == "unreadable"

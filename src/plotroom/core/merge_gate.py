@@ -189,17 +189,34 @@ def evidence_window(configured: timedelta, period: float | None) -> timedelta:
     return max(configured, timedelta(seconds=FRESHNESS_INTERVALS * seconds))
 
 
-def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy) -> GatePolicy:
+def cycle_elapsed(cycle: GitHubResource | None, now: datetime) -> float | None:
+    """Seconds since the cycle in progress began, when the poller says one is running."""
+    if cycle is None or not cycle.complete or not isinstance(cycle.attributes.get("began"), str):
+        return None
+    began = observation_time(cycle.attributes["began"])
+    return _measure((now - began).total_seconds()) if began is not None else None
+
+
+def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GatePolicy:
     """Stretch the evidence window to fit the poller's measured period, within a cap.
 
     Every input is refreshed once a cycle, so its age just before the refresh is the period. A
     window shorter than that refuses all evidence on a repository whose cycle is slow, however
     healthy polling is. The window never shrinks below the configured one; a period past the
     cap, or a poller that has stopped, still leaves the evidence older than the window.
+
+    Until the first cycle has finished there is no measure, but the cycle in progress has lasted
+    at least as long as it has run, so that is the period until the real one lands. The window
+    stops growing at the cap, so a poller that stopped mid-cycle still turns stale.
     """
     period = cycle_period(snapshot.poll_cycle)
     if period is None:
-        return policy
+        # A lower bound is a weak basis for the pull request row window, which rests on the
+        # cycles between full walks; the first poll of a process is a walk, so rows are fresh.
+        elapsed = cycle_elapsed(snapshot.poll_cycle, now)
+        if elapsed is None:
+            return policy
+        return replace(policy, max_age=evidence_window(policy.max_age, elapsed))
     max_age = evidence_window(policy.max_age, period)
     # A pull request row nothing touched is refreshed only by the full list walk, every
     # RECONCILE_EVERY cycles: so by the cycles, or by the longest time between walks.
@@ -480,7 +497,7 @@ def determine_main_verdict(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime
 ) -> MainVerdict:
     """Read the newest usable run in the configured workflow's completed history."""
-    policy = widen_for_cycle(snapshot, policy)
+    policy = widen_for_cycle(snapshot, policy, now)
     main = snapshot.main_ci
     if policy.ci_workflow is None:
         return MainVerdict("none", "the CI workflow is not configured")
@@ -546,7 +563,7 @@ def _bound_pull_evidence(
 def current_label_evidence(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime
 ) -> GitHubResource | None:
-    policy = widen_for_cycle(snapshot, policy)
+    policy = widen_for_cycle(snapshot, policy, now)
     pull, labels = snapshot.pull, snapshot.labels
     if (
         pull is None
@@ -762,7 +779,7 @@ def evaluate_gate(
     expected_main_sha: str | None = None,
 ) -> GateVerdict:
     """Return the first refusal in clerk order and the oldest included observation."""
-    policy = widen_for_cycle(snapshot, policy)
+    policy = widen_for_cycle(snapshot, policy, now)
     pull, cursor, checks = snapshot.pull, snapshot.pull_cursor, snapshot.checks
     head = (pull.head_sha or None) if pull is not None else None
     timestamps = (

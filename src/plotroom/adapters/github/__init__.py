@@ -376,6 +376,7 @@ class GitHubPoller:
         self._reconciled = False  # a full walk has finished since this process started
         self._periods: deque[float] = deque(maxlen=PERIODS_KEPT)  # recent seconds per cycle
         self._told_period: int | None = None  # the period the merge gate was last told
+        self._marked = False  # whether the gate was told a cycle is in progress
         self._walked_at: datetime | None = None  # when the last full list walk finished
         self._walk_gaps: deque[float] = deque(maxlen=WALK_GAPS_KEPT)  # seconds between walks
         self._overruns = 0  # cycles past the window since the last report
@@ -518,6 +519,7 @@ class GitHubPoller:
         async with repository_client(self._credential) as client:
             while True:
                 began = self._clock.now()
+                await self._note_cycle_began(began)
                 committed = await self.poll(client)
                 if committed and after_pull is not None:
                     await after_pull(client)
@@ -537,6 +539,8 @@ class GitHubPoller:
                         await self._note_cycle(took, took + delay)
                 else:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
+                if not (committed and self._retry_at is None):
+                    await self._note_cycle_ended()  # no measure: the cycle is not in progress
                 await _sleep(delay)
 
     def _walk_finished(self) -> None:
@@ -544,6 +548,41 @@ class GitHubPoller:
         if self._walked_at is not None:
             self._walk_gaps.append(max(0.0, (now - self._walked_at).total_seconds()))
         self._walked_at = now
+
+    async def _note_cycle_began(self, began: datetime) -> None:
+        """Tell the merge gate a cycle is in progress, and since when.
+
+        Until a cycle has finished nothing says how often evidence is refreshed, and the time
+        since this one began is a lower bound on it. The gate widens its window to that bound
+        until the cycle's own measure replaces it.
+        """
+        if self._periods:
+            return  # this process has measured a cycle; the gate goes by the measure
+        self._marked = True
+        await self._write_cycle(began=format_time(began))
+
+    async def _note_cycle_ended(self) -> None:
+        """A cycle that gave no measure (a cooldown, a failed poll) is no longer in progress."""
+        if self._marked:
+            self._marked = False
+            await self._write_cycle(began=None)
+
+    async def _write_cycle(self, *, began: str | None) -> None:
+        now = format_time(self._clock.now())
+
+        async def save(uow: UnitOfWork) -> None:
+            current = await uow.github_resource(self._repo, POLL_CYCLE, "")
+            attributes = dict(current.attributes) if current is not None else {}
+            if began is None and "began" not in attributes:
+                return
+            attributes.pop("began", None)
+            if began is not None:
+                attributes["began"] = began
+            await uow.save_github_resource(
+                self._repo, POLL_CYCLE, "", GitHubResource((), attributes=attributes, as_of=now)
+            )
+
+        await self._ledger.run("system", save)
 
     async def _note_cycle(self, took: float, period: float) -> None:
         """Tell the merge gate how often evidence is refreshed, and say when that is too slow.
@@ -553,6 +592,7 @@ class GitHubPoller:
         fast cycle does not shrink it again.
         """
         self._periods.append(period)
+        self._marked = False  # this record replaces the mark of the cycle in progress
         longest = max(self._periods)
         now = self._clock.now()
         attributes: dict[str, Any] = {"period": math.ceil(longest)}
