@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2 (2026-12-02)
+
+## What's Changed
+* docs: record #312, #315 and #316 done after 0.2.1 by @mgd43b in https://github.com/mgd43b/plotroom/pull/321
+* docs: file the deployment-status warning flood (#323) by @mgd43b in https://github.com/mgd43b/plotroom/pull/324
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.1...v0.2.2
+
 ## 0.2.1 (2026-12-02)
 
 ## What's Changed
