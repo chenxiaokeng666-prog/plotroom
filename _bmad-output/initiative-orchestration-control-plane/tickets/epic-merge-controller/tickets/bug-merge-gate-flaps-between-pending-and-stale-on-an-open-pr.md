@@ -31,7 +31,7 @@ Expected: a steady `checks_pending` that updates as checks finish, then a final 
 
 ## Cause Hypothesis
 
-Every input `merge_gate` reads (the PR row, checks, statuses, threads, main) must have been refreshed within `max_age` (two minutes, twice the default poll). The detail pass refreshes a capped, rotating set of open PRs per poll, oldest first, and the merge-record backfill shares the same poll's time and request budget. So a PR's evidence can age past the window between visits, or a slow poll can push every PR past it. Unconfirmed; a larger `poll_seconds` was not tried.
+`merge_gate` holds the PR poll cursor and each detail resource (checks, statuses, threads, main) to `max_age` (two minutes, twice the default poll); the PR row itself is held to `pull_max_age` (62 minutes by default) when a cursor exists, so a two-minute-old row alone does not make it `pr_stale`. The detail pass refreshes a capped, rotating set of open PRs per poll, oldest first, and the merge-record backfill shares the same poll's time and request budget. So a PR's detail resources can age past the window between detail-pass visits, and a poll that overruns can let the cursor age past it. Unconfirmed; a larger `poll_seconds` was not tried.
 
 ## Acceptance Criteria
 
