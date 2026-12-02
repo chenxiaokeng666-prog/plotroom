@@ -37,6 +37,7 @@ FLAKE_FIELDS = (
     FieldSpec("pattern", "str"),
     FieldSpec("number", "int", required=False),
     FieldSpec("test_id", "str", required=False),
+    FieldSpec("test_identity", "str", required=False),
     FieldSpec("path", "str", required=False),
     FieldSpec("success_head_sha", "str", required=False),
     FieldSpec("success_check_id", "int", required=False),
@@ -143,6 +144,31 @@ def in_workflow_folder(path: str) -> bool:
     return path.startswith(".github/")
 
 
+# What a failure annotation is. The adapter keeps the title of every one as its test id, so a
+# linter's title ("ruff (F401)") is stored like a test's. This one classifier, read by red main
+# and by the flake rules alike, says which are tests; they differ only in what they do with the
+# unconfirmed ones.
+TEST = "test"  # the title is a test id, or a test source also names this path and title
+UNCONFIRMED = "unconfirmed"  # a title nothing confirms: a rule, or a bare test name
+NOT_A_TEST = "not_a_test"  # no title, no usable path, or the workflow's own annotation
+# Test ids as runners spell them: pytest node ids and JUnit's ``classname::name`` (this project's
+# own convention), vitest's ``file > suite > test`` and jest's ``suite \u203a test`` full names.
+TEST_ID_SEPARATORS = ("::", " > ", " \u203a ")
+
+
+def classify_annotation(path: str, test_id: str, *, confirmed: bool = False) -> str:
+    """Whether a failure annotation names a test.
+
+    ``confirmed`` says that a source which names tests, such as a JUnit report, a passing-test
+    notice or a failing test in the job's log, also names this path and title.
+    """
+    if not has_test_identity(path, test_id) or path == ".github" or in_workflow_folder(path):
+        return NOT_A_TEST
+    if confirmed or any(separator in test_id for separator in TEST_ID_SEPARATORS):
+        return TEST
+    return UNCONFIRMED
+
+
 @dataclass(frozen=True)
 class Candidate:
     failure: GitHubRecord
@@ -179,8 +205,13 @@ def _candidates(
         ):
             return (), False
         return (Candidate(failure, pattern, None, success, number),), True
-    passed_tests = (
+    named_passed: set[tuple[str, str]] = (
         {(test["path"], test["test_id"]) for test in success.details.get("passed_tests", [])}
+        if success is not None
+        else set()
+    )
+    passed_tests: set[tuple[str, str]] | None = (
+        named_passed
         if success is not None
         and (
             not same_head
@@ -201,7 +232,13 @@ def _candidates(
             continue
         if passed_tests is not None and (path, annotation["test_id"]) not in passed_tests:
             continue
-        result.append(Candidate(failure, pattern, annotation, success, number))
+        # Every candidate opens as it always did; the identity says how sure the test is.
+        # A passing-test notice or JUnit report that names the same path and title confirms it.
+        confirmed = (path, annotation["test_id"]) in named_passed
+        identity = classify_annotation(path, annotation["test_id"], confirmed=confirmed)
+        result.append(
+            Candidate(failure, pattern, {**annotation, "test_identity": identity}, success, number)
+        )
     return tuple(result), len(result) == len(annotations)
 
 
@@ -230,6 +267,8 @@ async def _record_candidates(
             test_key = hashlib.sha256(json.dumps([path, test_id]).encode()).hexdigest()
             identity = f"{identity}:{test_key}"
             fields.update(path=path, test_id=test_id)
+            if "test_identity" in candidate.evidence:
+                fields["test_identity"] = candidate.evidence["test_identity"]
             excerpt = candidate.evidence["excerpt"]
         if candidate.number is not None:
             fields["number"] = candidate.number

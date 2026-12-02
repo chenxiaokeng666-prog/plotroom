@@ -147,7 +147,7 @@ def test_a_job_report_keeps_annotations_that_name_a_test_or_a_reason() -> None:
     annotations = [
         EXIT_STATUS_ANNOTATION,
         {"path": "src/x.py", "test_id": "", "excerpt": "F401 `os` imported but unused"},
-        {"path": "tests/test_x.py", "test_id": "test_y", "excerpt": "assert 1 == 2"},
+        {"path": "tests/test_x.py", "test_id": "test_x::test_y", "excerpt": "assert 1 == 2"},
         {"path": ".github", "test_id": "Build failed", "excerpt": "::error title=Build failed"},
     ]
     check = GitHubRecord(
@@ -158,11 +158,11 @@ def test_a_job_report_keeps_annotations_that_name_a_test_or_a_reason() -> None:
     )
     report = job_report(job, GitHubResource((check,)), None)
     assert report["tests"] == [
-        {"path": "tests/test_x.py", "test": "test_y", "excerpt": "assert 1 == 2"}
+        {"path": "tests/test_x.py", "test": "test_x::test_y", "excerpt": "assert 1 == 2"}
     ]
     assert report["annotations"] == [
         {"path": "src/x.py", "excerpt": "F401 `os` imported but unused"},
-        {"path": ".github", "excerpt": "::error title=Build failed"},
+        {"path": ".github", "title": "Build failed", "excerpt": "::error title=Build failed"},
     ]
     assert is_exit_status("Process completed with exit code 143.")
     assert not is_exit_status("Process completed with exit code 1. See above")
