@@ -181,8 +181,12 @@ async def test_red_run_opens_one_item_with_tests_excerpts_and_readable_logs(
     ledger, store = await build(tmp_path)
     try:
         tests = [
-            {"path": "tests/test_x.py", "test_id": "test_y", "excerpt": "l1\nl2\nl3\nl4\nl5"},
-            {"path": "tests/test_x.py", "test_id": "test_z", "excerpt": "only one"},
+            {
+                "path": "tests/test_x.py",
+                "test_id": "test_x::test_y",
+                "excerpt": "l1\nl2\nl3\nl4\nl5",
+            },
+            {"path": "tests/test_x.py", "test_id": "test_x::test_z", "excerpt": "only one"},
         ]
         await seed(ledger, run_record("failure"), checks=(check_record(70, tests),))
         seen: list[int] = []
@@ -196,8 +200,8 @@ async def test_red_run_opens_one_item_with_tests_excerpts_and_readable_logs(
             [job] = context["jobs"]
             assert (job["id"], job["name"], job["log_kept"]) == (7, "tests", True)
             assert job["tests"] == [
-                {"path": "tests/test_x.py", "test": "test_y", "excerpt": "l1\nl2\nl3"},
-                {"path": "tests/test_x.py", "test": "test_z", "excerpt": "only one"},
+                {"path": "tests/test_x.py", "test": "test_x::test_y", "excerpt": "l1\nl2\nl3"},
+                {"path": "tests/test_x.py", "test": "test_x::test_z", "excerpt": "only one"},
             ]
             events = await ledger.events_after(0, limit=250)
             reported = [event for event in events if event.kind == MAIN_RED_REPORTED]
