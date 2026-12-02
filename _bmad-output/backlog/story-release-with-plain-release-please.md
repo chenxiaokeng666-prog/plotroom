@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "312"
 remote: "https://github.com/mgd43b/plotroom/issues/312"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Release with plain Release Please: merging the release PR publishes
@@ -32,3 +32,5 @@ Verify: on a fixture or dry run, a push to main with a releasable (for example `
 ## Notes
 
 - Decision: 2026-12-01, mgd43b: "redesign - quit making things complex". Simplicity wins over the pinned owner-dispatch gates; keep only what standard Release Please and trusted publishing need.
+- Built: https://github.com/mgd43b/plotroom/pull/314
+- Verified 2026-12-02: release 0.2.1 went from push to publish with no manual step (release run 46850667690).
