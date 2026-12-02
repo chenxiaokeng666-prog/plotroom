@@ -82,16 +82,6 @@ def files(*names: str) -> list[dict[str, str]]:
     return [{"filename": name} for name in names]
 
 
-def hold_page(*pulls: dict[str, Any], more: bool = False) -> dict[str, Any]:
-    return {
-        "data": {
-            "repository": {
-                "pullRequests": {"pageInfo": {"hasNextPage": more}, "nodes": list(pulls)}
-            }
-        }
-    }
-
-
 class Fake:
     """GraphQL pages in order plus REST answers by path prefix; records calls."""
 
@@ -101,14 +91,8 @@ class Fake:
         self.queries: list[Mapping[str, Any]] = []
         self.paths: list[str] = []
         self.head = C
-        self.hold_queries: list[Mapping[str, Any]] = []
-        self.hold: Any = hold_page()
-        self.release_runs: list[dict[str, Any]] = []
 
     def graphql(self, query: str, variables: Mapping[str, Any]) -> Any:
-        if "pullRequests(" in query:  # the release hold's read: no pending release by default
-            self.hold_queries.append(variables)
-            return self.hold
         self.queries.append(variables)
         page = self.pages.pop(0)
         with contextlib.suppress(KeyError, TypeError):
@@ -118,9 +102,6 @@ class Fake:
     def rest(self, path: str) -> Any:
         self.paths.append(path)
         route = path.split("?")[0]
-        if route == RELEASE_RUNS and route not in self.rest_answers:
-            status = path.split("status=")[1].split("&")[0]  # GitHub filters by status itself
-            return {"workflow_runs": [r for r in self.release_runs if r["status"] == status]}
         if route == "/repos/o/r/pulls/7" and route not in self.rest_answers:
             return {"head": {"sha": self.head}, "base": {"sha": BASE}}
         answer = self.rest_answers[route]
@@ -130,7 +111,6 @@ class Fake:
 
 
 PR_FILES = "/repos/o/r/pulls/7/files"
-RELEASE_RUNS = "/repos/o/r/actions/workflows/release.yml/runs"
 
 
 def judge(gate: Any, fake: Fake, pr: int = 7) -> list[str]:
@@ -554,122 +534,6 @@ def test_a_kody_reviewed_release_pr_takes_the_normal_path(gate: Any) -> None:
     assert judge(gate, fake) == []
 
 
-def pending_release(
-    branch: str = RP_BRANCH, cross: bool = False, number: int = 295
-) -> dict[str, Any]:
-    return {"number": number, "headRefName": branch, "isCrossRepository": cross}
-
-
-def reviewed_fake() -> Fake:
-    return Fake([payload([commit(A, [suite([run()])])], head=A)], {PR_FILES: files("docs/a.md")})
-
-
-def test_a_merged_pending_release_holds_every_pr(gate: Any) -> None:
-    fake = reviewed_fake()
-    fake.hold = hold_page(pending_release())
-    reasons = judge(gate, fake)
-    assert len(reasons) == 1
-    assert "release PR #295" in reasons[0]
-    assert fake.hold_queries[0]["labels"] == ["autorelease: pending"]
-
-
-def test_the_hold_also_stops_an_exempt_release_pr_and_adds_to_kody_refusals(gate: Any) -> None:
-    fake = release_fake()
-    fake.hold = hold_page(pending_release())
-    assert [r for r in judge(gate, fake) if "held" in r]
-    unreviewed = Fake([payload([commit(A, [suite([])])])])
-    unreviewed.hold = hold_page(pending_release())
-    assert len(judge(gate, unreviewed)) == 2
-
-
-@pytest.mark.parametrize("pull", [pending_release("feature"), pending_release(cross=True)])
-def test_only_this_repositorys_release_branch_holds(gate: Any, pull: dict[str, Any]) -> None:
-    fake = reviewed_fake()
-    fake.hold = hold_page(pull)
-    assert judge(gate, fake) == []
-
-
-def run_row(title: str, status: str, run_id: int = 9) -> dict[str, Any]:
-    return {"id": run_id, "status": status, "display_title": title}
-
-
-@pytest.mark.parametrize("title", ["Release finalize", "Release publish"])
-@pytest.mark.parametrize("status", ["queued", "in_progress", "waiting"])
-def test_a_live_finalize_or_publish_run_holds_main(gate: Any, title: str, status: str) -> None:
-    fake = reviewed_fake()
-    fake.release_runs = [run_row(title, status)]
-    reasons = judge(gate, fake)
-    assert len(reasons) == 1
-    assert title in reasons[0]
-    assert "event=workflow_dispatch" in next(p for p in fake.paths if "release.yml" in p)
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        run_row("Release finalize", "completed"),
-        run_row("Release publish", "completed"),
-        run_row("Release preview", "in_progress"),
-        run_row("Release propose", "queued"),
-        run_row("Release candidate", "in_progress"),
-        run_row("Release finalized notes", "in_progress"),
-    ],
-)
-def test_other_or_finished_release_runs_do_not_hold(gate: Any, row: dict[str, Any]) -> None:
-    fake = reviewed_fake()
-    fake.release_runs = [row]
-    assert judge(gate, fake) == []
-
-
-def test_the_hold_lifts_once_the_release_is_tagged_and_the_run_is_done(gate: Any) -> None:
-    fake = reviewed_fake()
-    fake.hold = hold_page()  # the label is `tagged`, so the pending query finds nothing
-    fake.release_runs = [run_row("Release publish", "completed")]
-    assert judge(gate, fake) == []
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        hold_page(pending_release(), more=True),
-        {"data": {"repository": None}},
-        {"data": {}},
-    ],
-)
-def test_an_unreadable_hold_fails_closed(gate: Any, bad: Any) -> None:
-    fake = reviewed_fake()
-    fake.hold = bad
-    with pytest.raises(gate.GateError):
-        judge(gate, fake)
-
-
-def test_every_live_status_is_read_and_a_long_listing_fails_closed(gate: Any) -> None:
-    fake = reviewed_fake()
-    fake.release_runs = [run_row("Release publish", "queued")]
-    assert len(judge(gate, fake)) == 1  # the same run seen under every status counts once
-    statuses = [p.split("status=")[1].split("&")[0] for p in fake.paths if "release.yml" in p]
-    assert statuses == list(gate.LIVE_STATUSES)
-    assert statuses[-1] == "in_progress"  # earlier states first: a run moving on is still seen
-    fake = reviewed_fake()
-    fake.rest_answers[RELEASE_RUNS] = {
-        "total_count": 101,
-        "workflow_runs": [run_row("x", "queued")],
-    }
-    with pytest.raises(gate.GateError, match="refusing to guess"):
-        judge(gate, fake)
-
-
-def test_a_bad_release_run_listing_fails_closed(gate: Any) -> None:
-    fake = reviewed_fake()
-    fake.rest_answers[RELEASE_RUNS] = {"workflow_runs": "nope"}
-    with pytest.raises(gate.GateError):
-        judge(gate, fake)
-    fake = reviewed_fake()
-    fake.rest_answers[RELEASE_RUNS] = urllib.error.URLError("down")
-    with pytest.raises(urllib.error.URLError):
-        judge(gate, fake)
-
-
 def test_main_prints_an_error_line_per_refusal(
     gate: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -886,24 +750,7 @@ def test_rerun_workflow_runs_the_default_branch_script_without_pull_request_targ
         "workflow_run",
     }
     assert workflow["permissions"]["actions"] == "write"
-    # The release run's end lifts the hold, so it re-evaluates open PRs like main's CI does.
-    assert workflow[True]["workflow_run"]["workflows"] == ["CI", "Release preview"]
+    assert workflow[True]["workflow_run"]["workflows"] == ["CI"]
     steps = workflow["jobs"]["rerun"]["steps"]
     assert steps[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     assert "Kody Code Review" in workflow["jobs"]["rerun"]["if"]
-
-
-def test_release_run_titles_name_the_modes_the_gate_holds_on(gate: Any) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
-    assert workflow["name"] == "Release preview"
-    title = workflow["run-name"]
-    for mode in ("finalize", "publish"):
-        assert f"'{mode}'" in title
-        assert gate.RELEASE_TITLE.match(f"Release {mode}")
-    for mode in ("propose", "candidate", "preview"):
-        assert f"'{mode}'" in title
-        assert not gate.RELEASE_TITLE.match(f"Release {mode}")
-    # finalize is checked before publish: a finalize dispatch also runs the publish jobs.
-    assert title.index("'finalize'") < title.index("'publish'")
-    assert workflow[True]["workflow_dispatch"]
-    assert gate.RELEASE_WORKFLOW == "release.yml"

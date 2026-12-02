@@ -42,25 +42,37 @@ The candidate check can read GitHub build evidence and fetch public dependencies
 
 The runner writes the candidate directory to temporary storage and prints the provenance. For a local run, set `--output` to a new directory outside the checkout to retain the files. The workflow uses read permissions and has no artifact upload step.
 
-## Release Please operator modes
+## Operator notes: plain Release Please (from #312, 2026-12-02)
 
-- **Propose.** Dispatch only `propose_release` on owner-reviewed main with the current SHA, the current version, and the exact successful main push CI run. The locked Release Please CLI package applies the proposal-only behavior of `skip-github-release`. Proposal planning reads reviewed files by SHA and checks the head on every commit-history page. Both proposal and overflow-note writers refuse a different base commit. The one Python component uses its separate Release Please PR branch and keeps a bare `v` tag. Repository Settings > Actions > General > Workflow permissions currently blocks GitHub Actions from creating or approving pull requests. Enable that setting only with separate owner authorization before the first proposal. CI on a PR opened by the default token may require the eligible maintainer's workflow approval in the PR. The clerk reviews and merges the release PR through the normal gate.
-- **Finalize.** After the reviewed merge and green CI on that exact current main tip, dispatch only `finalize_release` with the reviewed PR number, SHA, new version, matching v-tag, and CI run. The locked Release Please CLI package applies the same release-only behavior as `skip-github-pull-request`. Its manifest planner must return exactly the reviewed root release. The adapter rechecks the approved CI attempt and GitHub state and passes that one plan to Release Please's writer. It verifies the release and actual tag target before emitting the version, tag, SHA, and attempt to this same run's artifact builder. An exact existing release can resume through the verified receipt and repair interrupted release PR labels. A matching tag with a missing release can complete via the reviewed plan. Conflicts fail closed.
-- **Publish or recover.** The existing explicit `publish` dispatch still consumes an existing approved tag using its original gates. Finalization feeds these same verified jobs through workflow dependencies. Promotion does not depend on a tag or release event starting a second run.
-- **Merge hold.** Finalize and publish build from main's tip, so nothing may merge between the release PR's merge and the end of the release run (0.1.2 lost its commit's CI run to a README merge in that gap). `Merge gate` refuses every PR while a merged Release Please PR is labeled `autorelease: pending` or a `Release finalize` or `Release publish` run of `release.yml` is queued or running; the run's end re-runs the gate of every open PR. Dispatch finalize promptly after the release PR merges. If a release cannot finalize (for example a red release commit), the owner removes the `autorelease: pending` label from the merged PR, or uses the ruleset bypass for the fix, so main does not stay frozen. After a failed publish run, rerun its failed jobs before anything else merges, or main moves and the rerun's main-tip check fails.
-- **PyPI listing lag.** The PyPI job's check waits up to ten minutes (delays of 5, 10, 20, then 30 seconds) for the verified files to be listed, retries a transient PyPI error, and fails at once on a different or yanked file. On timeout it names the missing files.
+The propose and finalize dispatch modes, the owner-dispatch and CI-run gates, and the merge hold
+were replaced by the standard flow. The operator procedure is in
+[docs/releasing.md](../../../../../docs/releasing.md#release-plotroom-to-pypi-and-ghcr); in short:
 
-References for permissions and default-token events are the [Release Please action](https://github.com/googleapis/release-please-action#workflow-permissions) and [GitHub Actions workflow trigger documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). The proposal and finalize jobs have separate scopes. PyPI and GHCR permissions remain confined to their publishing jobs.
+- **Propose.** A push to main runs the pinned `googleapis/release-please-action`, which opens or
+  updates the release PR. Release notes come from GitHub (`"changelog-type": "github"`), so `Refs #n`
+  footers do not become "closes #n".
+- **Release.** Merging the release PR makes Release Please create the tag and GitHub release at the
+  merge commit. A later merge to main cannot block or change it: nothing is built from main's tip,
+  and Merge gate has no release hold (its Release Please exemption stays).
+- **Publish.** The same workflow run builds from the release commit, then publishes GHCR (AMD64 and
+  ARM64 index) and PyPI (Trusted Publishing, publisher bound to `release.yml`, environment Any),
+  with no dispatch and no pinned inputs. The CI-run proof is gone: the release PR already passed the
+  required checks, up to date with main, before it merged.
+- **Recover.** Rerun the failed jobs of the run, or dispatch `release.yml` with `tag` set to an
+  existing tag of this flow to build and publish it again.
+- **PyPI listing lag.** The PyPI job's check waits up to ten minutes (delays of 5, 10, 20, then 30
+  seconds) for the verified files to be listed, retries a transient PyPI error, and fails at once on
+  a different or yanked file.
 
 ## Manual publishing
 
-The repository owner dispatches `release.yml` on main with `publish=true`, `candidate=false`, the exact reviewed SHA, stable non-seed version, existing matching v-tag, and successful main push CI run. The gate resolves the tag to the commit and rechecks the same current CI attempt before the verified bundle moves to either publish job. The build records the full bundle ID, a distribution-only bundle ID, one shared provenance checksum, and the CI attempt. Each publish job checks its pinned artifact and the provenance and digests for its required files.
+The build records the full bundle ID, a distribution-only bundle ID and one provenance checksum per
+bundle. Each publish job checks the tag against the release commit, the bundle hashes against the
+provenance, and the digests for its required files.
 
-GHCR runs first with job-scoped `packages: write`. It checks the saved config digest, root filesystem, platform, source, revision, and version and records the registry manifest digest after pulling that digest and checking image identity and labels. An existing version must match the verified image. PyPI uses the pending Trusted Publisher for `mgd43b/plotroom` and `release.yml` with environment Any. Its separate job has `id-token: write` and invokes the pinned official publishing action. Existing files must match verified hashes, and only missing files are staged.
+GHCR runs first with job-scoped `packages: write`. It checks the saved config digest, root filesystem, platform, source, revision, and version and records the registry manifest digest after pulling that digest and checking image identity and labels. An existing version must match the verified image. PyPI uses the Trusted Publisher for `mgd43b/plotroom` and `release.yml` with environment Any. Its separate job has `id-token: write` and invokes the pinned official publishing action. Existing files must match verified hashes, and only missing files are staged.
 
-After a partial failure with the reviewed SHA still current and the same CI attempt, rerun the failed publishing job within the same workflow run to reuse the successful build job's artifact ID and provenance. If the artifact expired, compare independently verified bytes and existing registry state before attempting a new build. A conflicting immutable file or a different image fails closed. Eligible owner publishing dispatches share one concurrency group. The read-only PyPI receipt check stays bound to the verified build attempt so it can finish if main advances after upload. The registry version must be managed through this path to avoid an out-of-band tag race.
-
-The actual release requires separate authorization. PyPI environment Any trusts eligible workflow identities across repository refs. Restrict who can modify and run `release.yml` as part of the repository trust boundary. GHCR first publishes packages with private visibility. Public digest-pull acceptance requires an authorized visibility decision. After promotion, verify `uvx plotroom serve` and pull the GHCR image by the recorded digest before completing #25. Release and tag creation remain separate operations.
+PyPI environment Any trusts eligible workflow identities across repository refs. Restrict who can modify and run `release.yml` as part of the repository trust boundary. The registry version must be managed through this workflow to avoid an out-of-band tag race.
 
 ### Native image index from 0.1.1
 
@@ -71,11 +83,10 @@ CI attempt from both jobs. GHCR verifies each child by digest and writes one
 OCI index to the version tag. The receipt reports the index and both child
 digests. PyPI continues to use the AMD64 build's verified distributions.
 
-The serialized release workflow is the exclusive writer for its GHCR staging
+The release workflow is the exclusive writer for its GHCR staging
 references and version tag. If promotion is interrupted after both builds
-succeed, audit the stable tag and each content-derived child reference. With
-the same current main, CI attempt, and original artifacts, a separately
-authorized failed-job retry of that workflow run reuses both build outputs.
+succeed, audit the stable tag and each content-derived child reference. A
+failed-job retry of that workflow run reuses both build outputs.
 A conflicting index or child stops the release. The published 0.1.0 app image
 continues to resolve to its original single-platform manifest.
 
@@ -105,13 +116,9 @@ Build, install, smoke, and Docker commands use disposable credential and home pa
 
 ## Release Please verification
 
-- Run the focused Python candidate, publish, and Release Please guard suites on locked Python 3.14 and 3.15.
-- For local Node tests, run `(cd deploy/release-please && npm ci --ignore-scripts --no-audit --no-fund)`
-  from the repository root. Then run `node --test tests/test_release_please_finalize.cjs`
-  and `actionlint` on both workflows.
-- Exercise the pinned Release Please package with fake GitHub calls and verify its Python package configuration updates the editable lock entry and plans the bare v-tag from the component PR.
-
-The locked Release Please package was exercised locally with a fake GitHub API. It produced the component PR, bumped project, lock and manifest versions, and finalized the requested bare v-tag. The before-write tests exercise stale base SHAs, wrong or extra proposals, draft conflicts, and interrupted label repair. The first-release registry smoke is recorded below.
+- Run `actionlint .github/workflows/release.yml` and the release and Merge gate suites:
+  `uv run pytest tests/test_release_publish.py tests/test_release_index.py tests/test_release_candidate.py tests/test_merge_gate*.py`.
+- The next real release is the live check of the Release Please action, the notes and the publish chain.
 
 ### First public release (2026-11-28)
 

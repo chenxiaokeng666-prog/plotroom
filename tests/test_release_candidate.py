@@ -289,30 +289,19 @@ def test_native_image_requires_matching_builder_and_runtime(
 
 
 @pytest.mark.parametrize(
-    ("options", "attempts", "expected_error"),
+    ("options", "expected_error"),
     [
-        ({}, [2, 2], None),
-        ({"platform": "linux/amd64", "ci_attempt": 2}, [2, 2], None),
-        ({"platform": "linux/arm64", "image_only": True, "ci_attempt": 2}, [2, 2], None),
-        (
-            {"platform": "linux/arm64", "image_only": True, "ci_attempt": 2},
-            [2, 3],
-            "changed during the build",
-        ),
-        (
-            {"platform": "linux/arm64", "image_only": True, "ci_attempt": 2},
-            [3],
-            "does not match the required build attempt",
-        ),
-        ({"image_only": True}, [], "require an explicit native platform"),
+        ({}, None),
+        ({"platform": "linux/amd64"}, None),
+        ({"platform": "linux/arm64", "image_only": True}, None),
+        ({"image_only": True}, "require an explicit native platform"),
     ],
 )
-def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
+def test_candidate_bundle_binds_native_artifacts_to_the_commit(
     candidate: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     options: dict[str, Any],
-    attempts: list[int],
     expected_error: str | None,
 ) -> None:
     source = tmp_path / "checkout"
@@ -320,12 +309,7 @@ def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
     output = tmp_path / "bundle"
     version = "0.1.1"
     sha = "a" * 40
-    pending_attempts = iter(attempts)
     builds: list[str] = []
-
-    def prove(checkout: Path, reviewed_sha: str, run_id: str) -> int:
-        assert (checkout, reviewed_sha, run_id) == (source, sha, "23")
-        return next(pending_attempts)
 
     def committed() -> tuple[str, str]:
         return sha, "reviewed verifier"
@@ -367,7 +351,6 @@ def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
         }
 
     for name, helper in {
-        "prove": prove,
         "committed_verifier": committed,
         "archive": archive,
         "check_version": check_version,
@@ -380,7 +363,6 @@ def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
         output=output,
         sha=sha,
         version=version,
-        ci_run="23",
         preserve_image_reference=True,
         **options,
     )
@@ -388,7 +370,7 @@ def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
         with pytest.raises(ValueError, match=expected_error):
             candidate.build(args)
         assert not output.exists()
-        assert builds == (["image"] if len(attempts) == 2 else [])
+        assert builds == []
         return
 
     candidate.build(args)
@@ -397,8 +379,7 @@ def test_candidate_bundle_binds_native_artifacts_to_exact_ci_attempt(
         names.update((f"plotroom-{version}-py3-none-any.whl", f"plotroom-{version}.tar.gz"))
     assert {file.name for file in output.iterdir()} == names | {"provenance.json", "SHA256SUMS"}
     proof = json.loads((output / "provenance.json").read_text())
-    assert proof["ci_run"] == 23
-    assert proof["ci_run_attempt"] == 2
+    assert "ci_run" not in proof
     assert proof["source_sha"] == proof["verifier_sha"] == sha
     assert proof["repository"] == "mgd43b/plotroom"
     assert proof["version"] == version

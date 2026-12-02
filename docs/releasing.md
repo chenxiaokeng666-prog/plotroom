@@ -2,6 +2,45 @@
 
 Maintainer procedures for publishing Plotroom artifacts. Back to the [README](../README.md).
 
+## Release Plotroom to PyPI and GHCR
+
+Releasing is standard [Release Please](https://github.com/googleapis/release-please-action), in
+[`release.yml`](../.github/workflows/release.yml). There are no dispatch inputs to pin and no steps
+to run by hand.
+
+1. **Every push to `main`** runs Release Please, which opens or updates the release PR
+   (`release-please--branches--main--components--plotroom`) with the version bump in
+   `pyproject.toml`, `uv.lock` and `.release-please-manifest.json`, and the notes in `CHANGELOG.md`.
+   Conventional commit types pick the version. The notes come from GitHub's release notes
+   (`"changelog-type": "github"` in [`release-please-config.json`](../release-please-config.json)),
+   which list pull requests and ignore commit footers, so a `Refs #n` footer never becomes
+   "closes #n" and merging the release PR closes no issues.
+2. **Merge the release PR** like any other (Merge gate passes it without a Kody review, see
+   [auto-merge](auto-merge.md)). Release Please then creates the tag and the GitHub release at the
+   merge commit.
+3. **The same run publishes that commit**: it builds the wheel, sdist and the AMD64 and ARM64
+   images natively, smoke-tests them, pushes the OCI index to `ghcr.io/mgd43b/plotroom`, uploads the
+   distributions through PyPI Trusted Publishing, and checks that PyPI lists the same hashes.
+   Merges that land after the release PR do not matter: the build uses the release commit.
+4. **Check the result.** The run's jobs are green, `uvx plotroom@<version> --help` works, and
+   `docker buildx imagetools inspect ghcr.io/mgd43b/plotroom:<version>` lists both platforms.
+
+**If publishing fails,** rerun the failed jobs of that run; a registry that already holds the exact
+verified files is accepted and anything different fails closed. If the artifacts expired, dispatch
+**Release** on `main` with `tag` set to the release tag (for example `v0.2.1`). It builds that
+tag's commit again and publishes the same way. This works only for tags released with this flow: an
+older tag's commit lacks the scripts the dispatch runs.
+
+One-time repository settings (owner only):
+
+- **Secret `RELEASE_PLEASE_TOKEN`**: a fine-grained personal access token for this repository with
+  Contents and Pull requests read and write. A release PR opened with the default `GITHUB_TOKEN`
+  starts no CI or Merge gate, so the required checks never appear; with the token they do. Without
+  it the workflow still works, and a person closes and reopens the release PR to start its checks.
+- **Actions can open pull requests** (Settings, Actions, General, workflow permissions): on.
+- **PyPI**: the trusted publisher for `plotroom` names the workflow `release.yml`, environment Any.
+  Publishing stays in that file for this reason.
+
 ## Prepare and publish the Helm chart
 
 The chart release workflow reads the version, image digest, and platforms from

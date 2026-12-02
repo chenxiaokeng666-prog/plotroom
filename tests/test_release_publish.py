@@ -11,7 +11,6 @@ import sys
 import tarfile
 from email.message import Message
 from pathlib import Path
-from subprocess import CompletedProcess
 from types import ModuleType
 from typing import Any
 from urllib.error import HTTPError
@@ -46,43 +45,7 @@ def publisher(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 @pytest.fixture
 def args(tmp_path: Path) -> argparse.Namespace:
-    return argparse.Namespace(sha=SHA, version="0.1.0", tag="v0.1.0", ci_run="42", bundle=tmp_path)
-
-
-@pytest.fixture
-def dispatch() -> dict[str, str]:
-    return {
-        "GITHUB_EVENT_NAME": "workflow_dispatch",
-        "GITHUB_REPOSITORY": REPO,
-        "GITHUB_REF": "refs/heads/main",
-        "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/release.yml@refs/heads/main",
-        "GITHUB_ACTOR": "mgd43b",
-        "GITHUB_TRIGGERING_ACTOR": "mgd43b",
-        "GITHUB_SHA": SHA,
-    }
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("GITHUB_EVENT_NAME", "push"),
-        ("GITHUB_REPOSITORY", "example/plotroom"),
-        ("GITHUB_REF", "refs/tags/v0.1.0"),
-        ("GITHUB_WORKFLOW_REF", "unexpected"),
-        ("GITHUB_TRIGGERING_ACTOR", "another-user"),
-        ("GITHUB_SHA", TAG_SHA),
-    ],
-)
-def test_rejects_invalid_dispatch_before_remote_reads(
-    publisher: ModuleType,
-    args: argparse.Namespace,
-    dispatch: dict[str, str],
-    field: str,
-    value: str,
-) -> None:
-    dispatch[field] = value
-    with pytest.raises(ValueError, match="owner dispatch"):
-        publisher.approved(args.bundle, args, dispatch)
+    return argparse.Namespace(sha=SHA, version="0.1.0", tag="v0.1.0", bundle=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -90,22 +53,17 @@ def test_rejects_invalid_dispatch_before_remote_reads(
     [("0.0.0", "v0.0.0"), ("0.1.0", "v0.1.1"), ("0.1.0rc1", "v0.1.0rc1"), ("0.1.0", "../main")],
 )
 def test_rejects_seed_or_unsafe_release_inputs(
-    publisher: ModuleType,
-    args: argparse.Namespace,
-    dispatch: dict[str, str],
-    version: str,
-    tag: str,
+    publisher: ModuleType, args: argparse.Namespace, version: str, tag: str
 ) -> None:
     args.version, args.tag = version, tag
     with pytest.raises(ValueError, match="non-seed"):
-        publisher.approved(args.bundle, args, dispatch)
+        publisher.check_release(args.bundle, args)
 
 
-@pytest.mark.parametrize("mode", ["lightweight", "annotated", "wrong-sha", "wrong-tag", "stale-ci"])
-def test_approved_tag_and_ci_are_checked(
+@pytest.mark.parametrize("mode", ["lightweight", "annotated", "wrong-sha", "wrong-tag"])
+def test_the_release_tag_must_name_the_release_commit(
     publisher: ModuleType,
     args: argparse.Namespace,
-    dispatch: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
 ) -> None:
@@ -126,26 +84,26 @@ def test_approved_tag_and_ci_are_checked(
         assert path == f"git/tags/{TAG_SHA}"
         return {"sha": TAG_SHA, "tag": "v0.1.0", "object": {"type": "commit", "sha": SHA}}
 
-    def prove(source: Path, sha: str, run: str) -> int:
-        assert (source, sha, run) == (args.bundle, SHA, "42")
-        if mode == "stale-ci":
-            raise ValueError("stale CI")
-        return 2
-
-    monkeypatch.setattr(publisher.candidate, "github", github)
-    monkeypatch.setattr(publisher.candidate, "committed_verifier", lambda: (SHA, ""))
-
     def check_version(_source: Path, _version: str) -> None:
         pass
 
+    monkeypatch.setattr(publisher.candidate, "github", github)
+    monkeypatch.setattr(publisher.candidate, "committed_verifier", lambda: (SHA, ""))
     monkeypatch.setattr(publisher.candidate, "check_version", check_version)
-    monkeypatch.setattr(publisher.candidate, "prove", prove)
-    if mode in {"wrong-sha", "wrong-tag", "stale-ci"}:
-        with pytest.raises(ValueError, match=r"tag|stale CI"):
-            publisher.approved(args.bundle, args, dispatch)
+    if mode in {"wrong-sha", "wrong-tag"}:
+        with pytest.raises(ValueError, match="tag"):
+            publisher.check_release(args.bundle, args)
     else:
-        assert publisher.approved(args.bundle, args, dispatch) == 2
+        publisher.check_release(args.bundle, args)
     assert calls[0] == "git/ref/tags/v0.1.0"
+
+
+def test_a_checkout_that_is_not_the_release_commit_is_refused(
+    publisher: ModuleType, args: argparse.Namespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(publisher.candidate, "committed_verifier", lambda: (TAG_SHA, ""))
+    with pytest.raises(ValueError, match="committed verifier"):
+        publisher.check_release(args.bundle, args)
 
 
 @pytest.fixture
@@ -155,8 +113,6 @@ def proof(args: argparse.Namespace) -> dict[str, Any]:
         "source_sha": SHA,
         "verifier_sha": SHA,
         "version": args.version,
-        "ci_run": 42,
-        "ci_run_attempt": 1,
         "image": {
             "artifact": "plotroom-0.1.0-image.tar",
             "id": IMAGE,
@@ -188,56 +144,49 @@ def proof(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
-@pytest.mark.parametrize("damage", ["bytes", "symlink", "extra", "manifest", "attempt"])
+@pytest.mark.parametrize("damage", ["bytes", "symlink", "extra", "manifest"])
 def test_only_original_bundle_promotes(
     publisher: ModuleType,
     args: argparse.Namespace,
     proof: dict[str, Any],
     damage: str,
 ) -> None:
-    assert publisher.verify_bundle(args.bundle, args, 1) == proof
+    assert publisher.verify_bundle(args.bundle, args) == proof
     if damage == "symlink":
         (args.bundle / WHEEL).unlink()
         (args.bundle / WHEEL).symlink_to(SDIST)
-    elif damage != "attempt":
+    else:
         (
             args.bundle / {"extra": "extra", "manifest": "provenance.json", "bytes": WHEEL}[damage]
         ).write_bytes(b"tamper")
     with pytest.raises(ValueError, match=r"candidate|regular file"):
-        publisher.verify_bundle(args.bundle, args, 2 if damage == "attempt" else 1)
+        publisher.verify_bundle(args.bundle, args)
 
 
-def test_pypi_receipt_uses_pinned_provenance_after_main_moves(
+def test_pypi_receipt_checks_the_pinned_provenance(
     publisher: ModuleType,
     args: argparse.Namespace,
     proof: dict[str, Any],
-    dispatch: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (args.bundle / proof["image"]["artifact"]).unlink()
-    assert publisher.verify_bundle(args.bundle, args, 1, packages_only=True) == proof
-    with pytest.raises(ValueError, match="reviewed release evidence"):
-        publisher.verify_bundle(args.bundle, args, 2, packages_only=True)
+    assert publisher.verify_bundle(args.bundle, args, packages_only=True) == proof
     with pytest.raises(ValueError, match="missing or unexpected files"):
-        publisher.verify_bundle(args.bundle, args, 1)
+        publisher.verify_bundle(args.bundle, args)
 
     receipts: list[dict[str, Any]] = []
 
     def verify_pypi(receipt: dict[str, Any]) -> None:
         receipts.append(receipt)
 
-    def stale(*_args: Any) -> None:
-        pytest.fail("receipt must not consult changing approval evidence")
-
-    for name, value in dispatch.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-
     def ignore_signal(_signum: int, _handler: object) -> None:
         pass
 
+    def check_release(_source: Path, _args: argparse.Namespace) -> None:
+        pass
+
     monkeypatch.setattr(publisher.signal, "signal", ignore_signal)
-    monkeypatch.setattr(publisher, "approved", stale)
+    monkeypatch.setattr(publisher, "check_release", check_release)
     monkeypatch.setattr(publisher, "verify_pypi", verify_pypi)
     monkeypatch.setattr(
         sys,
@@ -251,10 +200,6 @@ def test_pypi_receipt_uses_pinned_provenance_after_main_moves(
             args.version,
             "--tag",
             args.tag,
-            "--ci-run",
-            args.ci_run,
-            "--ci-attempt",
-            "1",
             "--bundle",
             str(args.bundle),
             "--provenance-sha",
@@ -380,77 +325,6 @@ def test_pypi_verify_retries_a_transient_read_error(
 
 
 @pytest.mark.parametrize(
-    "mode", ["absent", "existing", "different", "race", "bad-label", "broken-pull", "wrong-receipt"]
-)
-def test_image_promotion_binds_existing_and_new_digest(
-    publisher: ModuleType,
-    args: argparse.Namespace,
-    proof: dict[str, Any],
-    mode: str,
-) -> None:
-    calls: list[tuple[str, ...]] = []
-
-    def docker(*command: str, **_options: Any) -> CompletedProcess[str]:
-        calls.append(command)
-        if command[:2] == ("image", "pull") and mode == "broken-pull":
-            raise RuntimeError("digest pull failed")
-        if command[:2] == ("image", "push"):
-            reported = IMAGE if mode == "wrong-receipt" else REMOTE
-            return CompletedProcess(command, 0, f"0.1.0: digest: {reported} size: 100\n", "")
-        image = {
-            "Id": REMOTE if command[-1].endswith(f"@{REMOTE}") else IMAGE,
-            "Os": "linux",
-            "Architecture": "amd64",
-            "RootFS": {"Layers": [LAYER]},
-            "Config": {
-                "Labels": {
-                    "org.opencontainers.image.source": f"https://github.com/{REPO}",
-                    "org.opencontainers.image.revision": TAG_SHA if mode == "bad-label" else SHA,
-                    "org.opencontainers.image.version": "0.1.0",
-                }
-            },
-        }
-        return CompletedProcess(command, 0, json.dumps([image]), "")
-
-    reads = iter(
-        {
-            "absent": [None, None, (REMOTE, CONFIG_ID)],
-            "existing": [(REMOTE, CONFIG_ID)],
-            "broken-pull": [(REMOTE, CONFIG_ID)],
-            "wrong-receipt": [None, None, (REMOTE, CONFIG_ID)],
-            "different": [(REMOTE, TAG_SHA)],
-            "race": [None, (REMOTE, TAG_SHA)],
-            "bad-label": [],
-        }[mode]
-    )
-
-    def before_write() -> None:
-        calls.append(("approved",))
-
-    if mode == "broken-pull":
-        with pytest.raises(RuntimeError, match="digest pull failed"):
-            publisher.promote_image(docker, args.bundle, proof, before_write, lambda: next(reads))
-    elif mode in {"different", "race", "bad-label", "wrong-receipt"}:
-        with pytest.raises(ValueError, match=r"differs|does not match"):
-            publisher.promote_image(docker, args.bundle, proof, before_write, lambda: next(reads))
-    else:
-        assert (
-            publisher.promote_image(docker, args.bundle, proof, before_write, lambda: next(reads))
-            == REMOTE
-        )
-    pushes = [command for command in calls if command[:2] == ("image", "push")]
-    assert len(pushes) == (1 if mode in {"absent", "wrong-receipt"} else 0)
-    if pushes:
-        assert ("image", "tag", LOCAL, "ghcr.io/mgd43b/plotroom:0.1.0") in calls
-        assert calls.index(("approved",)) < calls.index(pushes[0])
-        assert pushes[0][2:] == ("--platform", "linux/amd64", "ghcr.io/mgd43b/plotroom:0.1.0")
-    if mode in {"absent", "existing"}:
-        published = f"ghcr.io/mgd43b/plotroom@{REMOTE}"
-        assert ("image", "pull", "--platform", "linux/amd64", published) in calls
-        assert ("image", "inspect", published) in calls
-
-
-@pytest.mark.parametrize(
     ("status", "code"), [(401, "UNAUTHORIZED"), (404, "DENIED"), (404, "MANIFEST_UNKNOWN")]
 )
 def test_registry_404_requires_genuine_absence(
@@ -517,43 +391,40 @@ def test_registry_response_binds_raw_manifest_digest(
             publisher.registry_manifest("0.1.0", "fixture-only")
 
 
-def test_only_separate_manual_jobs_get_publish_permissions() -> None:
+def test_release_please_starts_the_chain_and_only_publish_jobs_get_publish_permissions() -> None:
     workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml"
     spec = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
-    assert set(spec["on"]) == {"workflow_dispatch"}
-    assert spec["on"]["workflow_dispatch"]["inputs"]["publish"]["default"] == "false"
+    assert set(spec["on"]) == {"push", "workflow_dispatch"}
+    assert spec["on"]["push"] == {"branches": ["main"]}
+    assert set(spec["on"]["workflow_dispatch"]["inputs"]) == {"tag"}
+    assert spec["permissions"] == {"contents": "read"}
     jobs = spec["jobs"]
-    assert spec["permissions"] == {"contents": "read", "pull-requests": "read"}
-    assert "!inputs.publish" in jobs["preview"]["if"]
-    assert "!inputs.publish" in jobs["candidate"]["if"]
-    assert "inputs.publish" in jobs["publish_candidate"]["if"]
-    assert jobs["publish_ghcr"]["permissions"] == {
-        "actions": "read",
-        "contents": "read",
-        "packages": "write",
+    assert jobs["release_please"]["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
     }
-    assert jobs["publish_pypi"]["permissions"] == {
-        "actions": "read",
-        "contents": "read",
-        "id-token": "write",
-    }
-    assert jobs["publish_pypi"]["needs"] == ["publish_candidate", "publish_ghcr"]
-    pypi_steps = jobs["publish_pypi"]["steps"]
-    assert (
-        pypi_steps[1]["with"]["artifact-ids"]
-        == "${{ needs.publish_candidate.outputs.distribution_id }}"
-    )
-    assert set(pypi_steps[-1]["env"]) == {"CI_ATTEMPT"}
-    for gate in (
-        "!inputs.candidate",
-        "github.repository ==",
-        "github.ref ==",
-        "github.actor ==",
-        "github.triggering_actor ==",
-    ):
-        assert gate in spec["concurrency"]["group"]
-    for name in ("publish_candidate", "publish_ghcr", "publish_pypi"):
-        assert "environment" not in jobs[name]
-        for step in jobs[name]["steps"]:
+    assert jobs["publish_ghcr"]["permissions"] == {"contents": "read", "packages": "write"}
+    assert jobs["publish_pypi"]["permissions"] == {"contents": "read", "id-token": "write"}
+    assert jobs["publish_pypi"]["needs"] == ["plan", "build", "publish_ghcr"]
+    # Publishing starts from the release Release Please created, or from a dispatched tag.
+    assert "release_created == 'true'" in jobs["plan"]["if"]
+    assert "workflow_dispatch" in jobs["plan"]["if"]
+    for name in ("build", "build_arm64", "publish_ghcr", "publish_pypi"):
+        assert "plan" in jobs[name]["needs"]
+    # A release in flight is never cancelled.
+    assert "concurrency" not in spec
+    assert jobs["release_please"]["concurrency"]["cancel-in-progress"] == "false"
+    for name, job in jobs.items():
+        assert "environment" not in job
+        for step in job["steps"]:
             if "uses" in step:
-                assert len(step["uses"].split("@")[1]) == 40
+                assert len(step["uses"].split("@")[1].split()[0]) == 40, (name, step["uses"])
+
+
+def test_release_notes_come_from_github_so_footers_cannot_close_issues() -> None:
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads((root / "release-please-config.json").read_text())
+    # The default notes render a `Refs #n` footer as "closes #n"; GitHub's notes ignore footers.
+    assert config["packages"]["."]["changelog-type"] == "github"
+    assert config["separate-pull-requests"] is True
