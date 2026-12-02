@@ -728,7 +728,6 @@ def test_ci_workflow_adds_a_last_merge_gate_job() -> None:
     assert job["needs"] == ["check"]
     assert "!cancelled()" in job["if"]
     assert job["permissions"] == {
-        "actions": "read",
         "contents": "read",
         "pull-requests": "read",
         "checks": "read",

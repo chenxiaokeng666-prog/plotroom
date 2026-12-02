@@ -25,6 +25,9 @@ The candidate check can read GitHub build evidence and fetch public dependencies
 
 </frozen-after-approval>
 
+> **Superseded by #312 (2026-12-02):** the preview, candidate, propose, finalize and owner-dispatch publish modes, the CI-run proof and the merge hold described below were replaced by plain Release Please. See "Operator notes: plain Release Please" and `docs/releasing.md`.
+
+
 ## Code Map
 
 - `.github/workflows/release.yml` selects the default preview, opt-in candidate check, or separately requested publishing.

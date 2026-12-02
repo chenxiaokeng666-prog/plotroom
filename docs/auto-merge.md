@@ -31,7 +31,7 @@ posted by the time it runs) turns that one review into a check every head gets.
 ### The rule
 
 `scripts/merge_gate.py` (standard library only; `GITHUB_TOKEN` with `contents`, `pull-requests`,
-`checks` and `actions` read) passes when rules 1 and 2, or rule 3 instead of both, hold:
+and `checks` read) passes when rules 1 and 2, or rule 3 instead of both, hold:
 
 1. Some commit of the pull request has a `Kody Code Review` check run that is `COMPLETED` with conclusion `success` or `neutral`. A later head with no Kody run, or a skipped
    one, is fine. A failed, cancelled or unfinished Kody run does not count. A same-named run from a different

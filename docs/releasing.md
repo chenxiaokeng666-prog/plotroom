@@ -22,17 +22,19 @@ to run by hand.
    images natively, smoke-tests them, pushes the OCI index to `ghcr.io/mgd43b/plotroom`, uploads the
    distributions through PyPI Trusted Publishing, and checks that PyPI lists the same hashes.
    Merges that land after the release PR do not matter: the build uses the release commit.
+   Publishing does not wait for CI on that commit; the release PR already passed the required
+   checks up to date with `main`.
 4. **Check the result.** The run's jobs are green, the version is on PyPI, and the image tag
    `ghcr.io/mgd43b/plotroom:<version>` lists both platforms.
 
 Hand edits to the release PR's `CHANGELOG.md` last only until the next push to main, when Release
 Please rewrites the PR; edit it just before merging.
 
-**If publishing fails,** rerun the failed jobs of that run; a registry that already holds the exact
+**If publishing fails,** rerun the failed jobs of that run (rerunning everything does nothing: the release already exists); a registry that already holds the exact
 verified files is accepted and anything different fails closed. If the artifacts expired, dispatch
 **Release** on `main`, only when no run for that tag is still publishing, with `tag` set to the release tag (for example `v0.2.1`). It refuses a tag that has no published GitHub release or whose commit is not on `main`, then builds that
-tag's commit again and publishes the same way. If GHCR already holds the index and the artifacts have
-expired, a rebuild can differ from it (base images move) and GHCR refuses it, so rerun failed jobs
+tag's commit again and publishes the same way. Run it on `main`; any other ref publishes nothing. If GHCR already holds the index and the artifacts have
+expired, a rebuild can differ from it (base images move) and GHCR refuses it; likewise a rebuilt wheel can differ from one PyPI already has and the build refuses it, so rerun failed jobs
 while the run's artifacts last (GitHub keeps them 90 days). This works only for tags released with this flow: an
 older tag's commit lacks the scripts the dispatch runs.
 

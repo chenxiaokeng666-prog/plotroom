@@ -220,7 +220,6 @@ jobs:
       contents: read
       id-token: write
     env:
-      GH_TOKEN: ${{ github.token }}
       RELEASE_SHA: ${{ needs.plan.outputs.sha }}
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
@@ -237,6 +236,8 @@ jobs:
           digest-mismatch: error
       - id: prepare
         name: Stage the verified distributions PyPI does not have yet
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -Es deploy/release_publish.py prepare-pypi \
             --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
@@ -250,6 +251,8 @@ jobs:
           skip-existing: false
           verbose: false
       - name: Verify the published PyPI hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -Es deploy/release_publish.py verify-pypi \
             --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \

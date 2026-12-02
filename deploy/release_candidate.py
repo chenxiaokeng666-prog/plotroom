@@ -37,7 +37,7 @@ NATIVE_MACHINES = {
 }
 PROJECT = "release-candidate"
 CHECKOUT = Path(__file__).resolve().parents[1]
-# Build and smoke processes receive a clean environment. Only gh reads CI credentials.
+# Build and smoke processes receive a clean environment. Only gh reads GitHub credentials.
 BUILD_ENV = {
     key: os.environ[key]
     for key in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "RUNNER_TEMP")
@@ -73,7 +73,7 @@ def run(
 def github(source: Path, resource: str) -> dict[str, Any]:
     executable = shutil.which("gh")
     if executable is None:
-        raise ValueError("the GitHub CLI is required for read-only CI proof")
+        raise ValueError("the GitHub CLI is required for read-only GitHub checks")
     return json.loads(
         subprocess.check_output(  # noqa: S603 - read-only gh API call
             [
@@ -176,7 +176,7 @@ def check_version(source: Path, version: str) -> None:
         or not version == project["version"] == locked["version"] == manifest["."]
     ):
         raise ValueError(
-            "the reviewed version, Python project, release manifest, and lockfile must agree"
+            "the release version, Python project, release manifest, and lockfile must agree"
         )
 
 
