@@ -64,10 +64,19 @@ jobs:
           persist-credentials: false
       - id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release_please.outputs.tag_name || inputs.tag }}
         run: |
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
-          { echo "sha=$(git rev-parse HEAD)"; echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
+          sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Anyone who can push a tag could name it here, and the later jobs run its code with
+            # publishing credentials. Only a published release whose commit is on main qualifies.
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft | not) | .tag_name' | grep -qx "$TAG"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)
+            [[ "$status" == ahead || "$status" == identical ]]
+          fi
+          { echo "sha=$sha"; echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
 
   # Each job below names its `needs` in an `if`: on a dispatch `release_please` is skipped, and a
   # skipped ancestor would otherwise skip everything after it.

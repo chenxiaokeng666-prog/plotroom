@@ -419,6 +419,10 @@ def test_release_please_starts_the_chain_and_only_publish_jobs_get_publish_permi
         assert "!cancelled()" in jobs[name]["if"]
         for need in needs:
             assert f"needs.{need}.result == 'success'" in jobs[name]["if"], (name, need)
+    # A dispatched tag must be a published release whose commit is on main before its code runs.
+    gate = next(step for step in jobs["plan"]["steps"] if step.get("id") == "release")["run"]
+    assert "releases/tags/$TAG" in gate
+    assert "compare/$sha...main" in gate
     # A release in flight is never cancelled.
     assert "concurrency" not in spec
     assert jobs["release_please"]["concurrency"]["cancel-in-progress"] == "false"
