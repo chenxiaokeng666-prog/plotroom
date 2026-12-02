@@ -26,3 +26,7 @@ Verify: On a fixture with many invalid deployment status rows, each kind of inva
 ## References
 
 - parent — _bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/epic-one-inbox.md
+
+## Notes
+
+- Built: https://github.com/mgd43b/plotroom/pull/325
