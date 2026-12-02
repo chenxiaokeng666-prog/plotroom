@@ -325,7 +325,7 @@ is still at 0.1.1 and pins the 0.1.1 image.
 | [Lane merge notices](docs/lane-merge-notices.md) | Telling a worker its PR merged, and the routes to reach it |
 | [Secret-manager references](docs/secret-manager-reference.md) | Naming the GitHub token by a 1Password reference |
 | [OpenRouter spend](docs/openrouter-spend.md) | Metering a run's spend against its cap |
-| [Releasing and publishing](docs/releasing.md) | Maintainers: publishing and checking the Helm chart |
+| [Releasing and publishing](docs/releasing.md) | Maintainers: releasing to PyPI and GHCR, and publishing the Helm chart |
 | [Auto-merge and the Merge gate](docs/auto-merge.md) | How this repository's own PRs reach `main` |
 
 ## How it's built

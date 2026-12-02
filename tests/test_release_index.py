@@ -54,9 +54,7 @@ class Bundle:
     provenance_sha: str
 
 
-def native_bundle(
-    tmp_path: Path, architecture: str, *, wrong_label: bool = False, attempt: int = 2
-) -> Bundle:
+def native_bundle(tmp_path: Path, architecture: str, *, wrong_label: bool = False) -> Bundle:
     folder = tmp_path / architecture
     folder.mkdir()
     labels = {**LABELS, "org.opencontainers.image.revision": "other"} if wrong_label else LABELS
@@ -84,8 +82,6 @@ def native_bundle(
         "source_sha": SHA,
         "verifier_sha": SHA,
         "version": VERSION,
-        "ci_run": 42,
-        "ci_run_attempt": attempt,
         "artifacts": artifacts,
         "image": {
             "artifact": ARTIFACT,
@@ -129,8 +125,6 @@ class FakeOCI:
         }
         self.wrong_ack = False
         self.wrong_index = False
-        self.approvals = 0
-        self.reject_on_approval: int | None = None
 
     def manifest(self, value: dict[str, Any]) -> Any:
         raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
@@ -224,16 +218,10 @@ class FakeOCI:
             pytest.fail(f"unexpected Docker fixture operation: {command[:2]}")
         return CompletedProcess(command, 0, text, "")
 
-    def approval(self) -> None:
-        self.approvals += 1
-        self.calls.append(("approval",))
-        if self.approvals == self.reject_on_approval:
-            raise ValueError("approved main changed")
-
     def promote(self) -> tuple[str, str, str]:
         amd, arm = self.bundles
         return self.publisher.promote_index(
-            self.docker, self, amd.folder, amd.proof, arm.folder, arm.proof, self.approval
+            self.docker, self, amd.folder, amd.proof, arm.folder, arm.proof
         )
 
     @property
@@ -261,7 +249,6 @@ def test_only_oci_index_uses_stable_tag_and_same_artifacts_resume(registry: Fake
         ("image", "push"),
         ("put", VERSION),
     ]
-    assert registry.approvals == 3
     assert registry.calls[:4] == [
         (
             "image",
@@ -337,47 +324,42 @@ def test_existing_conflicts_are_never_overwritten(registry: FakeOCI, conflict: s
     assert not registry.writes
 
 
-@pytest.mark.parametrize("failure", ["receipt", "stale approval", "wrong published index"])
+@pytest.mark.parametrize("failure", ["receipt", "wrong published index"])
 def test_failed_promotion_is_not_reported_as_success(registry: FakeOCI, failure: str) -> None:
     if failure == "receipt":
         registry.wrong_ack = True
-    elif failure == "stale approval":
-        registry.reject_on_approval = 3
     else:
         registry.wrong_index = True
-    with pytest.raises(
-        ValueError, match=r"Docker push receipt|approved main changed|exact verified OCI index"
-    ):
+    with pytest.raises(ValueError, match=r"Docker push receipt|exact verified OCI index"):
         registry.promote()
-    assert (
-        len(registry.writes)
-        == {"receipt": 1, "stale approval": 2, "wrong published index": 3}[failure]
-    )
+    assert len(registry.writes) == {"receipt": 1, "wrong published index": 3}[failure]
     if failure != "wrong published index":
         assert VERSION not in registry.tags
 
 
-def test_arm_bundle_must_match_current_exact_attempt_and_digest(
+def test_arm_bundle_must_match_the_release_and_its_digest(
     publisher: ModuleType, tmp_path: Path
 ) -> None:
     arm = native_bundle(tmp_path, "arm64")
-    args = argparse.Namespace(version=VERSION, sha=SHA, ci_run="42", provenance_sha="0" * 64)
+    args = argparse.Namespace(version=VERSION, sha=SHA, provenance_sha="0" * 64)
     with pytest.raises(ValueError, match="provenance checksum"):
-        publisher.verify_bundle(arm.folder, args, 2, image_only=True)
-    with pytest.raises(ValueError, match="reviewed release evidence"):
+        publisher.verify_bundle(arm.folder, args, image_only=True)
+    args.sha = "9" * 40
+    with pytest.raises(ValueError, match="differs from the release"):
         publisher.verify_bundle(
-            arm.folder, args, 3, image_only=True, provenance_sha=arm.provenance_sha
+            arm.folder, args, image_only=True, provenance_sha=arm.provenance_sha
         )
+    args.sha = SHA
     assert (
         publisher.verify_bundle(
-            arm.folder, args, 2, image_only=True, provenance_sha=arm.provenance_sha
+            arm.folder, args, image_only=True, provenance_sha=arm.provenance_sha
         )
         == arm.proof
     )
     (arm.folder / ARTIFACT).write_bytes(b"corrupt archive")
     with pytest.raises(ValueError, match="artifact checksums"):
         publisher.verify_bundle(
-            arm.folder, args, 2, image_only=True, provenance_sha=arm.provenance_sha
+            arm.folder, args, image_only=True, provenance_sha=arm.provenance_sha
         )
 
 
@@ -395,10 +377,10 @@ def test_ghcr_cli_does_not_allow_amd64_only(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def no_approval(*_args: Any) -> None:
-        pytest.fail("the AMD64-only command must stop before approval")
+    def no_release_check(*_args: Any) -> None:
+        pytest.fail("the AMD64-only command must stop before any GitHub read")
 
-    monkeypatch.setattr(publisher, "approved", no_approval)
+    monkeypatch.setattr(publisher, "check_release", no_release_check)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -411,10 +393,10 @@ def test_ghcr_cli_does_not_allow_amd64_only(
             VERSION,
             "--tag",
             f"v{VERSION}",
-            "--ci-run",
-            "42",
             "--bundle",
             str(tmp_path),
+            "--provenance-sha",
+            "0" * 64,
         ],
     )
     with pytest.raises(SystemExit, match="1"):

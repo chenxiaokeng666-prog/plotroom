@@ -6,6 +6,7 @@
       "release-type": "python",
       "package-name": "plotroom",
       "include-component-in-tag": false,
+      "changelog-type": "github",
       "extra-files": [
         {
           "type": "toml",

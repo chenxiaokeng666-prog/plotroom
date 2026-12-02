@@ -1,4 +1,4 @@
-"""Gate and promote the exact artifact set produced by the release candidate builder."""
+"""Build, verify and publish the release artifacts of one tagged commit to GHCR and PyPI."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,50 +53,30 @@ class NoRedirect(HTTPRedirectHandler):
 HTTP = build_opener(ProxyHandler({}), NoRedirect())
 
 
-def owner_dispatch(sha: str, env: Mapping[str, str]) -> None:
-    expected = {
-        "GITHUB_EVENT_NAME": "workflow_dispatch",
-        "GITHUB_REPOSITORY": REPOSITORY,
-        "GITHUB_REF": "refs/heads/main",
-        "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/heads/main",
-        "GITHUB_ACTOR": OWNER,
-        "GITHUB_TRIGGERING_ACTOR": OWNER,
-        "GITHUB_SHA": sha,
-    }
-    if any(env.get(name) != value for name, value in expected.items()):
-        raise ValueError("publishing requires an owner dispatch of the reviewed main workflow")
-
-
-def dispatch_context(args: argparse.Namespace, env: Mapping[str, str]) -> None:
-    owner_dispatch(args.sha, env)
+def check_release(source: Path, args: argparse.Namespace) -> None:
+    """Require one stable version whose tag names the checked-out commit and its version files."""
     if (
         not re.fullmatch("[0-9a-f]{40}", args.sha)
-        or not re.fullmatch("[1-9][0-9]*", args.ci_run)
         or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", args.version)
         or len(args.version) > 127
         or args.version == "0.0.0"
         or args.tag != f"v{args.version}"
     ):
-        raise ValueError("require a full SHA, CI run, non-seed stable version, and matching v-tag")
-
-
-def approved(source: Path, args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    dispatch_context(args, env)
+        raise ValueError("require a full SHA, a non-seed stable version, and its matching v-tag")
     if candidate.committed_verifier()[0] != args.sha:
-        raise ValueError("the committed verifier differs from the reviewed source")
+        raise ValueError("the committed verifier differs from the release commit")
     candidate.check_version(source, args.version)
     tag = candidate.github(source, f"git/ref/tags/{args.tag}")
     if tag.get("ref") != f"refs/tags/{args.tag}":
-        raise ValueError("the exact approved tag was not found")
+        raise ValueError("the release tag was not found")
     target = tag["object"]
     if target["type"] == "tag" and re.fullmatch("[0-9a-f]{40}", target["sha"]):
         annotation = candidate.github(source, f"git/tags/{target['sha']}")
         if annotation.get("sha") != target["sha"] or annotation.get("tag") != args.tag:
-            raise ValueError("the annotated tag does not match the approved tag")
+            raise ValueError("the annotated tag does not match the release tag")
         target = annotation["object"]
     if target.get("type") != "commit" or target.get("sha") != args.sha:
-        raise ValueError("the approved tag does not resolve to the reviewed commit")
-    return candidate.prove(source, args.sha, args.ci_run)
+        raise ValueError("the release tag does not resolve to the release commit")
 
 
 def digest(path: Path) -> str:
@@ -113,7 +93,6 @@ def package_names(version: str) -> tuple[str, str]:
 def verify_bundle(
     folder: Path,
     args: argparse.Namespace,
-    attempt: int,
     *,
     packages_only: bool = False,
     image_only: bool = False,
@@ -138,11 +117,9 @@ def verify_bundle(
         "source_sha": args.sha,
         "verifier_sha": args.sha,
         "version": args.version,
-        "ci_run": int(args.ci_run),
-        "ci_run_attempt": attempt,
     }
     if any(proof.get(key) != value for key, value in metadata.items()):
-        raise ValueError("candidate provenance differs from the reviewed release evidence")
+        raise ValueError("candidate provenance differs from the release")
     checksums = proof["artifacts"]
     if set(checksums) != expected or any(
         not re.fullmatch(HEX, value) for value in checksums.values()
@@ -430,47 +407,6 @@ def verify_image(
         raise ValueError("loaded image does not match candidate identity and labels")
 
 
-def promote_image(
-    docker: Callable[..., subprocess.CompletedProcess[str]],
-    bundle: Path,
-    proof: dict[str, Any],
-    before_write: Callable[[], None],
-    lookup: Callable[[], tuple[str, str] | None],
-) -> str:
-    image = proof["image"]
-    local_reference = image["reference"]
-    reference = f"{REGISTRY}:{proof['version']}"
-    archive = bundle / image["artifact"]
-    config_id, layers = archived_config(archive, local_reference)
-    docker("image", "load", "--platform", PLATFORM, "--input", str(archive))
-    verify_image(docker, local_reference, proof, layers)
-
-    current = lookup()
-    if current is None:
-        docker("image", "tag", local_reference, reference)
-        current = lookup()
-        if current is None:
-            before_write()
-            pushed = docker("image", "push", "--platform", PLATFORM, reference, timeout=600)
-            digests = re.findall(rf"(?m)^\S+: digest: ({IMAGE_ID}) size: \d+\s*$", pushed.stdout)
-            current = lookup()
-            if current is None or digests != [current[0]]:
-                raise ValueError("the registry manifest differs from the Docker push receipt")
-    if current is None:
-        raise ValueError("the registry does not expose the pushed version tag")
-    value, remote_id = current
-    if remote_id != config_id:
-        raise ValueError("existing registry image differs from the verified candidate")
-    published = f"{REGISTRY}@{value}"
-    docker("image", "pull", "--platform", PLATFORM, published, timeout=600)
-    verify_image(docker, published, proof, layers, {value, config_id})
-    print(
-        f"{REGISTRY}@{value} source=https://github.com/{REPOSITORY} "
-        f"revision={proof['source_sha']} version={proof['version']}"
-    )
-    return value
-
-
 @dataclass(frozen=True)
 class ApprovedImage:
     platform: str
@@ -551,20 +487,12 @@ def promote_index(
     proof: dict[str, Any],
     arm_bundle: Path,
     arm_proof: dict[str, Any],
-    before_write: Callable[[], None],
 ) -> tuple[str, str, str]:
     if any(
         arm_proof[key] != proof[key]
-        for key in (
-            "repository",
-            "source_sha",
-            "verifier_sha",
-            "version",
-            "ci_run",
-            "ci_run_attempt",
-        )
+        for key in ("repository", "source_sha", "verifier_sha", "version")
     ):
-        raise ValueError("native bundles do not share the exact reviewed release evidence")
+        raise ValueError("native bundles do not share the exact release evidence")
     images = (
         approved_image(bundle, proof, PLATFORM),
         approved_image(arm_bundle, arm_proof, ARM_PLATFORM),
@@ -594,9 +522,6 @@ def promote_index(
     current = registry.lookup(version, REGISTRY_MEDIA)
     if current is not None:
         descriptors = confirmed_index(docker, registry, images, current)
-        before_write()
-        if registry.lookup(version, REGISTRY_MEDIA) != current:
-            raise ValueError("the verified release index changed during readback")
         return current.digest, descriptors[0]["digest"], descriptors[1]["digest"]
 
     staged = [registry.lookup(image.stage, REGISTRY_MEDIA) for image in images]
@@ -609,7 +534,6 @@ def promote_index(
             continue
         reference = f"{REGISTRY}:{image.stage}"
         docker("image", "tag", image.reference, reference)
-        before_write()
         if registry.lookup(version, REGISTRY_MEDIA) is not None:
             raise ValueError("release index appeared during child staging")
         child = registry.lookup(image.stage, REGISTRY_MEDIA)
@@ -627,7 +551,6 @@ def promote_index(
     if amd64 is None or arm64 is None:
         raise ValueError("both native registry children are required")
     raw = index_bytes([amd64, arm64])
-    before_write()
     current = registry.lookup(version, REGISTRY_MEDIA)
     if current is None:
         registry.put_index(version, raw)
@@ -642,7 +565,6 @@ def publish_ghcr(
     proof: dict[str, Any],
     arm_bundle: Path,
     arm_proof: dict[str, Any],
-    before_write: Callable[[], None],
 ) -> tuple[str, str, str]:
     password = os.environ.pop("GHCR_TOKEN")
     if not password:
@@ -681,7 +603,6 @@ def publish_ghcr(
             proof,
             arm_bundle,
             arm_proof,
-            before_write,
         )
 
 
@@ -694,93 +615,62 @@ def main() -> None:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--ci-run", required=True)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--provenance-sha")
     parser.add_argument("--arm-bundle", type=Path)
     parser.add_argument("--arm-provenance-sha")
-    parser.add_argument("--ci-attempt", type=int)
     parser.add_argument("--pending", type=Path)
     args = parser.parse_args()
     source = Path.cwd()
     try:
-        if args.command == "verify-pypi":
-            dispatch_context(args, os.environ)
-            if args.ci_attempt is None or args.ci_attempt < 1:
-                raise ValueError("the build CI attempt is required for receipt verification")
-            verify_pypi(verify_bundle(args.bundle, args, args.ci_attempt, packages_only=True))
-            return
+        building = args.command in ("build", "build-arm64")
+        if not building and not re.fullmatch(HEX, args.provenance_sha or ""):
+            raise ValueError("a build provenance checksum is required")
         if args.command == "ghcr" and (
-            args.arm_bundle is None
-            or not args.arm_provenance_sha
-            or not re.fullmatch(HEX, args.arm_provenance_sha)
+            args.arm_bundle is None or not re.fullmatch(HEX, args.arm_provenance_sha or "")
         ):
-            raise ValueError("the verified ARM64 bundle and its provenance checksum are required")
-        attempt = approved(source, args, os.environ)
-        if args.command in ("build", "build-arm64"):
+            raise ValueError("the ARM64 bundle and its provenance checksum are required")
+        check_release(source, args)
+        if building:
             image_only = args.command == "build-arm64"
-            if args.ci_attempt is not None and args.ci_attempt != attempt:
-                raise ValueError("the finalized release CI attempt has changed")
             candidate.build(
                 argparse.Namespace(
                     source=source,
                     sha=args.sha,
                     version=args.version,
-                    ci_run=args.ci_run,
                     output=args.bundle,
                     preserve_image_reference=True,
                     platform=ARM_PLATFORM if image_only else PLATFORM,
                     image_only=image_only,
-                    ci_attempt=attempt,
                 )
             )
             args.provenance_sha = digest(args.bundle / "provenance.json")
-            proof = verify_bundle(args.bundle, args, attempt, image_only=image_only)
+            proof = verify_bundle(args.bundle, args, image_only=image_only)
             if not image_only:
                 missing_packages(proof, pypi_files(args.version))
-            if approved(source, args, os.environ) != attempt:
-                raise ValueError("the reviewed CI attempt changed during the build")
             logged_output("provenance_sha", args.provenance_sha)
-            logged_output("ci_attempt", str(attempt))
-            logged_output("sha", args.sha)
-            logged_output("tag_name", args.tag)
-            logged_output("version", args.version)
-        else:
-            if not args.provenance_sha or not re.fullmatch(HEX, args.provenance_sha):
-                raise ValueError("a build provenance checksum is required for promotion")
-            if args.command == "prepare-pypi" and args.pending is None:
+            return
+        proof = verify_bundle(args.bundle, args, packages_only=args.command != "ghcr")
+        if args.command == "verify-pypi":
+            verify_pypi(proof)
+        elif args.command == "prepare-pypi":
+            if args.pending is None:
                 raise ValueError("a staging directory is required for PyPI")
-            proof = verify_bundle(
-                args.bundle, args, attempt, packages_only=args.command == "prepare-pypi"
+            pending = stage_packages(args.bundle, args.pending, proof, pypi_files(args.version))
+            logged_output("pending", str(pending).lower())
+        else:
+            arm_proof = verify_bundle(
+                args.arm_bundle, args, image_only=True, provenance_sha=args.arm_provenance_sha
             )
-
-            def recheck() -> None:
-                if approved(source, args, os.environ) != attempt:
-                    raise ValueError("the reviewed CI attempt changed before promotion")
-
-            if args.command == "prepare-pypi":
-                pending = stage_packages(args.bundle, args.pending, proof, pypi_files(args.version))
-                recheck()
-                logged_output("pending", str(pending).lower())
-            else:
-                arm_proof = verify_bundle(
-                    args.arm_bundle,
-                    args,
-                    attempt,
-                    image_only=True,
-                    provenance_sha=args.arm_provenance_sha,
-                )
-                missing_packages(proof, pypi_files(args.version))
-                index, amd64, arm64 = publish_ghcr(
-                    args.bundle, proof, args.arm_bundle, arm_proof, recheck
-                )
-                print(
-                    f"{REGISTRY}@{index} linux/amd64={amd64} linux/arm64={arm64} "
-                    f"revision={args.sha} version={args.version}"
-                )
-                logged_output("index_digest", index)
-                logged_output("amd64_digest", amd64)
-                logged_output("arm64_digest", arm64)
+            missing_packages(proof, pypi_files(args.version))
+            index, amd64, arm64 = publish_ghcr(args.bundle, proof, args.arm_bundle, arm_proof)
+            print(
+                f"{REGISTRY}@{index} linux/amd64={amd64} linux/arm64={arm64} "
+                f"revision={args.sha} version={args.version}"
+            )
+            logged_output("index_digest", index)
+            logged_output("amd64_digest", amd64)
+            logged_output("arm64_digest", arm64)
     except (
         KeyError,
         OSError,
