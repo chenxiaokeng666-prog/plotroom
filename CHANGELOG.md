@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 (2026-12-02)
+
+## What's Changed
+* docs: file the plain Release Please redesign (#312) by @mgd43b in https://github.com/mgd43b/plotroom/pull/313
+* ci: release with plain Release Please, publish when its PR merges by @mgd43b in https://github.com/mgd43b/plotroom/pull/314
+* docs: file the 0.2.0 trial findings (#315, #316) by @mgd43b in https://github.com/mgd43b/plotroom/pull/317
+* fix: hold the poll cadence so merge_gate stops flapping; honor ignore_checks for same-head retries by @mgd43b in https://github.com/mgd43b/plotroom/pull/319
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.0...v0.2.1
+
 ## [0.2.0](https://github.com/mgd43b/plotroom/compare/v0.1.2...v0.2.0) (2026-12-01)
 
 Fixes from a second trial on a real repository, aimed at running Plotroom beside a human-run clerk: red-main reports that say why main is red, a merge gate that is current after a restart, clearer refusals, and the setup docs. The release workflow itself now merges and finalizes releases without manual steps.
