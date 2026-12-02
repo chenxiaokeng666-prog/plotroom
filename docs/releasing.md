@@ -22,8 +22,11 @@ to run by hand.
    images natively, smoke-tests them, pushes the OCI index to `ghcr.io/mgd43b/plotroom`, uploads the
    distributions through PyPI Trusted Publishing, and checks that PyPI lists the same hashes.
    Merges that land after the release PR do not matter: the build uses the release commit.
-4. **Check the result.** The run's jobs are green, `uvx plotroom@<version> --help` works, and
-   `docker buildx imagetools inspect ghcr.io/mgd43b/plotroom:<version>` lists both platforms.
+4. **Check the result.** The run's jobs are green, the version is on PyPI, and the image tag
+   `ghcr.io/mgd43b/plotroom:<version>` lists both platforms.
+
+Hand edits to the release PR's `CHANGELOG.md` last only until the next push to main, when Release
+Please rewrites the PR; edit it just before merging.
 
 **If publishing fails,** rerun the failed jobs of that run; a registry that already holds the exact
 verified files is accepted and anything different fails closed. If the artifacts expired, dispatch

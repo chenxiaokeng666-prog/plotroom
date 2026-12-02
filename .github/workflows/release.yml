@@ -69,8 +69,11 @@ jobs:
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
           { echo "sha=$(git rev-parse HEAD)"; echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
 
+  # Each job below names its `needs` in an `if`: on a dispatch `release_please` is skipped, and a
+  # skipped ancestor would otherwise skip everything after it.
   build:
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -116,6 +119,7 @@ jobs:
 
   build_arm64:
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     outputs:
@@ -150,6 +154,9 @@ jobs:
 
   publish_ghcr:
     needs: [plan, build, build_arm64]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
+          needs.build_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -195,6 +202,9 @@ jobs:
 
   publish_pypi:
     needs: [plan, build, publish_ghcr]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
+          needs.publish_ghcr.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

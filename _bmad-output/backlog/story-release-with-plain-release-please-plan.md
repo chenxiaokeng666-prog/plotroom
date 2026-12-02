@@ -3,14 +3,14 @@ title: 'Release with plain Release Please: merging the release PR publishes'
 type: feature
 ticket: 'story-release-with-plain-release-please'
 created: '2026-12-02'
-status: in-progress
-baseline_revision: 'fcfb4fb4fb0e3d98b2ad9bd0c7e2db81ba0d6ef2'
+status: in-review
+baseline_revision: 'fcfb4fbef0a127801c2382fa7fbe2ef783ee4283'
 route: full
 route_source: pinned
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -44,12 +44,12 @@ context: ['AGENTS.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `.github/workflows/release.yml` -- rewrite as above -- one trigger-to-publish chain
-- [ ] `deploy/release_publish.py`, `deploy/release_candidate.py` -- strip the pinned-input gates -- publishing starts from a tag and a commit
-- [ ] delete the Release Please operations scripts, their tests and the lock package -- replaced by the pinned action
-- [ ] `release-please-config.json` -- notes without closing keywords
-- [ ] `scripts/merge_gate.py`, `merge-gate-rerun.yml`, `ci.yml`, tests -- drop the hold and the adapter test
-- [ ] docs and release plan -- new flow, one-time settings, republish
+- [x] `.github/workflows/release.yml` -- rewrite as above -- one trigger-to-publish chain
+- [x] `deploy/release_publish.py`, `deploy/release_candidate.py` -- strip the pinned-input gates -- publishing starts from a tag and a commit
+- [x] delete the Release Please operations scripts, their tests and the lock package -- replaced by the pinned action
+- [x] `release-please-config.json` -- notes without closing keywords
+- [x] `scripts/merge_gate.py`, `merge-gate-rerun.yml`, `ci.yml`, tests -- drop the hold and the adapter test
+- [x] docs and release plan -- new flow, one-time settings, republish
 
 **Acceptance Criteria:**
 - Given a push to main with releasable commits, when the workflow runs, then the release PR is opened or updated and nothing publishes.
@@ -60,6 +60,14 @@ context: ['AGENTS.md']
 - Given a failed publish, when `tag` is dispatched, then the build and publish run again from that tag's commit and accept existing identical registry content.
 
 ## Implementation Notes
+
+- Settings (read, not changed): Actions may open PRs; PyPI's trusted publisher is bound to `release.yml`, environment Any, so publishing stays in that file. A release PR opened with the default token starts no CI or Merge gate (seen on #311), so the workflow uses `secrets.RELEASE_PLEASE_TOKEN || github.token`; the owner adds the secret.
+- `release-please-action` v5.0.0 pinned by SHA; it bundles release-please 17.6.0, the version the repository used before. Its `sha` output is the PR's merge commit.
+- No workflow-level concurrency: a pending release run replaced by a newer one would be lost; only the short `release_please` job serializes, and Release Please acts on current state.
+- The CI-run proof is dropped: the release PR already passed the required checks, up to date with main. The tag-to-commit and version-file checks stay.
+- Dispatch skips `release_please`, so each later job's `if` names its needs (a skipped ancestor would skip them); the workflow-shape test asserts it.
+- Outside the owned paths, needed to stay green: `ci.yml` (adapter test step), `merge-gate-rerun.yml` and `merge_gate_rerun.py` (release listener and docstring).
+- Superseded and left for the ticketer: `bug-finalize-fails-when-main-moves-after-the-release-pr-merges`.
 
 ## Plan Change Log
 
@@ -72,5 +80,5 @@ context: ['AGENTS.md']
 - `uv run pytest -n 4 tests/test_release_publish.py tests/test_release_index.py tests/test_release_candidate.py tests/test_merge_gate*.py tests/test_chart_release.py` -- expected: pass
 - `uv run ruff check deploy scripts tests && uv run ruff format --check deploy scripts tests` -- expected: pass
 
-**Manual checks:**
-- Release Please dry run against the repository (`--dry-run` with the pinned CLI) shows the PR body without "closes".
+**Manual checks (done):**
+- Offline, the pinned release-please 17.6.0 renders a `Refs #n` footer as "closes [#n]" with default notes; `changelog-type: github` builds notes from GitHub's generate-notes (read-only call for v0.2.0: no "closes") and `PullRequestBody` parses the resulting body back to one release with the right version and the full notes.

@@ -410,8 +410,15 @@ def test_release_please_starts_the_chain_and_only_publish_jobs_get_publish_permi
     # Publishing starts from the release Release Please created, or from a dispatched tag.
     assert "release_created == 'true'" in jobs["plan"]["if"]
     assert "workflow_dispatch" in jobs["plan"]["if"]
+    # `release_please` is skipped on a dispatch, and a skipped ancestor skips every job after it
+    # unless the job's own `if` names each direct need.
     for name in ("build", "build_arm64", "publish_ghcr", "publish_pypi"):
-        assert "plan" in jobs[name]["needs"]
+        needs = jobs[name]["needs"]
+        needs = needs if isinstance(needs, list) else [needs]
+        assert "plan" in needs
+        assert "!cancelled()" in jobs[name]["if"]
+        for need in needs:
+            assert f"needs.{need}.result == 'success'" in jobs[name]["if"], (name, need)
     # A release in flight is never cancelled.
     assert "concurrency" not in spec
     assert jobs["release_please"]["concurrency"]["cancel-in-progress"] == "false"
