@@ -634,15 +634,22 @@ def test_the_failure_is_the_failing_step_not_the_cleanup_after_it() -> None:
     )
 
 
-def test_a_failure_with_no_error_text_starts_at_the_error_mark() -> None:
+def test_a_failure_with_no_error_text_shows_the_steps_own_output_before_the_error_mark() -> None:
     log = actions_log(
         [("make build", ["compiling", "linking"])], error_at="Process completed with exit code 2."
     )
     failure = locate_failure(log)
     assert failure is not None
     assert failure.step == "Run make build"
-    assert log_lines(log)[failure.line] == "##[error]Process completed with exit code 2."
-    assert log_excerpt(log).splitlines()[0] == "##[error]Process completed with exit code 2."
+    assert log_lines(log)[failure.line] == "compiling"
+    assert log_excerpt(log).splitlines() == ["compiling", "linking"]
+
+
+def test_an_error_mark_that_says_more_than_the_exit_status_is_the_failure() -> None:
+    log = actions_log([("node build.js", ["compiling"])], error_at="Cannot find module 'left-pad'")
+    failure = locate_failure(log)
+    assert failure is not None
+    assert log_lines(log)[failure.line] == "##[error]Cannot find module 'left-pad'"
 
 
 def test_a_log_without_markers_has_no_failure_and_skips_the_cleanup_in_its_excerpt() -> None:
@@ -812,11 +819,8 @@ def test_the_excerpt_stops_at_the_cleanup_even_when_the_error_is_the_last_line()
         [("tool check", ["checking", "Found 3 errors."])],
         error_at="Process completed with exit code 1.",
     )
-    assert log_excerpt(log).splitlines() == [
-        "Found 3 errors.",
-        "##[error]Process completed with exit code 1.",
-    ]
-    bare = actions_log([("make", ["ok"])], error_at="Process completed with exit code 2.")
+    assert log_excerpt(log) == "Found 3 errors."
+    bare = actions_log([("make", [])], error_at="Process completed with exit code 2.")
     assert log_excerpt(bare) == "##[error]Process completed with exit code 2."
     assert log_excerpt("Post job cleanup.\n[command]git config") == ""
 

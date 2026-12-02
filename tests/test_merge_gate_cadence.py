@@ -59,6 +59,7 @@ class Observer:
         self.delays: list[float] = []
         self.cycles = 0
         self.recorded: list[float | None] = []  # the period the gate was told, at each sleep
+        self.in_progress: list[bool] = []  # whether a cycle was still marked in progress
         self.stop_after = 0
         self.finished = asyncio.Event()
         self.release = asyncio.Event()
@@ -84,7 +85,8 @@ class Observer:
         told = await self.ledger.github_resource(
             self.ledger.github_repository or "", POLL_CYCLE, ""
         )
-        self.recorded.append(told.attributes["period"] if told is not None else None)
+        self.recorded.append(told.attributes.get("period") if told is not None else None)
+        self.in_progress.append(told is not None and "began" in told.attributes)
         await self.judge()
         remaining = delay
         while remaining > 0:
@@ -361,6 +363,7 @@ async def test_a_cooldown_begun_by_the_detail_pass_is_waited_out_after_it(
     # Not the 15 s rest of a 70 s pass: the loop must not wake into the cooldown and skip a poll.
     assert observer.delays[0] >= POLL
     assert observer.recorded[0] is None  # a cooldown says nothing about how long a cycle takes
+    assert observer.in_progress[0] is False  # and the cycle is no longer in progress
 
 
 async def test_a_cycle_slower_than_the_window_does_not_flip_the_verdict(
@@ -372,6 +375,34 @@ async def test_a_cycle_slower_than_the_window_does_not_flip_the_verdict(
     # the 120 s window, as on a repository with 35 to 50 checks per pull request.
     observer = slow_github(monkeypatch, repository, clock, 2.0)
     await run_cycles(tmp_path, observer, 6)
+    assert observer.in_progress == [False] * 6  # no cycle is left marked in progress
     assert max(observer.delays) <= POLL  # the loop already holds the cadence
     # The first cycle has no measure to go by; after it the gate holds one answer.
     assert observer.after_first_cycle() == {"checks_pending"}
+
+
+def first_cycle_codes(observer: Observer) -> list[str]:
+    return [
+        code for code, cycle in zip(observer.codes, observer.cycle_of, strict=True) if cycle < 1
+    ]
+
+
+async def test_the_gate_is_steady_through_the_first_cycle_before_any_period_is_measured(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    # A cold start: the ledger holds no poll_cycle measure, and the first cycle takes about 280 s
+    # against a 120 s window, so the gate may only go by how long the cycle in progress has run.
+    # Before the first detail pass publishes the PR's CI evidence an unavailable or unreadable
+    # refusal is correct; once it has, the answer is checks_pending and never stale.
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+    await run_cycles(tmp_path, observer, 1)
+    assert observer.ledger is not None
+    first = first_cycle_codes(observer)
+    assert len(first) > 3
+    assert not {"pr_stale", "checks_stale"} & set(first), first
+    published = first.index("checks_pending")  # the evidence is there from this judgment on
+    assert set(first[published:]) == {"checks_pending"}, first
+    # The cycle's own measure replaces the lower bound and removes the mark of a cycle in progress.
+    assert observer.in_progress == [False]

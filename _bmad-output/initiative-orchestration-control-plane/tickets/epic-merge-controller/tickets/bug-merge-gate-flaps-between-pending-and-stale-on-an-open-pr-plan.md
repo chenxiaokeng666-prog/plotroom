@@ -77,3 +77,19 @@ The frozen Intent above held the gate's window fixed and rejected deriving it fr
 - Low, accepted. Tests that would pass without the fix (the cap and the polling-stops cases) are negative guards beside the reproduction that fails on the baseline.
 - Medium, patched (Kody). A new measured period changes what the merge controller may conclude from evidence it already holds, so the poller now marks every open pull request for reconciliation in the same transaction that saves the record, when the period changes (the walk span changes every cycle and does not).
 - Low, patched (Kody). The docs presented the 15-minute cap as an absolute maximum; it limits only the automatic widening.
+
+## Reopened again: the live trial of 0.2.2 (2026-12-02), ticket 29 (#326)
+
+The first cycle after a start had no measured period, so the configured window applied and the gate flapped for about three minutes (first cycle 189 s) before the measure landed. Fixed in the same PR as the red-main log fixes; the ticket is `bug-merge-gate-flaps-until-the-first-polling-cycle-is-measured` (filed in the ticket tree by #327).
+
+**Fix.** The poller records `began` in the `poll_cycle` resource when a cycle starts and removes it when the cycle ends (a cooldown or a failed poll also ends it without a measure); the measured `period` and `walk_span` stay as they were. `widen_for_cycle(snapshot, policy, now)` uses the time since `began` as the period when none is measured: the cycle in progress has lasted at least that long. The window stops growing at the 15-minute cap, so a poller that stopped mid-cycle still turns stale (within the cap; a stopped poller cannot be told apart from a slow first cycle sooner). A measured period always wins, so a restart that finds an earlier process's measure behaves as before.
+
+**Verification.** `tests/test_merge_gate_cadence.py::test_the_gate_is_steady_through_the_first_cycle_before_any_period_is_measured` (fails on the 0.2.2 code: `checks_stale`/`pr_stale` during the first cycle) and the cooldown test's check that no cycle is left marked in progress; `tests/test_merge_gate_window.py` (the lower bound, the cap, a measure wins, bad marks, `main_ci` through a slow first cycle and a stopped poller).
+
+**Review Triage (ticket 29, quick lens).**
+- medium, patched: the mark was written every cycle, an extra writer transaction each; it is written only while this process has measured no cycle.
+- medium, patched: the lower bound also widened the pull request row window 62-fold; it now widens only the evidence window (the first poll of a process is a full walk); asserted in `test_a_cycle_in_progress_stretches_the_window_until_one_is_measured`.
+- medium, accepted and documented: a mark left by a killed poller holds the window at the cap until the next cycle writes its own; evidence still goes stale at the cap.
+- low, accepted: a measured period beats the mark, so one unusually long cycle after a measure (the full walk) is not covered; `max(period, elapsed)` would cover it and is a follow-up if a trial shows it.
+- Medium, patched (Kody). A window of twice the elapsed time grew faster than evidence aged, so evidence stale at the start of the cycle could turn fresh again. The cold-start window is now the configured window plus the elapsed time, capped, so the cutoff stays where it was at the start; `test_evidence_does_not_turn_fresh_again_while_the_first_cycle_runs`. This supersedes the "twice the lower bound" wording above.
+- Medium, patched (Copilot). With a short `poll_seconds` the pull request row window was shorter than the widened evidence window; it is floored at that window (no multiplier).
