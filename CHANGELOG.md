@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3 (2026-12-02)
+
+## What's Changed
+* docs: file the start-up flap from the 0.2.2 trial (#326) by @mgd43b in https://github.com/mgd43b/plotroom/pull/327
+* fix: find the failure in real Actions logs; hold merge_gate steady from start-up by @mgd43b in https://github.com/mgd43b/plotroom/pull/328
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.2...v0.2.3
+
 ## 0.2.2 (2026-12-02)
 
 ## What's Changed
