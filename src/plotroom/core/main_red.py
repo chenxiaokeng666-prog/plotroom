@@ -14,6 +14,7 @@ from plotroom.core.github_projection import GitHubRecord, GitHubResource
 from plotroom.core.job_failure import Failure, locate_failure, log_lines
 from plotroom.core.merge_flakes import FAILURES
 from plotroom.core.merge_gate import (
+    POLL_CYCLE,
     GatePolicy,
     GateSnapshot,
     MainVerdict,
@@ -108,7 +109,13 @@ async def decide_main(
 ) -> tuple[MainVerdict, frozenset[tuple[str, int]]]:
     """The merge gate's main verdict, and the failed checks the flake rules proved flakes."""
     flakes = await read_main_flakes(uow, repository, main_ci)
-    snapshot = GateSnapshot(None, None, main_ci=main_ci, main_flakes=flakes)
+    snapshot = GateSnapshot(
+        None,
+        None,
+        main_ci=main_ci,
+        main_flakes=flakes,
+        poll_cycle=await uow.github_resource(repository, POLL_CYCLE, ""),
+    )
     return determine_main_verdict(snapshot, policy, uow.now()), flakes
 
 

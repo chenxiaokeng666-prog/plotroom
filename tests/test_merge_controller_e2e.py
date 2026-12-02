@@ -424,6 +424,7 @@ async def running_daemon(
     *,
     kodus_review: KodusReviewPolicy | None = None,
     max_age: timedelta = timedelta(minutes=2),
+    pull_max_age: timedelta | None = None,
     clock: FixedClock | None = None,
     poll_seconds: int = 60,
 ) -> AsyncGenerator[tuple[Daemon, Client, Client, Client]]:
@@ -448,6 +449,7 @@ async def running_daemon(
                     2,
                     ignore_checks=("check-2",),
                     max_age=max_age,
+                    pull_max_age=pull_max_age,
                     ci_workflow=WORKFLOW,
                     fix_label=FIX_LABEL,
                     skip_label="skip-merge",

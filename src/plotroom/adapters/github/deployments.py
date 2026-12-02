@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections import Counter
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,27 @@ _READ_ERRORS = (
     TypeError,
     OverflowError,
 )
+
+
+class _Rejects:
+    """The rows a poll could not use, by kind and reason, so each is logged once per poll."""
+
+    def __init__(self) -> None:
+        self._counts: Counter[tuple[str, str]] = Counter()
+
+    def add(self, kind: str, exc: Exception) -> None:
+        # Validators raise fixed messages; a missing field is named by its key, never its value.
+        reason = (
+            f"missing field {exc.args[0]}" if isinstance(exc, KeyError) and exc.args else str(exc)
+        )
+        self._counts[kind, reason or type(exc).__name__] += 1
+
+    def report(self, extra: dict[str, str]) -> None:
+        for (kind, reason), count in self._counts.items():
+            log.warning(
+                "GitHub %s was invalid: %s (%d this poll)", kind, reason, count, extra=extra
+            )
+        self._counts.clear()
 
 
 async def poll_deployments(
@@ -70,19 +92,31 @@ async def poll_deployments(
     queued = rows(json.loads(pending_cursor.watermark)) if pending_cursor else []
     pending = {number(row["id"]): row for row in queued}
     scanned: set[int] = set()
+    rejected: set[int] = set()  # deployments a slice already counted as invalid
+    rejects = _Rejects()
     candidates = [*newest[:_HEAD_DEPLOYMENTS], *queued[:_PENDING_BATCH], *current[offset:end]]
     try:
         for row in candidates:
             try:
                 deployment_id = number(row["id"])
-            except _READ_ERRORS:
-                log.warning("GitHub deployment row was invalid", extra=extra)
+            except _READ_ERRORS as exc:
+                rejects.add("deployment row", exc)
+                continue
+            if deployment_id in rejected:
+                continue  # the newest slice and the sweep can both carry one row
+            try:
+                validate_report_sha(string(row["sha"]))  # a bad one would fail every status read
+            except _READ_ERRORS as exc:
+                rejected.add(deployment_id)
+                rejects.add("deployment row", exc)
                 continue
             if deployment_id in scanned:
                 continue
             scanned.add(deployment_id)
             try:
-                follow = await _poll_statuses(ledger, api, client, token, row, deployment_id, as_of)
+                follow = await _poll_statuses(
+                    ledger, api, client, token, row, deployment_id, as_of, rejects
+                )
             except GitHubRateLimited:
                 raise
             except _READ_ERRORS:
@@ -92,6 +126,7 @@ async def poll_deployments(
             if follow is not None:
                 pending[deployment_id] = follow
     finally:
+        rejects.report(extra)
         remaining = list(pending.values())[-_PENDING_LIMIT:]
         if remaining != queued:
             progress = FetchCursor(
@@ -119,6 +154,7 @@ async def _poll_statuses(
     deployment: Row,
     identifier: int,
     as_of: str,
+    rejects: _Rejects,
 ) -> Row | None:
     resource = f"deployment_statuses/{identifier}"
     path = f"/deployments/{identifier}/statuses"
@@ -152,10 +188,8 @@ async def _poll_statuses(
         for row in statuses:
             try:
                 events.append(_status_event(api.repository, deployment, identifier, sha, obj(row)))
-            except KeyError, ValueError, TypeError, OverflowError:
-                log.warning(
-                    "GitHub deployment status row was invalid", extra={"project": ledger.project_id}
-                )
+            except (KeyError, ValueError, TypeError, OverflowError) as exc:
+                rejects.add("deployment status row", exc)
         return events
 
     latest = valid_events(recent)

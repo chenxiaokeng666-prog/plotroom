@@ -144,13 +144,30 @@ two terminal PRs awaiting enrichment. The gate refuses while the known open
 population exceeds 17, and both groups continue rotating by their last
 attempt. The poller counts a cycle's own work against the polling interval: after the
 pull request list poll and the details pass it waits what is left of the interval, and never
-less than a quarter of it. Each required observation is refreshed once per cycle, so with
-steady cycles it stays within its two-interval age limit as long as a whole cycle finishes within
-1.75 intervals (105 seconds at the default 60). A cycle longer than that is logged as a warning,
-and `merge_gate` refuses on stale evidence until cycles fit again. A cycle much longer than its
-predecessor, such as the full pull request walk every 60th poll, or a rate-limit cooldown, can
-still age evidence past the limit. When
-configured, optional Kodus review reads also have their own time budget.
+less than a quarter of it. Each required observation is refreshed once per cycle, so its age
+just before the refresh is the cycle's period, the longer of `poll_seconds` and the cycle plus
+that quarter.
+
+**Large repositories.** The gate accepts evidence for twice `poll_seconds` (120 seconds at the
+default 60). On a repository whose cycle takes longer than that, such as one with dozens of checks
+per pull request, no `poll_seconds` setting is needed: the poller records its measured period,
+and the gate accepts evidence for twice the longest of the last five periods (a cycle of 280
+seconds gives about ten minutes). The window never shrinks below twice `poll_seconds`, and it
+stops growing at 15 minutes (the cap limits only this automatic widening: a longer window that
+`poll_seconds` itself gives, twice 600 seconds for example, is kept). Evidence older than the window still refuses, so a stopped poller
+makes `merge_gate` answer `pr_stale` or `checks_stale` within that window. A period that does not
+fit even the 15-minute window leaves `merge_gate` refusing until cycles are shorter. The first
+cycle after a start, a cycle much longer than its predecessors (the full pull request walk every
+60th poll), and a rate-limit cooldown can still age evidence past the window once; a cooldown is
+never counted as a cycle's period. A forward clock step or a paused process counts as a slow cycle, so the window can sit at its cap for the next five cycles. A pull request row that no recent change touched is refreshed
+only by the full walk, so its window is the longer of 62 periods and the time the poller has seen
+between full walks, so a return to fast cycles does not strand it.
+
+A cycle longer than the configured window is logged as a warning at most once every 10 minutes,
+with how many cycles overran and the longest. The warning says whether the window stretched to
+fit or the cycle is too slow even for the 15-minute cap.
+
+When configured, optional Kodus review reads also have their own time budget.
 GitHub rate limits stop the pass and suppress reads during cooldown. Completed
 attempts retain their place in the rotation. A repeatedly interrupted pass can
 delay either group's remaining work, including terminal enrichment.
