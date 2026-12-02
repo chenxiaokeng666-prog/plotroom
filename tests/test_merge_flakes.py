@@ -27,6 +27,7 @@ from plotroom.core.merge_flakes import (
     record_pull_flakes,
     record_same_head,
 )
+from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.unit_of_work import UnitOfWork
 from test_github_details import API, FIRST, LATER, MAIN_SHA, NOW, REPO, Fixture, status
 
@@ -470,6 +471,74 @@ async def test_same_head_pass_keeps_its_candidates_on_a_workflow_path(path: str)
     assert (candidate.fields["pattern"], candidate.fields["path"]) == ("same_head_pass", path)
 
 
+@pytest.mark.parametrize("annotated", [True, False])
+@pytest.mark.parametrize(
+    ("ignored", "opens"), [(("test",), False), (("other", "Test"), True), ((), True)]
+)
+async def test_same_head_pass_honors_ignore_checks(
+    annotated: bool, ignored: tuple[str, ...], opens: bool
+) -> None:
+    failure, success = _failure_and_success("tests/test_x.py", success_sha=FIRST)
+    if not annotated:
+        # A check-level candidate: the failure carries no annotations, only a run link.
+        failure = replace(failure, details={**failure.details, "annotations": [], "run_url": "u"})
+        success = replace(success, details={**success.details, "junit_miss_remaining": 4})
+    checks = GitHubResource(
+        (success,),
+        attributes={
+            "prior_failures": {failure.key: {"fields": failure.fields, "details": failure.details}}
+        },
+    )
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_same_head(uow, REPO, checks, ignored_checks=ignored)
+    assert bool(uow.append.await_count) is opens
+
+
+@pytest.mark.parametrize(
+    ("ignored", "expected"),
+    [
+        (("same-head",), {103, 104}),  # a named job opens no candidate of either kind
+        (("outside-files",), {101, 104}),  # an unnamed job that retried on its head still opens
+        (("unrelated",), {101, 103, 104}),
+        ((), {101, 103, 104}),
+    ],
+)
+async def test_the_poller_applies_ignore_checks_to_same_head_candidates(
+    tmp_path: Path, ignored: tuple[str, ...], expected: set[int]
+) -> None:
+    fixture = FlakeFixture()
+    clock = FixedClock()
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(
+        store,
+        build_catalog(github_repository=REPO),
+        clock,
+        github_repository=REPO,
+        merge_gate_policy=GatePolicy(ignore_checks=ignored),
+    )
+    ledger.start()
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+            await GitHubPoller(
+                ledger, clock, REPO, credential, PullRequestFetcher(API, REPO), 1
+            ).poll(client)
+            details = GitHubDetailPoller(ledger, clock, GitHubReadClient(API, REPO), credential)
+            await details.poll(client)
+            fixture.step = 1  # the job named "same-head" fails, then passes on the same head
+            await details.poll(client)
+        events = await store.events_after(0)
+        assert {
+            event.fields["check_id"] for event in events if event.kind == FLAKE_EVENT
+        } == expected
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
 @pytest.mark.parametrize(
     ("path", "opens"), [("tests/test_x.py", True), (".github/workflows/ci.yml", False)]
 )
@@ -486,6 +555,39 @@ async def test_main_unchanged_test_pass_ignores_only_workflow_paths(path: str, o
         assert candidate.fields["path"] == path
     else:
         uow.append.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("ignored", "kinds"),
+    [
+        (("test",), [MAIN_FLAKE_EVENT]),  # no candidate, but main's failure is still proven flaky
+        (("other",), [FLAKE_EVENT, MAIN_FLAKE_EVENT]),
+        ((), [FLAKE_EVENT, MAIN_FLAKE_EVENT]),
+    ],
+)
+async def test_main_history_same_head_retry_honors_ignore_checks(
+    ignored: tuple[str, ...], kinds: list[str]
+) -> None:
+    failure, success = _failure_and_success("tests/test_x.py", success_sha=FIRST)
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    pair = MainPair(failure, success, require_test_pass=True)
+    await record_main_flakes(uow, REPO, pair, None, ignored_checks=ignored)
+    assert [call.args[0].kind for call in uow.append.await_args_list] == kinds
+
+
+async def test_a_named_job_still_opens_a_candidate_across_main_commits() -> None:
+    failure, success = _failure_and_success("tests/test_x.py", success_sha=MAIN_SHA)
+    comparison = GitHubResource((), attributes={"paths": ["src/app.py"]})
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_main_flakes(
+        uow, REPO, MainPair(failure, success), comparison, ignored_checks=("test",)
+    )
+    candidate = uow.append.await_args_list[0].args[0]
+    assert candidate.fields["pattern"] == "main_unchanged_test_pass"
 
 
 SAME_HEAD_RECOVERIES: list[tuple[bool, tuple[dict[str, Any], ...], int | None]] = [

@@ -142,11 +142,15 @@ repository, use the verdict and pinned command for a human or clerk to act on.
 Each polling pass refreshes details for up to 17 complete open PRs and up to
 two terminal PRs awaiting enrichment. The gate refuses while the known open
 population exceeds 17, and both groups continue rotating by their last
-attempt. The poller sleeps for the configured interval after each pass.
-To keep every required observation within its two-interval age limit in the
-worst case, each healthy pass must finish within half the configured polling
-interval. Longer delays can still expire evidence. When configured, optional
-Kodus review reads also have their own time budget.
+attempt. The poller counts a cycle's own work against the polling interval: after the
+pull request list poll and the details pass it waits what is left of the interval, and never
+less than a quarter of it. Each required observation is refreshed once per cycle, so with
+steady cycles it stays within its two-interval age limit as long as a whole cycle finishes within
+1.75 intervals (105 seconds at the default 60). A cycle longer than that is logged as a warning,
+and `merge_gate` refuses on stale evidence until cycles fit again. A cycle much longer than its
+predecessor, such as the full pull request walk every 60th poll, or a rate-limit cooldown, can
+still age evidence past the limit. When
+configured, optional Kodus review reads also have their own time budget.
 GitHub rate limits stop the pass and suppress reads during cooldown. Completed
 attempts retain their place in the rotation. A repeatedly interrupted pass can
 delay either group's remaining work, including terminal enrichment.
@@ -228,8 +232,8 @@ job; see [auto-merge and the Merge gate](auto-merge.md).
 A failed check becomes a flake candidate, an item for the clerk, in three ways:
 
 - **Fail, then pass on the same head** (`same_head_pass`). The check failed, and a later attempt
-  on the same head passed. This ignores `ignore_checks`, because the retry proved the failure
-  flaky. A policy job that fails and then passes on its own retry shows up this way.
+  on the same head passed. A check named in `ignore_checks` opens no such candidate, so a policy
+  job that a workflow re-runs on the same head after main turns green stays out of the queue.
 - **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a
   file the PR does not change. An annotation whose path is under `.github/` is never a candidate,
   with no setting. Naming the check in `ignore_checks` keeps all of that check's candidates on the
@@ -239,7 +243,8 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   passed on a later one and that the earlier change did not touch. An annotation under `.github/`
   is never a candidate here either; `ignore_checks` is not consulted.
 
-To keep a policy job's failures on a PR out of the candidates, name the job as GitHub lists it:
+To keep a policy job's failures on a PR, and its same-head retries, out of the candidates, name the
+job as GitHub lists it:
 
 ```toml
 [projects.example.github]
@@ -248,8 +253,9 @@ ignore_checks = ["Policy check"]
 ```
 
 An ignored check still holds the merge gate while pending, and `ignore_checks` also keeps a
-failing check from refusing the gate. When a policy job still appears as a candidate, read its
-`pattern`: `same_head_pass` means it passed on a retry, which no setting changes.
+failing check from refusing the gate. When a policy job still appears as a candidate, check that
+the name matches the job as GitHub lists it exactly, and read its `pattern`: only
+`main_unchanged_test_pass` does not consult `ignore_checks`.
 
 ## Lane briefs
 

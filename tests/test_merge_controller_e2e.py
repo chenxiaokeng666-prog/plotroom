@@ -171,6 +171,7 @@ class Repository:
     cadence_threads: dict[int, list[Row]] = field(default_factory=dict[int, list[Row]])
     thread_reads: list[int] = field(default_factory=list[int])
     request_clock: FixedClock | None = None
+    request_latency: float = 0.006  # seconds of the test clock each request takes
     request_count: int = 0
     last_head_rate_limit: int | None = None
     cycles: asyncio.Queue[tuple[asyncio.Future[None], bool]] = field(
@@ -207,7 +208,7 @@ class Repository:
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.request_count += 1
         if self.request_clock is not None:
-            self.request_clock.advance(0.006)
+            self.request_clock.advance(self.request_latency)
         assert str(request.url.copy_with(path="", query=None)).rstrip("/") == API
         assert request.headers["authorization"] == "Bearer fixture"
         if request.url.path == "/graphql":

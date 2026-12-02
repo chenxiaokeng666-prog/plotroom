@@ -31,7 +31,13 @@ from plotroom.ports.clock import Clock
 log = logging.getLogger("plotroom.github")
 RECONCILE_EVERY = 60
 POLL_OVERLAP = timedelta(minutes=5)
+FRESHNESS_INTERVALS = 2  # the merge gate's evidence window, in polling intervals
+REST_DIVISOR = 4  # a cycle always rests at least this fraction of the interval
 GITHUB_API = "https://api.github.com"
+
+
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 class GitHubUnavailable(Exception):
@@ -363,11 +369,7 @@ class GitHubPoller:
             await self._ledger.clear_github_pull_backfill(self._repo)
             self._marker_swept = True
         retry = await self._ledger.fetch_retry(self._repo, PULL_REQUESTS)
-        detail_retry = await self._ledger.fetch_retry(self._repo, DETAILS)
-        self._retry_at = max(
-            (datetime.fromisoformat(row.until) for row in (retry, detail_retry) if row),
-            default=None,
-        )
+        self._retry_at = await self._cooldown_until()
         if self._retry_at is not None and self._clock.now() < self._retry_at:
             await self._ledger.set_github_error("GitHub rate limit reached")
             return False
@@ -389,6 +391,13 @@ class GitHubPoller:
         if not full:
             return await self._poll_incremental(client, baseline, mark, retry)
         return await self._walk(client, baseline, mark, retry)
+
+    async def _cooldown_until(self) -> datetime | None:
+        retries = (
+            await self._ledger.fetch_retry(self._repo, PULL_REQUESTS),
+            await self._ledger.fetch_retry(self._repo, DETAILS),
+        )
+        return max((datetime.fromisoformat(row.until) for row in retries if row), default=None)
 
     async def _poll_incremental(
         self,
@@ -486,12 +495,38 @@ class GitHubPoller:
         self, after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None
     ) -> None:
         async with repository_client(self._credential) as client:
+            overran = False
             while True:
+                began = self._clock.now()
                 committed = await self.poll(client)
                 if committed and after_pull is not None:
                     await after_pull(client)
+                # A wall clock stepped back during the cycle must not lengthen the wait.
+                took = max(0.0, (self._clock.now() - began).total_seconds())
                 if self._retry_at is None:
-                    delay = self._seconds
+                    # The detail pass can start a cooldown after the list poll read its own.
+                    until = await self._cooldown_until()
+                    if until is not None and until > self._clock.now():
+                        self._retry_at = until
+                # The merge gate trusts evidence for FRESHNESS_INTERVALS intervals (the config)
+                # and each cycle refreshes it once, so a cycle longer than the window less its
+                # rest leaves the gate stale just before the next refresh.
+                limit = (FRESHNESS_INTERVALS - 1 / REST_DIVISOR) * self._seconds
+                if (took > limit) != overran:
+                    overran = not overran
+                    if overran:
+                        log.warning(
+                            "A GitHub polling cycle took %d s, too long for the merge gate's "
+                            "%d s freshness window; merge_gate refuses stale evidence until "
+                            "a cycle fits inside it",
+                            took,
+                            FRESHNESS_INTERVALS * self._seconds,
+                            extra={"project": self._ledger.project_id},
+                        )
+                if self._retry_at is None:
+                    # Count the cycle's own work against the interval, so a slow detail pass
+                    # does not stretch the cadence; the rest keeps a slow cycle from spinning.
+                    delay = max(self._seconds - took, self._seconds / REST_DIVISOR)
                 else:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
-                await asyncio.sleep(delay)
+                await _sleep(delay)

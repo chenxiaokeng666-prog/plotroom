@@ -243,11 +243,20 @@ async def _record_candidates(
             await uow.raise_item(FLAKE_CANDIDATE, identity, "clerk", {**fields, "excerpt": excerpt})
 
 
-async def record_same_head(uow: UnitOfWork, repository: str, checks: GitHubResource) -> None:
+async def record_same_head(
+    uow: UnitOfWork,
+    repository: str,
+    checks: GitHubResource,
+    *,
+    ignored_checks: Iterable[str] = (),
+) -> None:
     if not checks.complete:
         return
+    ignored = frozenset(ignored_checks)
     successes = [check for check in checks.records if _is_success(check)]
     for failure in prior_check_failures(checks):
+        if failure.fields["name"] in ignored:
+            continue
         require_test_pass = _same_head_requires_test_pass(failure, successes)
         for success in successes:
             if not same_head_recovery(failure, success):
@@ -407,7 +416,12 @@ def main_pairs(
 
 
 async def record_main_flakes(
-    uow: UnitOfWork, repository: str, pair: MainPair, comparison: GitHubResource | None
+    uow: UnitOfWork,
+    repository: str,
+    pair: MainPair,
+    comparison: GitHubResource | None,
+    *,
+    ignored_checks: Iterable[str] = (),
 ) -> None:
     paths: set[str] | None = None
     if pair.base != pair.head:
@@ -420,6 +434,9 @@ async def record_main_flakes(
         changed_paths=paths,
         require_test_pass=pair.require_test_pass,
     )
+    if pair.base == pair.head and pair.failure.fields["name"] in frozenset(ignored_checks):
+        # A named job's same-head retry opens no candidate, but still proves the main failure flaky.
+        candidates = ()
     await _record_candidates(uow, repository, candidates)
     if fully_proven:
         check_id = pair.failure.fields["id"]
