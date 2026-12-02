@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,13 +27,21 @@ from plotroom.core.github import (
     PullBackfill,
     valid_git_sha,
 )
+from plotroom.core.github_projection import GitHubResource
 from plotroom.core.ledger import Ledger
+from plotroom.core.merge_gate import (
+    FRESHNESS_INTERVALS,
+    MAX_WINDOW,
+    POLL_CYCLE,
+    RECONCILE_EVERY,
+    evidence_window,
+)
 from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
-RECONCILE_EVERY = 60
 POLL_OVERLAP = timedelta(minutes=5)
-FRESHNESS_INTERVALS = 2  # the merge gate's evidence window, in polling intervals
+PERIODS_KEPT = 5  # recent cycles the measured period is the longest of
+OVERRUN_REPORT_EVERY = timedelta(minutes=10)
 REST_DIVISOR = 4  # a cycle always rests at least this fraction of the interval
 GITHUB_API = "https://api.github.com"
 
@@ -362,6 +372,12 @@ class GitHubPoller:
         self._retry_at: datetime | None = None
         self._marker_swept = False
         self._reconciled = False  # a full walk has finished since this process started
+        self._periods: deque[float] = deque(maxlen=PERIODS_KEPT)  # recent seconds per cycle
+        self._recorded: int | None = None  # the period the merge gate was last told, in seconds
+        self._overruns = 0  # cycles past the window since the last report
+        self._slowest = 0.0
+        self._overrun_began: datetime | None = None
+        self._reported: datetime | None = None
 
     async def poll(self, client: httpx.AsyncClient) -> bool:
         if not self._marker_swept:
@@ -495,7 +511,6 @@ class GitHubPoller:
         self, after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None
     ) -> None:
         async with repository_client(self._credential) as client:
-            overran = False
             while True:
                 began = self._clock.now()
                 committed = await self.poll(client)
@@ -508,25 +523,62 @@ class GitHubPoller:
                     until = await self._cooldown_until()
                     if until is not None and until > self._clock.now():
                         self._retry_at = until
-                # The merge gate trusts evidence for FRESHNESS_INTERVALS intervals (the config)
-                # and each cycle refreshes it once, so a cycle longer than the window less its
-                # rest leaves the gate stale just before the next refresh.
-                limit = (FRESHNESS_INTERVALS - 1 / REST_DIVISOR) * self._seconds
-                if (took > limit) != overran:
-                    overran = not overran
-                    if overran:
-                        log.warning(
-                            "A GitHub polling cycle took %d s, too long for the merge gate's "
-                            "%d s freshness window; merge_gate refuses stale evidence until "
-                            "a cycle fits inside it",
-                            took,
-                            FRESHNESS_INTERVALS * self._seconds,
-                            extra={"project": self._ledger.project_id},
-                        )
                 if self._retry_at is None:
                     # Count the cycle's own work against the interval, so a slow detail pass
                     # does not stretch the cadence; the rest keeps a slow cycle from spinning.
                     delay = max(self._seconds - took, self._seconds / REST_DIVISOR)
+                    if committed:
+                        # A cooldown or a failed poll says nothing about how long a cycle takes.
+                        await self._note_cycle(took, took + delay)
                 else:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
                 await _sleep(delay)
+
+    async def _note_cycle(self, took: float, period: float) -> None:
+        """Tell the merge gate how often evidence is refreshed, and say when that is too slow.
+
+        Each input is refreshed once a cycle, so its age just before the refresh is the period.
+        The gate widens its evidence window to fit the longest of the last few periods, so one
+        fast cycle does not shrink it again.
+        """
+        self._periods.append(period)
+        longest = max(self._periods)
+        if math.ceil(longest) != self._recorded:
+            self._recorded = math.ceil(longest)
+            as_of = format_time(self._clock.now())
+            resource = GitHubResource((), attributes={"period": self._recorded}, as_of=as_of)
+            await self._ledger.run(
+                "system", lambda uow: uow.save_github_resource(self._repo, POLL_CYCLE, "", resource)
+            )
+        configured = timedelta(seconds=FRESHNESS_INTERVALS * self._seconds)
+        if took <= configured.total_seconds() - self._seconds / REST_DIVISOR:
+            return
+        # The cycle outlasts the window the gate would have without the measure.
+        now = self._clock.now()
+        if self._overrun_began is None:
+            self._overrun_began = now
+        self._overruns += 1
+        self._slowest = max(self._slowest, took)
+        if self._reported is not None and now - self._reported < OVERRUN_REPORT_EVERY:
+            return
+        window = evidence_window(configured, longest)
+        over_cap = took + self._seconds / REST_DIVISOR > window.total_seconds()
+        minutes = max(1, round((now - self._overrun_began).total_seconds() / 60))
+        log.warning(
+            "%d GitHub polling cycles in the last %d min took up to %d s, longer than the "
+            "merge gate's %d s freshness window; %s",
+            self._overruns,
+            minutes,
+            self._slowest,
+            configured.total_seconds(),
+            f"even the stretched {window.total_seconds():.0f} s window (the cap is "
+            f"{MAX_WINDOW.total_seconds():.0f} s) is too short, so merge_gate refuses stale "
+            "evidence until a cycle fits inside it"
+            if over_cap
+            else f"the window stretches to {window.total_seconds():.0f} s to fit",
+            extra={"project": self._ledger.project_id},
+        )
+        self._reported = now
+        self._overrun_began = None
+        self._overruns = 0
+        self._slowest = 0.0

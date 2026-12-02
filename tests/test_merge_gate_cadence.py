@@ -23,6 +23,7 @@ from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.core.events import format_time
 from plotroom.core.github import DETAILS, FetchRetry, PullRequest
 from plotroom.core.ledger import Ledger
+from plotroom.core.merge_gate import POLL_CYCLE
 from test_merge_controller_e2e import (
     LATER,
     Pull,
@@ -52,8 +53,11 @@ class Observer:
         self.clock = clock
         self.ledger: Ledger | None = None
         self.codes: list[str] = []
+        self.reasons: list[tuple[str, ...]] = []  # every reason code of every judgment
+        self.cycle_of: list[int] = []  # the cycle each judgment was made in
         self.delays: list[float] = []
         self.cycles = 0
+        self.recorded: list[float | None] = []  # the period the gate was told, at each sleep
         self.stop_after = 0
         self.finished = asyncio.Event()
         self.release = asyncio.Event()
@@ -63,12 +67,23 @@ class Observer:
         verdict = await self.ledger.merge_gate("clerk", TARGET)
         code = verdict.reasons[0].code if verdict.reasons else verdict.verdict
         self.codes.append(code)
+        self.reasons.append(tuple(reason.code for reason in verdict.reasons))
+        self.cycle_of.append(self.cycles)
         return code
+
+    def after_first_cycle(self) -> set[str]:
+        """The codes judged once one full cycle has finished."""
+        return {code for code, cycle in zip(self.codes, self.cycle_of, strict=True) if cycle >= 1}
 
     async def sleep(self, delay: float) -> None:
         """Stand in for the loop's sleep: step the test clock, judging the gate every 10 s."""
         self.delays.append(delay)
         self.cycles += 1
+        assert self.ledger is not None
+        told = await self.ledger.github_resource(
+            self.ledger.github_repository or "", POLL_CYCLE, ""
+        )
+        self.recorded.append(told.attributes["period"] if told is not None else None)
         await self.judge()
         remaining = delay
         while remaining > 0:
@@ -179,7 +194,7 @@ async def test_the_gate_gives_its_final_verdict_when_ci_ends(
         assert observer.codes[-1] == "MERGE"
 
 
-async def test_evidence_older_than_the_window_still_refuses(
+async def test_a_cycle_past_the_cap_still_refuses(
     tmp_path: Path,
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
@@ -187,13 +202,90 @@ async def test_evidence_older_than_the_window_still_refuses(
 ) -> None:
     clock = FixedClock(datetime.fromisoformat(LATER))
     busy_repository(repository)
-    # 1.5 s a request makes a pass of more than three minutes: polling cannot keep up.
-    observer = slow_github(monkeypatch, repository, clock, 1.5)
+    # 8 s a request makes a cycle of more than ten minutes at 60 s: the window can stretch only
+    # to its 15 minute cap, so polling cannot keep up and the gate refuses honestly.
+    observer = slow_github(monkeypatch, repository, clock, 8.0)
     with caplog.at_level(logging.WARNING, logger="plotroom.github"):
         await run_cycles(tmp_path, observer, 3)
-    assert {"pr_stale", "checks_stale"} & set(observer.codes)
+    assert {"pr_stale", "checks_stale"} & observer.after_first_cycle()
     assert min(observer.delays) >= POLL / 4
-    assert any("freshness window" in record.getMessage() for record in caplog.records)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("freshness window" in message and "refuses" in message for message in messages)
+
+
+async def test_evidence_older_than_the_stretched_window_still_refuses(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+
+    async def polling_stops() -> None:
+        assert observer.after_first_cycle() == {"checks_pending"}
+        period = observer.recorded[-1]
+        assert period is not None
+        assert period > 2 * POLL
+        # The poller dies: the stretched window (twice the measured period) runs out.
+        clock.advance(2 * period + 10)
+        assert await observer.judge() in {"pr_stale", "checks_stale"}
+        clock.advance(3600)  # and the pull request row's longer window runs out too
+        assert await observer.judge() in {"pr_stale", "checks_stale"}
+
+    await run_cycles(tmp_path, observer, 4, finish=polling_stops)
+
+
+async def test_one_fast_cycle_does_not_shrink_the_window(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+    observer.stop_after = 3
+    async with running_daemon(tmp_path, clock=clock, poll_seconds=POLL, max_age=WINDOW) as (
+        daemon,
+        *_,
+    ):
+        observer.ledger = daemon.ledgers["epic4"]
+        await asyncio.wait_for(observer.finished.wait(), 60)
+        assert (observer.recorded[-1] or 0) > 2 * POLL
+        # GitHub speeds up. The next cycles are quick, yet the longest of the last few counts.
+        repository.request_latency = 0.006
+        observer.codes.clear()
+        observer.cycle_of.clear()
+        observer.finished.clear()
+        observer.stop_after = observer.cycles + 3
+        observer.release.set()
+        await asyncio.wait_for(observer.finished.wait(), 60)
+        assert (observer.recorded[-1] or 0) > 2 * POLL  # the slow cycles are still remembered
+        assert set(observer.codes) == {"checks_pending"}
+        # Once the slow cycles leave the record, the window returns to the configured one.
+        observer.finished.clear()
+        observer.stop_after = observer.cycles + 4
+        observer.release.set()
+        await asyncio.wait_for(observer.finished.wait(), 60)
+        assert observer.recorded[-1] == POLL
+
+
+async def test_overrunning_cycles_are_reported_at_most_once_per_interval(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+    with caplog.at_level(logging.WARNING, logger="plotroom.github"):
+        await run_cycles(tmp_path, observer, 8)
+    reports = [
+        record.getMessage()
+        for record in caplog.records
+        if "freshness window" in record.getMessage()
+    ]
+    assert 2 <= len(reports) < 8  # each cycle overruns, yet only one report an interval
+    assert all("stretches to" in report for report in reports)  # the window fits: not refusing
+    assert not reports[0].startswith("1 GitHub") or len(reports) > 1
+    assert any(not report.startswith("1 GitHub") for report in reports[1:])  # a count, not one
 
 
 async def test_a_wall_clock_stepped_back_does_not_lengthen_the_wait(
@@ -232,3 +324,18 @@ async def test_a_cooldown_begun_by_the_detail_pass_is_waited_out_after_it(
     await run_cycles(tmp_path, observer, 2)
     # Not the 15 s rest of a 70 s pass: the loop must not wake into the cooldown and skip a poll.
     assert observer.delays[0] >= POLL
+    assert observer.recorded[0] is None  # a cooldown says nothing about how long a cycle takes
+
+
+async def test_a_cycle_slower_than_the_window_does_not_flip_the_verdict(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    # 2 s a request makes a full cycle of about 280 s at the default 60 s poll: more than twice
+    # the 120 s window, as on a repository with 35 to 50 checks per pull request.
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+    await run_cycles(tmp_path, observer, 6)
+    assert max(observer.delays) <= POLL  # the loop already holds the cadence
+    # The first cycle has no measure to go by; after it the gate holds one answer.
+    assert observer.after_first_cycle() == {"checks_pending"}

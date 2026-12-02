@@ -18,9 +18,7 @@ import httpx
 
 from plotroom.adapters.claude_desktop import SESSION_ID
 from plotroom.adapters.github import (
-    FRESHNESS_INTERVALS,
     GITHUB_API,
-    RECONCILE_EVERY,
     github_secret_name,
     is_github_api_url,
 )
@@ -30,7 +28,7 @@ from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import valid_git_sha
 from plotroom.core.kodus_review import KodusReviewPolicy, OpeningHeadAttestation
-from plotroom.core.merge_gate import GatePolicy
+from plotroom.core.merge_gate import FRESHNESS_INTERVALS, RECONCILE_EVERY, GatePolicy
 from plotroom.core.roles import role_family
 from plotroom.core.routing import validate_route_label
 from plotroom.core.run_reports import validate_identity

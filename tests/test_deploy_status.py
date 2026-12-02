@@ -1,5 +1,6 @@
 """Local deployment observations and same-lane reports."""
 
+import logging
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -306,7 +307,12 @@ async def test_every_trigger_fires_for_each_valid_status_on_a_mixed_page(
             warnings = [
                 record.message for record in caplog.records if record.name == "plotroom.github"
             ]
-            assert warnings == ["GitHub deployment status row was invalid"] * 4
+            assert warnings == [
+                "GitHub deployment status row was invalid: expected an object (2 this poll)",
+                "GitHub deployment status row was invalid: unsupported deployment state "
+                "(1 this poll)",
+                "GitHub deployment status row was invalid: expected a string (1 this poll)",
+            ]
             await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
             events = await ledger.events_after(0)
         finally:
@@ -316,6 +322,53 @@ async def test_every_trigger_fires_for_each_valid_status_on_a_mixed_page(
     assert [
         event.fields["trigger_id"] for event in events if event.kind == "core.trigger_fired"
     ] == [trigger.result["id"]] * 2
+
+
+async def test_a_flood_of_invalid_rows_logs_each_kind_once_per_poll(
+    deploy_store: SqliteStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path == "/deployments":
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": 1, "sha": SHA, "environment": "Preview"},
+                    {"id": 2, "sha": SHA, "environment": "Preview"},
+                    {"sha": SHA, "environment": "Preview"},
+                ],
+            )
+        rows: list[Any] = [{"id": number, "state": "bogus"} for number in range(100, 140)]
+        rows += [{"state": "success"} for _ in range(20)]  # no id
+        rows += [{"id": 9, "state": "success"}]  # the one valid row
+        return httpx.Response(200, json=rows)
+
+    clock = FixedClock()
+    api = GitHubReadClient(API, REPO)
+    ledger = Ledger(deploy_store, build_catalog(github_repository=REPO), clock)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        ledger.start()
+        try:
+            with caplog.at_level(logging.WARNING, logger="plotroom.github"):
+                await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
+            warnings = [
+                record.message for record in caplog.records if record.name == "plotroom.github"
+            ]
+            events = await ledger.events_after(0)
+        finally:
+            await ledger.stop()
+
+    # Two deployments each served 40 bad states and 20 rows without an id; one deployment has no id.
+    assert sorted(warnings) == [
+        "GitHub deployment row was invalid: missing field id (1 this poll)",
+        "GitHub deployment status row was invalid: missing field id (40 this poll)",
+        "GitHub deployment status row was invalid: unsupported deployment state (80 this poll)",
+    ]
+    # The valid row of each deployment is still recorded.
+    assert [event.fields["deployment_id"] for event in events if event.kind == DEPLOY_STATUS] == [
+        1,
+        2,
+    ]
 
 
 async def test_status_history_read_error_retries_same_page(deploy_store: SqliteStore) -> None:

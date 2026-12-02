@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -63,6 +64,12 @@ _CLOSING_KEYWORD = re.compile(
 KEYWORDS_OK = "keywords-ok"
 
 
+FRESHNESS_INTERVALS = 2  # the gate's evidence window, in polling periods
+RECONCILE_EVERY = 60  # polling cycles between full pull request list walks
+POLL_CYCLE = "poll_cycle"  # the resource the poller records its measured cycle in
+MAX_WINDOW = timedelta(minutes=15)  # the longest evidence window a slow cycle can earn
+
+
 @dataclass(frozen=True)
 class GatePolicy:
     min_checks: int | None = None
@@ -98,6 +105,7 @@ class GateSnapshot:
     kodus_review: GitHubResource | None = None
     commit_statuses: GitHubResource | None = None
     detail_capacity_exceeded: bool = False
+    poll_cycle: GitHubResource | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,44 @@ def observation_time(value: str) -> datetime | None:
 def fresh(value: str, now: datetime, max_age: timedelta) -> bool:
     observed = observation_time(value)
     return observed is not None and timedelta() <= now - observed <= max_age
+
+
+def cycle_period(cycle: GitHubResource | None) -> float | None:
+    """The polling period the poller measured, in seconds, or None when it has not said."""
+    period = cycle.attributes.get("period") if cycle is not None and cycle.complete else None
+    if isinstance(period, bool) or not isinstance(period, int | float):
+        return None
+    return float(period) if math.isfinite(period) and period > 0 else None
+
+
+def evidence_window(configured: timedelta, period: float | None) -> timedelta:
+    """The evidence window a measured polling period earns: never below the configured one."""
+    if period is None:
+        return configured
+    seconds = min(period, MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS)
+    return max(configured, timedelta(seconds=FRESHNESS_INTERVALS * seconds))
+
+
+def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy) -> GatePolicy:
+    """Stretch the evidence window to fit the poller's measured period, within a cap.
+
+    Every input is refreshed once a cycle, so its age just before the refresh is the period. A
+    window shorter than that refuses all evidence on a repository whose cycle is slow, however
+    healthy polling is. The window never shrinks below the configured one; a period past the
+    cap, or a poller that has stopped, still leaves the evidence older than the window.
+    """
+    period = cycle_period(snapshot.poll_cycle)
+    if period is None:
+        return policy
+    max_age = evidence_window(policy.max_age, period)
+    # A pull request row is refreshed by the full list walk, every RECONCILE_EVERY cycles.
+    seconds = min(period, MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS)
+    pull_age = timedelta(seconds=(RECONCILE_EVERY + 2) * seconds)
+    return replace(
+        policy,
+        max_age=max_age,
+        pull_max_age=max(policy.pull_max_age, pull_age) if policy.pull_max_age else None,
+    )
 
 
 def _projection_reason(
@@ -402,6 +448,7 @@ async def load_gate_snapshot(
         if pull is not None
         else None,
         detail_capacity_exceeded=await reader.detail_capacity_exceeded(repository),
+        poll_cycle=await reader.github_resource(repository, POLL_CYCLE, ""),
     )
 
 
@@ -409,6 +456,7 @@ def determine_main_verdict(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime
 ) -> MainVerdict:
     """Read the newest usable run in the configured workflow's completed history."""
+    policy = widen_for_cycle(snapshot, policy)
     main = snapshot.main_ci
     if policy.ci_workflow is None:
         return MainVerdict("none", "the CI workflow is not configured")
@@ -474,6 +522,7 @@ def _bound_pull_evidence(
 def current_label_evidence(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime
 ) -> GitHubResource | None:
+    policy = widen_for_cycle(snapshot, policy)
     pull, labels = snapshot.pull, snapshot.labels
     if (
         pull is None
@@ -689,6 +738,7 @@ def evaluate_gate(
     expected_main_sha: str | None = None,
 ) -> GateVerdict:
     """Return the first refusal in clerk order and the oldest included observation."""
+    policy = widen_for_cycle(snapshot, policy)
     pull, cursor, checks = snapshot.pull, snapshot.pull_cursor, snapshot.checks
     head = (pull.head_sha or None) if pull is not None else None
     timestamps = (
