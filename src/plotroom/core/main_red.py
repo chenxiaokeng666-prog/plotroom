@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
 from plotroom.core.job_failure import Failure, block_end, is_exit_status, locate_failure, log_lines
-from plotroom.core.merge_flakes import FAILURES, has_test_identity, in_workflow_folder
+from plotroom.core.merge_flakes import FAILURES, TEST, classify_annotation
 from plotroom.core.merge_gate import (
     POLL_CYCLE,
     GatePolicy,
@@ -140,6 +140,19 @@ def failing_jobs(
     ]
 
 
+def _in_log(path: str, title: str, logged: tuple[str, ...]) -> bool:
+    """Whether the log's failing tests include the one this annotation names.
+
+    A runner's test id starts with the file the annotation sits on, so a bare title confirms only
+    with that file: ``test_y`` on ``tests/test_x.py`` matches ``tests/test_x.py::test_y`` and
+    ``tests/test_x.py::TestC::test_y``, not the same name in another file.
+    """
+    return bool(title) and any(
+        test == title or (test.startswith(f"{path}::") and test.endswith(f"::{title}"))
+        for test in logged
+    )
+
+
 def job_report(
     job: dict[str, Any], checks: GitHubResource | None, log: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -152,41 +165,43 @@ def job_report(
     }
     tests: list[dict[str, Any]] = []
     notes: list[dict[str, str]] = []
+    other = False  # an annotation that is not a test and is not GitHub's exit status
+    # What the log names as failing confirms a bare annotation title, like a JUnit report does.
+    failure = locate_failure(log["text"]) if log is not None else None
+    logged = failure.tests if failure is not None else ()
     check_id = job.get("check_run_id")
     if checks is not None and check_id is not None:
         for check in checks.records:
             if check.fields.get("id") == check_id:
                 for entry in check.details.get("annotations", []):
                     message = str(entry.get("excerpt", ""))
-                    # A workflow's own annotation (a step's exit status, ``::error title=...``) is
-                    # filed under the workflow, not under a test.
+                    title = str(entry["test_id"])
                     path = str(entry["path"])
-                    named = has_test_identity(path, entry["test_id"]) and not (
-                        path == ".github" or in_workflow_folder(path)
-                    )
-                    if named:
-                        tests.append(
-                            {
-                                "path": entry["path"],
-                                "test": entry["test_id"],
-                                "excerpt": excerpt(message),
-                            }
-                        )
-                    elif message and not is_exit_status(message):
+                    kind = classify_annotation(path, title, confirmed=_in_log(path, title, logged))
+                    if kind == TEST:
+                        tests.append({"path": path, "test": title, "excerpt": excerpt(message)})
+                    elif not is_exit_status(message):
                         # GitHub annotates every failed step with its exit status, which names
-                        # no test and gives no reason; it must not stand in for the log.
-                        notes.append({"path": entry["path"], "excerpt": excerpt(message)})
+                        # no test and gives no reason; it must not stand in for the log. Any
+                        # other annotation that is not a test, such as a linter's or the
+                        # workflow's own, keeps the log in view and, with a message, is a note
+                        # that keeps its title.
+                        other = True
+                        if message:
+                            note = {"path": path, "excerpt": excerpt(message)}
+                            if title:
+                                note["title"] = title
+                            notes.append(note)
     if tests:
         report["tests"] = tests[:MAX_TESTS_PER_JOB]
         if len(tests) > MAX_TESTS_PER_JOB:
             report["tests_omitted"] = len(tests) - MAX_TESTS_PER_JOB
-    if notes and log is None:
+    if notes:
         report["annotations"] = notes[:MAX_TESTS_PER_JOB]
     if log is not None:
-        failure = locate_failure(log["text"])
         if failure is not None and failure.step is not None:
             report["failing_step"] = failure.step
-        if not tests:
+        if not tests or other:
             report["log_excerpt"] = log_excerpt(log["text"])
             if failure is not None and failure.tests:
                 report["failing_tests"] = list(failure.tests)
