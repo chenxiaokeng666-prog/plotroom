@@ -17,11 +17,11 @@ tracker_status: backlog
 
 ## Description
 
-Releasing takes several hand-run steps: a pinned propose dispatch, edited release notes, a pinned finalize dispatch, then manual recovery when finalize fails at its PR-label step (on both 0.1.1 and 0.2.0). Replace this with standard Release Please. Every push to main opens or updates the release PR. Merging it creates the tag and GitHub release. Publishing to PyPI and ghcr.io then runs from that release with no dispatch and no pinned inputs. Release notes must not close issues, and a release's merge must not depend on main staying still afterward. mgd43b, 2026-12-01: "redesign - quit making things complex".
+Releasing takes several hand-run steps: a pinned propose dispatch, edited release notes, a pinned finalize dispatch, then manual recovery when finalize fails at its PR-label step (on both 0.1.1 and 0.2.0). Replace this with standard Release Please. Release Please runs on every push to main and opens or updates the release PR when there are unreleased releasable changes. Merging it creates the tag and GitHub release. Publishing to PyPI and ghcr.io then runs from that release with no dispatch and no pinned inputs. Release notes must not close issues, and a release's merge must not depend on main staying still afterward. mgd43b, 2026-12-01: "redesign - quit making things complex".
 
 ## Requirements
 
-Verify: on a fixture or dry run, a push to main updates the Release Please PR; merging it creates the tag and release at its merge commit and starts publishing with no manual dispatch; a later merge to main does not block the release; the release notes contain no closing keywords; the release PR still passes Merge gate without a Kody review. The next real release (0.2.1 or 0.3.0) is the live check.
+Verify: on a fixture or dry run, a push to main with a releasable (for example `fix:`) commit opens or updates the Release Please PR, and a push with only non-releasable commits opens none; merging it creates the tag and release at its merge commit and starts publishing with no manual dispatch; a later merge to main does not block the release; the release notes contain no closing keywords; the release PR still passes Merge gate without a Kody review. The next real release (0.2.1 or 0.3.0) is the live check.
 
 ## References
 
