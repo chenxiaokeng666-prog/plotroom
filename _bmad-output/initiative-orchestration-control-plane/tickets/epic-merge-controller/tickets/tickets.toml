@@ -320,3 +320,14 @@ covers = ["R6"]
 after = [22]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 29
+type = "bug"
+title = "merge_gate flaps until the first polling cycle is measured"
+description = "On 0.2.2 the evidence window stretches to the measured polling cycle, which stopped the flap from #315 once a cycle had been measured. Before that, the first cycle (189 s on a large private repository) ran against the default two-minute window, so merge_gate flapped between pending and stale for about three minutes after start-up. Found in the 0.2.2 trial (2026-12-02)."
+verify = "On a fixture whose first polling cycle takes longer than the configured window, started cold with no stored poll-cycle measurement, merge_gate for an open PR with CI running answers checks_pending once the first detail pass has published that CI evidence, and never pr_stale or checks_stale for the rest of that first cycle, and a poller that has stopped still turns stale."
+covers = ["R1", "R3"]
+after = [27]
+hitl = false
+risk = "medium"
