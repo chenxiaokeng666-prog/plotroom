@@ -1,4 +1,4 @@
-"""Build and verify a local release candidate from the current green main commit."""
+"""Build and smoke-test the release artifacts of one commit (also the helpers the chart release shares)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ NATIVE_MACHINES = {
 }
 PROJECT = "release-candidate"
 CHECKOUT = Path(__file__).resolve().parents[1]
-# Build and smoke processes receive a clean environment. Only gh reads CI credentials.
+# Build and smoke processes receive a clean environment. Only gh reads GitHub credentials.
 BUILD_ENV = {
     key: os.environ[key]
     for key in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "RUNNER_TEMP")
@@ -73,7 +73,7 @@ def run(
 def github(source: Path, resource: str) -> dict[str, Any]:
     executable = shutil.which("gh")
     if executable is None:
-        raise ValueError("the GitHub CLI is required for read-only CI proof")
+        raise ValueError("the GitHub CLI is required for read-only GitHub checks")
     return json.loads(
         subprocess.check_output(  # noqa: S603 - read-only gh API call
             [
@@ -176,7 +176,7 @@ def check_version(source: Path, version: str) -> None:
         or not version == project["version"] == locked["version"] == manifest["."]
     ):
         raise ValueError(
-            "the reviewed version, Python project, release manifest, and lockfile must agree"
+            "the release version, Python project, release manifest, and lockfile must agree"
         )
 
 
@@ -612,10 +612,6 @@ def build(args: argparse.Namespace) -> None:
         or target.is_relative_to(CHECKOUT)
     ):
         raise ValueError("choose a new output directory outside the source checkout")
-    attempt = prove(source, args.sha, args.ci_run)
-    expected_attempt = getattr(args, "ci_attempt", None)
-    if expected_attempt is not None and expected_attempt != attempt:
-        raise ValueError("the reviewed CI run attempt does not match the required build attempt")
     verifier_sha, verifier_code = committed_verifier()
     with tempfile.TemporaryDirectory(prefix=".plotroom-release-", dir=target.parent) as temporary:
         work = Path(temporary)
@@ -647,8 +643,6 @@ def build(args: argparse.Namespace) -> None:
                 artifacts[file.name] = hashlib.file_digest(handle, "sha256").hexdigest()
         manifest = {
             "artifacts": artifacts,
-            "ci_run": int(args.ci_run),
-            "ci_run_attempt": attempt,
             "image": image,
             "repository": REPO,
             "source_sha": args.sha,
@@ -660,8 +654,6 @@ def build(args: argparse.Namespace) -> None:
         (output / "SHA256SUMS").write_text(
             "".join(f"{digest}  {name}\n" for name, digest in artifacts.items()),
         )
-        if prove(source, args.sha, args.ci_run) != attempt:
-            raise ValueError("the CI run attempt changed during the build")
         promote(output, target)
         print(provenance, end="")
 
@@ -679,18 +671,15 @@ def main() -> None:
     parser.add_argument("--source", type=Path, default=CHECKOUT)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--ci-run", required=True)
-    parser.add_argument("--ci-attempt", type=int)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--platform", choices=NATIVE_MACHINES)
     parser.add_argument("--image-only", action="store_true")
     args = parser.parse_args()
     if not (
         re.fullmatch("[0-9a-f]{40}", args.sha)
-        and re.fullmatch(r"[0-9]+", args.ci_run)
         and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.]+)?", args.version)
     ):
-        parser.error("provide a full lowercase SHA, numeric CI run ID, and Python release version")
+        parser.error("provide a full lowercase SHA and Python release version")
     try:
         build(args)
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:

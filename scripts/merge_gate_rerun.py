@@ -1,6 +1,6 @@
 """Re-run the failed Merge gate job of a PR once the rule would pass.
 
-That is once the Kody review it was waiting for exists or the release hold has ended.
+That is once the Kody review it was waiting for exists.
 
     scripts/merge_gate_rerun.py --pr <number> | --sha <commit> | --all-open
 
