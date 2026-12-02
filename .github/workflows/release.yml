@@ -1,363 +1,122 @@
-name: Release preview
-# The run's title names its mode. Merge gate holds merges to main while a `Release finalize` or
-# `Release publish` run is live (scripts/merge_gate.py), because both build from main's tip.
-run-name: >-
-  Release ${{ (inputs.finalize_release && 'finalize') || (inputs.publish && 'publish') ||
-  (inputs.propose_release && 'propose') || (inputs.candidate && 'candidate') || 'preview' }}
+name: Release
+
+# A push to main keeps the Release Please PR current. Merging that PR makes Release Please create the
+# tag and the GitHub release at the merge commit, and the jobs below publish that commit to GHCR and
+# PyPI in the same run. Dispatching the workflow with an existing tag publishes that tag again after
+# a failed publish. PyPI's trusted publisher is bound to this file name, so publishing stays here.
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      candidate:
-        description: Build and smoke-test a nonpublishing candidate
-        type: boolean
-        default: false
-      publish:
-        description: Publish the approved version to GHCR and PyPI
-        type: boolean
-        default: false
-      propose_release:
-        description: Open or update the conventional Release Please PR only
-        type: boolean
-        default: false
-      finalize_release:
-        description: Finalize the reviewed Release Please merge and promote it
-        type: boolean
-        default: false
-      release_pr:
-        description: Reviewed merged Release Please PR number for finalization
+      tag:
+        description: Existing release tag to publish again, for example v0.2.1
+        required: true
         type: string
-      release_tag:
-        description: Reviewed v-tag for publishing or finalization
-        type: string
-      reviewed_sha:
-        description: Full reviewed main SHA
-        type: string
-      reviewed_version:
-        description: Reviewed Python version on main
-        type: string
-      ci_run:
-        description: Successful main push CI run ID for candidate mode
-        type: string
-
-concurrency:
-  group: >-
-    ${{ !inputs.candidate &&
-        ((inputs.publish && !inputs.finalize_release && !inputs.propose_release) ||
-         (inputs.finalize_release && !inputs.publish && !inputs.propose_release) ||
-         (inputs.propose_release && !inputs.publish && !inputs.finalize_release)) &&
-        github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
-        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-        inputs.reviewed_sha == github.sha &&
-        'plotroom-manual-release' || format('release-preview-{0}', github.run_id) }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
-  preview:
-    if: github.ref == 'refs/heads/main' && !inputs.candidate && !inputs.publish && !inputs.propose_release && !inputs.finalize_release
+  release_please:
+    if: github.event_name == 'push' && github.repository == 'mgd43b/plotroom'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.13.8"
-      - name: Check the release version and lockfile
-        run: |
-          uv lock --check
-          uv run --no-project --python 3.14 python - <<'PY'
-          import json
-          import tomllib
-          from pathlib import Path
-
-          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
-          lock = tomllib.loads(Path("uv.lock").read_text())
-          manifest = json.loads(Path(".release-please-manifest.json").read_text())
-          config = json.loads(Path("release-please-config.json").read_text())["packages"]["."]
-          package, = (
-              package for package in lock["package"]
-              if package["name"] == project["name"]
-              and package["source"].get("editable") == "."
-          )
-          if config["release-type"] != "python" or config["package-name"] != project["name"]:
-              raise SystemExit("Release Please must target the root Python project")
-          if not manifest["."] == project["version"] == package["version"]:
-              raise SystemExit("Release manifest, pyproject.toml, and editable uv.lock versions differ")
-          PY
-      - name: Install the locked Release Please CLI
-        run: |
-          mkdir "$RUNNER_TEMP/release-please"
-          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
-          cd "$RUNNER_TEMP/release-please"
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Preview the candidate release pull request
-        shell: bash
-        env:
-          RELEASE_PREVIEW_TOKEN: ${{ github.token }}
-        run: |
-          preview_dir=$(mktemp -d "$RUNNER_TEMP/release-please-preview.XXXXXX")
-          trap 'rm -rf "$preview_dir"' EXIT
-          printf '%s' "$RELEASE_PREVIEW_TOKEN" > "$preview_dir/token"
-          unset RELEASE_PREVIEW_TOKEN
-
-          validated_sha=$(git rev-parse --verify HEAD)
-          verify_main_tip() {
-            local remote_main
-            remote_main=$(git ls-remote --exit-code origin refs/heads/main) || return 1
-            if [[ "$remote_main" != "$validated_sha"$'\trefs/heads/main' ]]; then
-              echo 'Main moved after checkout. Run a new release preview.' >&2
-              return 1
-            fi
-          }
-
-          verify_main_tip
-          preview_status=0
-          "$RUNNER_TEMP/release-please/node_modules/.bin/release-please" release-pr --dry-run \
-            --repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --target-branch main \
-            --config-file release-please-config.json \
-            --manifest-file .release-please-manifest.json \
-            --token "$preview_dir/token" > "$preview_dir/output" 2>&1 || preview_status=$?
-          verify_main_tip
-          # Neutralize modern and legacy Actions commands in commit-derived text.
-          tr -d '\r' < "$preview_dir/output" | sed -e 's/##\[/# #[/g' -e 's/^/| /'
-          exit "$preview_status"
-
-  candidate:
-    if: inputs.candidate && !inputs.publish && !inputs.propose_release && !inputs.finalize_release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # One at a time, never cancelled. Release Please acts on the repository's current state, so a
+    # newer run that replaces a waiting one still creates a release that is waiting.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
     permissions:
-      actions: read
-      contents: read
-    outputs:
-      ci_attempt: ${{ steps.build.outputs.ci_attempt }}
-    steps:
-      - name: Require main
-        if: github.ref != 'refs/heads/main'
-        run: exit 1
-      - &check_release_docker_store
-        name: Require the classic Docker image store
-        run: |
-          # This job inspects both loaded archives with Docker's classic image store.
-          driver_status=$(docker info --format '{{json .DriverStatus}}')
-          if [[ "$driver_status" == *io.containerd.snapshotter* ]]; then
-            echo 'The publisher requires the classic Docker image store to inspect both architectures.' >&2
-            exit 1
-          fi
-          echo "Release Docker store verified on Engine $(docker version --format '{{.Server.Version}}')"
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.13.8"
-      - name: Verify and build the AMD64 release candidate
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-          REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-          CI_RUN: ${{ inputs.ci_run }}
-        run: |
-          uv run --no-project --python 3.14 python deploy/release_candidate.py \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" \
-            --ci-run "$CI_RUN" --platform linux/amd64 --output "$RUNNER_TEMP/plotroom-candidate"
-          attempt=$(python3 -Es -c 'import json, sys; print(json.load(open(sys.argv[1]))["ci_run_attempt"])' \
-            "$RUNNER_TEMP/plotroom-candidate/provenance.json")
-          if [[ ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then exit 1; fi
-          printf 'ci_attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
-
-  candidate_arm64:
-    needs: candidate
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.13.8"
-      - name: Verify and build the ARM64 release candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-          REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-          CI_RUN: ${{ inputs.ci_run }}
-          CI_ATTEMPT: ${{ needs.candidate.outputs.ci_attempt }}
-        run: |
-          uv run --no-project --python 3.14 python deploy/release_candidate.py \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --ci-run "$CI_RUN" \
-            --ci-attempt "$CI_ATTEMPT" --platform linux/arm64 --image-only \
-            --output "$RUNNER_TEMP/plotroom-candidate-arm64"
-
-  reject_release_dispatch:
-    if: >-
-      ${{ (inputs.propose_release || inputs.finalize_release) &&
-          (inputs.candidate || inputs.publish || (inputs.propose_release && inputs.finalize_release) ||
-           github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main' ||
-           github.actor != github.repository_owner || github.triggering_actor != github.repository_owner ||
-           inputs.reviewed_sha != github.sha) }}
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Refuse an ineligible Release Please dispatch
-        run: exit 1
-
-  propose_release:
-    if: >-
-      ${{ inputs.propose_release && !inputs.candidate && !inputs.publish && !inputs.finalize_release &&
-          github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
-          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-          inputs.reviewed_sha == github.sha }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      actions: read
       contents: write
       pull-requests: write
       issues: write
-    env:
-      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
-      RELEASE_PR: ${{ inputs.release_pr }}
-      CI_RUN: ${{ inputs.ci_run }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Install the locked Release Please CLI
-        run: |
-          mkdir "$RUNNER_TEMP/release-please"
-          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
-          cd "$RUNNER_TEMP/release-please"
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Open or update the one reviewed proposal
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node deploy/release_please_ops.cjs propose
-
-  finalize_release:
-    if: >-
-      ${{ inputs.finalize_release && !inputs.candidate && !inputs.publish && !inputs.propose_release &&
-          github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
-          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-          inputs.reviewed_sha == github.sha }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      actions: read
-      contents: write
-      pull-requests: read
-      issues: write
     outputs:
-      release_created: ${{ steps.finish.outputs.release_created }}
-      release_verified: ${{ steps.finish.outputs.release_verified }}
-      sha: ${{ steps.finish.outputs.sha }}
-      tag_name: ${{ steps.finish.outputs.tag_name }}
-      version: ${{ steps.finish.outputs.version }}
-      ci_attempt: ${{ steps.finish.outputs.ci_attempt }}
-    env:
-      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ inputs.reviewed_version }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
-      RELEASE_PR: ${{ inputs.release_pr }}
-      CI_RUN: ${{ inputs.ci_run }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      sha: ${{ steps.release.outputs.sha }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # A PR opened with the default token starts no CI or Merge gate, so use the repository token
+      # that update-behind.yml also uses (one token serves both; docs/releasing.md).
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.UPDATE_BEHIND_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  plan:
+    needs: release_please
+    if: >-
+      ${{ !cancelled() && github.repository == 'mgd43b/plotroom' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'workflow_dispatch' || needs.release_please.outputs.release_created == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.release_please.outputs.sha || format('refs/tags/{0}', inputs.tag) }}
           persist-credentials: false
-      - name: Install the locked Release Please CLI
-        run: |
-          mkdir "$RUNNER_TEMP/release-please"
-          cp deploy/release-please/package*.json "$RUNNER_TEMP/release-please/"
-          cd "$RUNNER_TEMP/release-please"
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Finalize the one reviewed Release Please release
-        id: finish
+      - id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node deploy/release_please_ops.cjs finalize
+          TAG: ${{ needs.release_please.outputs.tag_name || inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
+          sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Anyone who can push a tag could name it here, and the later jobs run its code with
+            # publishing credentials. Only a published release whose commit is on main qualifies.
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft | not) | .tag_name' | grep -qx "$TAG"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)
+            [[ "$status" == ahead || "$status" == identical ]]
+          fi
+          { echo "sha=$sha"; echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
 
-  publish_candidate:
-    needs: finalize_release
-    if: >-
-      ${{ !cancelled() &&
-          ((inputs.publish && !inputs.finalize_release && needs.finalize_release.result == 'skipped') ||
-           (inputs.finalize_release && needs.finalize_release.result == 'success')) }}
+  # Each job below names its `needs` in an `if`: on a dispatch `release_please` is skipped, and a
+  # skipped ancestor would otherwise skip everything after it.
+  build:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    permissions:
-      actions: read
-      contents: read
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       distribution_id: ${{ steps.distributions.outputs.artifact-id }}
       provenance_sha: ${{ steps.build.outputs.provenance_sha }}
-      ci_attempt: ${{ steps.build.outputs.ci_attempt }}
-      sha: ${{ steps.build.outputs.sha }}
-      version: ${{ steps.build.outputs.version }}
-      tag_name: ${{ steps.build.outputs.tag_name }}
-    env: &publish_source
-      REVIEWED_SHA: ${{ needs.finalize_release.outputs.sha || inputs.reviewed_sha }}
-      REVIEWED_VERSION: ${{ needs.finalize_release.outputs.version || inputs.reviewed_version }}
-      RELEASE_TAG: ${{ needs.finalize_release.outputs.tag_name || inputs.release_tag }}
-      CI_RUN: ${{ inputs.ci_run }}
     steps:
-      - &check_publish_context
-        name: Check dispatch context
-        if: inputs.candidate || inputs.propose_release || github.repository != 'mgd43b/plotroom' || github.ref != 'refs/heads/main'
-        run: exit 1
-      - &check_release_handoff
-        name: Require the verified GitHub release handoff
-        if: >-
-          ${{ inputs.finalize_release &&
-              (needs.finalize_release.outputs.release_verified != 'true' ||
-               needs.finalize_release.outputs.sha != inputs.reviewed_sha ||
-               needs.finalize_release.outputs.version != inputs.reviewed_version ||
-               needs.finalize_release.outputs.tag_name != inputs.release_tag ||
-               needs.finalize_release.outputs.ci_attempt == '') }}
-        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.8"
-      - name: Verify and build the approved release
-        id: build
+      - id: build
+        name: Build and smoke-test the wheel, sdist and AMD64 image
         env:
           GH_TOKEN: ${{ github.token }}
-          FINALIZED: ${{ inputs.finalize_release }}
-          FINALIZED_CI_ATTEMPT: ${{ needs.finalize_release.outputs.ci_attempt }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          approval=()
-          if [[ "$FINALIZED" == "true" ]]; then
-            approval+=(--ci-attempt "$FINALIZED_CI_ATTEMPT")
-          fi
           uv run --no-project --python 3.14 python deploy/release_publish.py build \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" "${approval[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: upload
+            --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --bundle "$RUNNER_TEMP/plotroom-publish-bundle"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plotroom-publish-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plotroom-publish-bundle/
           if-no-files-found: error
           compression-level: 0
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: distributions
+      - id: distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plotroom-distributions-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -367,50 +126,35 @@ jobs:
             ${{ runner.temp }}/plotroom-publish-bundle/SHA256SUMS
           if-no-files-found: error
 
-  publish_arm64:
-    needs: finalize_release
-    if: >-
-      ${{ !cancelled() &&
-          ((inputs.publish && !inputs.finalize_release && needs.finalize_release.result == 'skipped') ||
-           (inputs.finalize_release && needs.finalize_release.result == 'success')) }}
+  build_arm64:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
-    permissions:
-      actions: read
-      contents: read
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       provenance_sha: ${{ steps.build.outputs.provenance_sha }}
-      ci_attempt: ${{ steps.build.outputs.ci_attempt }}
-      sha: ${{ steps.build.outputs.sha }}
-      version: ${{ steps.build.outputs.version }}
-      tag_name: ${{ steps.build.outputs.tag_name }}
-    env: *publish_source
     steps:
-      - *check_publish_context
-      - *check_release_handoff
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.8"
-      - name: Verify and build the approved ARM64 image
-        id: build
+      - id: build
+        name: Build and smoke-test the ARM64 image
         env:
           GH_TOKEN: ${{ github.token }}
-          FINALIZED: ${{ inputs.finalize_release }}
-          FINALIZED_CI_ATTEMPT: ${{ needs.finalize_release.outputs.ci_attempt }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          approval=()
-          if [[ "$FINALIZED" == "true" ]]; then
-            approval+=(--ci-attempt "$FINALIZED_CI_ATTEMPT")
-          fi
           uv run --no-project --python 3.14 python deploy/release_publish.py build-arm64 \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-arm64" "${approval[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: upload
+            --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --bundle "$RUNNER_TEMP/plotroom-publish-arm64"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plotroom-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plotroom-publish-arm64/
@@ -418,102 +162,86 @@ jobs:
           compression-level: 0
 
   publish_ghcr:
-    needs: [publish_candidate, publish_arm64]
+    needs: [plan, build, build_arm64]
     if: >-
-      ${{ !cancelled() && needs.publish_candidate.result == 'success' &&
-          needs.publish_arm64.result == 'success' }}
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
+          needs.build_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
-      actions: read
       contents: read
       packages: write
-    outputs:
-      index_digest: ${{ steps.publish.outputs.index_digest }}
-      amd64_digest: ${{ steps.publish.outputs.amd64_digest }}
-      arm64_digest: ${{ steps.publish.outputs.arm64_digest }}
-    env:
-      REVIEWED_SHA: ${{ needs.publish_candidate.outputs.sha }}
-      REVIEWED_VERSION: ${{ needs.publish_candidate.outputs.version }}
-      RELEASE_TAG: ${{ needs.publish_candidate.outputs.tag_name }}
-      CI_RUN: ${{ inputs.ci_run }}
-      PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
-      ARM_PROVENANCE_SHA: ${{ needs.publish_arm64.outputs.provenance_sha }}
     steps:
-      - name: Require identical native build approval
-        if: >-
-          ${{ needs.publish_candidate.outputs.artifact_id == '' ||
-              needs.publish_arm64.outputs.artifact_id == '' ||
-              needs.publish_candidate.outputs.provenance_sha == '' ||
-              needs.publish_arm64.outputs.provenance_sha == '' ||
-              needs.publish_candidate.outputs.ci_attempt == '' ||
-              needs.publish_candidate.outputs.ci_attempt != needs.publish_arm64.outputs.ci_attempt ||
-              needs.publish_candidate.outputs.sha != needs.publish_arm64.outputs.sha ||
-              needs.publish_candidate.outputs.version != needs.publish_arm64.outputs.version ||
-              needs.publish_candidate.outputs.tag_name != needs.publish_arm64.outputs.tag_name }}
-        run: exit 1
-      - *check_release_docker_store
+      - name: Require the classic Docker image store
+        run: |
+          # The publisher inspects both loaded archives with Docker's classic image store.
+          driver_status=$(docker info --format '{{json .DriverStatus}}')
+          if [[ "$driver_status" == *io.containerd.snapshotter* ]]; then
+            echo 'The publisher requires the classic Docker image store to inspect both architectures.' >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.publish_candidate.outputs.artifact_id }}
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: ${{ runner.temp }}/plotroom-publish-bundle
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.publish_arm64.outputs.artifact_id }}
+          artifact-ids: ${{ needs.build_arm64.outputs.artifact_id }}
           path: ${{ runner.temp }}/plotroom-publish-arm64
           digest-mismatch: error
       - name: Publish the verified OCI image index
-        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GHCR_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          PROVENANCE_SHA: ${{ needs.build.outputs.provenance_sha }}
+          ARM_PROVENANCE_SHA: ${{ needs.build_arm64.outputs.provenance_sha }}
         run: |
           python3 -Es deploy/release_publish.py ghcr \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
-            --provenance-sha "$PROVENANCE_SHA" \
-            --arm-bundle "$RUNNER_TEMP/plotroom-publish-arm64" \
-            --arm-provenance-sha "$ARM_PROVENANCE_SHA"
+            --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --bundle "$RUNNER_TEMP/plotroom-publish-bundle" --provenance-sha "$PROVENANCE_SHA" \
+            --arm-bundle "$RUNNER_TEMP/plotroom-publish-arm64" --arm-provenance-sha "$ARM_PROVENANCE_SHA"
 
   publish_pypi:
-    needs: [publish_candidate, publish_ghcr]
+    needs: [plan, build, publish_ghcr]
     if: >-
-      ${{ !cancelled() && needs.publish_candidate.result == 'success' &&
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
           needs.publish_ghcr.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      actions: read
       contents: read
       id-token: write
     env:
-      REVIEWED_SHA: ${{ needs.publish_candidate.outputs.sha }}
-      REVIEWED_VERSION: ${{ needs.publish_candidate.outputs.version }}
-      RELEASE_TAG: ${{ needs.publish_candidate.outputs.tag_name }}
-      CI_RUN: ${{ inputs.ci_run }}
-      PROVENANCE_SHA: ${{ needs.publish_candidate.outputs.provenance_sha }}
+      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      PROVENANCE_SHA: ${{ needs.build.outputs.provenance_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.publish_candidate.outputs.distribution_id }}
+          artifact-ids: ${{ needs.build.outputs.distribution_id }}
           path: ${{ runner.temp }}/plotroom-publish-bundle
           digest-mismatch: error
-      - name: Stage missing verified distributions
-        id: prepare
+      - id: prepare
+        name: Stage the verified distributions PyPI does not have yet
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -Es deploy/release_publish.py prepare-pypi \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
-            --provenance-sha "$PROVENANCE_SHA" \
+            --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --bundle "$RUNNER_TEMP/plotroom-publish-bundle" --provenance-sha "$PROVENANCE_SHA" \
             --pending "$GITHUB_WORKSPACE/.plotroom-pypi"
       - name: Publish through PyPI Trusted Publishing
         if: steps.prepare.outputs.pending == 'true'
@@ -522,11 +250,10 @@ jobs:
           packages-dir: .plotroom-pypi/
           skip-existing: false
           verbose: false
-      - name: Verify published PyPI hashes
+      - name: Verify the published PyPI hashes
         env:
-          CI_ATTEMPT: ${{ needs.publish_candidate.outputs.ci_attempt }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -Es deploy/release_publish.py verify-pypi \
-            --sha "$REVIEWED_SHA" --version "$REVIEWED_VERSION" --tag "$RELEASE_TAG" \
-            --ci-run "$CI_RUN" --bundle "$RUNNER_TEMP/plotroom-publish-bundle" \
-            --provenance-sha "$PROVENANCE_SHA" --ci-attempt "$CI_ATTEMPT"
+            --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --bundle "$RUNNER_TEMP/plotroom-publish-bundle" --provenance-sha "$PROVENANCE_SHA"

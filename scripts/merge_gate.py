@@ -20,9 +20,6 @@ check of that name leaves every later head BLOCKED. The rule here:
          when it is provably the version bump: head branch `release-please--branches--main--components--
          plotroom` of this repository, base `main`, and a diff of only the version files and
          `CHANGELOG.md`, the version files changing nothing but their version line.
-  hold   no PR passes while a merged Release Please PR still waits for finalize (label
-         `autorelease: pending`) or a `Release preview` run that finalizes or publishes is live:
-         that release is built from main's tip, so main must not move before it ends.
 
 One GraphQL query reads the PR, its commits and their Kody runs. The changed files come from the
 REST file lists, and the diff at a reviewed commit from the compare endpoint. It uses only the
@@ -55,12 +52,6 @@ RELEASE_BRANCH = "release-please--branches--main--components--plotroom"
 RELEASE_FILES = frozenset(
     {"pyproject.toml", "uv.lock", ".release-please-manifest.json", "CHANGELOG.md"}
 )
-PENDING_LABEL = "autorelease: pending"
-RELEASE_WORKFLOW = "release.yml"
-# Every status short of completed, read in the order a run moves through them, so a run that moves
-# on between two reads is still seen by the later one.
-LIVE_STATUSES = ("requested", "pending", "queued", "waiting", "in_progress")
-RELEASE_TITLE = re.compile(r"^Release (finalize|publish)\b")
 VERSION = r'"\d+\.\d+\.\d+"'
 VERSION_LINE = re.compile(rf"^[+-]version = {VERSION}$")
 MANIFEST_LINE = re.compile(rf'^[+-](?:\{{"\.":\s*{VERSION}\}}|\s*"\.":\s*{VERSION},?)$')
@@ -103,17 +94,6 @@ query($owner: String!, $name: String!, $number: Int!, $after: String, $check: St
           }
         }
       }
-    }
-  }
-}
-"""
-
-HOLD_QUERY = """
-query($owner: String!, $name: String!, $labels: [String!]) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: MERGED, baseRefName: "main", labels: $labels, first: 50) {
-      pageInfo { hasNextPage }
-      nodes { number headRefName isCrossRepository }
     }
   }
 }
@@ -393,53 +373,6 @@ def release_please_only(
     raise GateError("too many file pages; refusing to guess")
 
 
-def release_hold(graphql: GraphQL, rest: Rest, owner: str, name: str) -> list[str]:
-    """Refusal reasons while a release is between its merge and the end of its publish.
-
-    finalize and publish need the release PR's merge commit to be main's tip with its own green push
-    run (deploy/release_candidate.py `prove`), and a merge to main replaces that commit's pending CI
-    run. So main is held from the release PR's merge until the release workflow ends: while a merged
-    Release Please PR of this repository is labeled pending, or while a finalize or publish run of
-    `release.yml` is queued or running (finalize relabels the PR, but publish still follows)."""
-    reasons: list[str] = []
-    data = graphql(HOLD_QUERY, {"owner": owner, "name": name, "labels": [PENDING_LABEL]})
-    repository = _mapping(_mapping(data.get("data"), "data").get("repository"), "repository")
-    pulls = _nodes(repository.get("pullRequests"), "merged pending pull requests")
-    for pull in pulls:
-        if pull.get("headRefName") == RELEASE_BRANCH and pull.get("isCrossRepository") is False:
-            reasons.append(
-                f"main is held for release PR #{pull.get('number')}: it is merged and labeled "
-                f"'{PENDING_LABEL}', and the release must be finalized and published from main's "
-                "tip before anything else merges; wait for the release workflow"
-            )
-    live: dict[Any, Mapping[str, Any]] = {}
-    for status in LIVE_STATUSES:
-        answer = _mapping(
-            rest(
-                f"/repos/{owner}/{name}/actions/workflows/{RELEASE_WORKFLOW}/runs"
-                f"?branch=main&event=workflow_dispatch&status={status}&per_page={PAGE}"
-            ),
-            "release runs",
-        )
-        runs = answer.get("workflow_runs")
-        if not isinstance(runs, list):
-            raise GateError("unexpected GitHub answer for the release runs")
-        listed = cast("list[Any]", runs)
-        if answer.get("total_count", len(listed)) != len(listed):
-            raise GateError(f"more than {PAGE} {status} release runs; refusing to guess")
-        for item in listed:
-            run = _mapping(item, "release run")
-            live[run.get("id")] = run
-    for run in live.values():
-        title = run.get("display_title")
-        if isinstance(title, str) and RELEASE_TITLE.match(title):
-            reasons.append(
-                f"main is held for the running release ('{title}', run {run.get('id')}): it is "
-                "built from main's tip; wait for the release workflow to end"
-            )
-    return reasons
-
-
 def check_snapshot(rest: Rest, owner: str, name: str, number: int, base: str, head: str) -> None:
     """The PR's head and base are still the ones the evidence was read at, or the read is void."""
     pull = _mapping(rest(f"/repos/{owner}/{name}/pulls/{number}"), "pull request")
@@ -471,18 +404,17 @@ def evaluate(
     )
     if expected_head is not None and head != expected_head:
         raise GateError(f"the pull request's head is {head[:12]}, not {expected_head[:12]}")
-    held = release_hold(graphql, rest, owner, name)
     if not reviewed:
         if release_please_only(rest, owner, name, number, facts):
             check_snapshot(rest, owner, name, number, base, head)
-            return held
+            return []
         found = "; ".join(seen[:10]) or "none"
         kody = [f"{reason} (check runs named '{KODY}' seen: {found})" for reason in rule_kody([], False, False)]
-        return held + kody
+        return kody
     has_code = final_has_code(rest, owner, name, number)
     coverage = kody_coverage(rest, owner, name, base, head, reviewed, has_code)
     check_snapshot(rest, owner, name, number, base, head)
-    return held + rule_kody(*coverage)
+    return rule_kody(*coverage)
 
 
 def client(token: str, api_url: str) -> tuple[GraphQL, Rest]:
