@@ -4,7 +4,7 @@ type: bugfix
 ticket: 25
 created: '2026-12-02'
 status: built
-baseline_revision: 'ad2a660f6d7cb2d2da90d9ecf1c4309b7e19fcf4'
+baseline_revision: 'ad2a6603252af9e257472d98892b2a90939424d2'
 route: oneshot
 route_source: auto
 risk: low
@@ -38,4 +38,4 @@ context: []
 ## Verification
 
 **Commands:**
-- `.venv/bin/python -m pytest tests/test_deploy_status.py -q` -- expected: pass; the flood test fails on the baseline, which logs 61 lines
+- `.venv/bin/python -m pytest tests/test_deploy_status.py -q` -- expected: pass; the flood test fails on the baseline, which logs a line for every bad row
