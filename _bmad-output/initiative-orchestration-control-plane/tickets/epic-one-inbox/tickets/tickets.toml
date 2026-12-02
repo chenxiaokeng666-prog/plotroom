@@ -274,3 +274,14 @@ covers = ["R1"]
 after = [22]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 25
+type = "bug"
+title = "Invalid GitHub deployment status rows flood the log"
+description = "A daemon polling a busy private repository logged 162 'GitHub deployment status row was invalid' warnings in bursts about 0.3 s apart across two runs, with no reason, so the log is loud and says nothing actionable. Found in the 0.2.1 trial (2026-12-02)."
+verify = "On a fixture with many invalid deployment status rows, each kind of invalid row is logged once per poll with the reason it was rejected and a count, and valid rows are still recorded."
+covers = ["R9"]
+after = [11]
+hitl = false
+risk = "low"
