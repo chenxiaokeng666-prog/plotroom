@@ -61,7 +61,7 @@ context: ['AGENTS.md']
 
 ## Implementation Notes
 
-- Settings (read, not changed): Actions may open PRs; PyPI's trusted publisher is bound to `release.yml`, environment Any, so publishing stays in that file. A release PR opened with the default token starts no CI or Merge gate (seen on #311), so the workflow uses `secrets.RELEASE_PLEASE_TOKEN || github.token`; the owner adds the secret.
+- Settings (read, not changed): Actions may open PRs; PyPI's trusted publisher is bound to `release.yml`, environment Any, so publishing stays in that file. A release PR opened with the default token starts no CI or Merge gate (seen on #311), so the workflow uses `secrets.UPDATE_BEHIND_TOKEN || github.token` (the existing token, same scopes; coordinator decision 2026-12-02, no new secret).
 - `release-please-action` v5.0.0 pinned by SHA; it bundles release-please 17.6.0, the version the repository used before. Its `sha` output is the PR's merge commit.
 - No workflow-level concurrency: a pending release run replaced by a newer one would be lost; only the short `release_please` job serializes, and Release Please acts on current state.
 - The CI-run proof is dropped: the release PR already passed the required checks, up to date with main. The tag-to-commit and version-file checks stay.

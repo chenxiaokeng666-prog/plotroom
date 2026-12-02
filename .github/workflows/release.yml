@@ -37,12 +37,12 @@ jobs:
       sha: ${{ steps.release.outputs.sha }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      # A PR opened with the default token starts no CI, so use a personal access token when the
-      # repository has one (docs/releasing.md).
+      # A PR opened with the default token starts no CI or Merge gate, so use the repository token
+      # that update-behind.yml also uses (one token serves both; docs/releasing.md).
       - id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          token: ${{ secrets.UPDATE_BEHIND_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

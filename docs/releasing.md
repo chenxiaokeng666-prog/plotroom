@@ -38,10 +38,12 @@ older tag's commit lacks the scripts the dispatch runs.
 
 One-time repository settings (owner only):
 
-- **Secret `RELEASE_PLEASE_TOKEN`**: a fine-grained personal access token for this repository with
-  Contents and Pull requests read and write. A release PR opened with the default `GITHUB_TOKEN`
-  starts no CI or Merge gate, so the required checks never appear; with the token they do. Without
-  it the workflow still works, and a person closes and reopens the release PR to start its checks.
+- **Secret `UPDATE_BEHIND_TOKEN`** (already set): one fine-grained personal access token for this
+  repository with Contents and Pull requests read and write serves both this workflow and
+  [`update-behind.yml`](../.github/workflows/update-behind.yml). A release PR opened with the default
+  `GITHUB_TOKEN` starts no CI or Merge gate, so the required checks never appear; with the token
+  they do. Without it the workflow still runs, and a person closes and reopens the release PR to
+  start its checks.
 - **Actions can open pull requests** (Settings, Actions, General, workflow permissions): on.
 - **PyPI**: the trusted publisher for `plotroom` names the workflow `release.yml`, environment Any.
   Publishing stays in that file for this reason.
