@@ -336,6 +336,7 @@ async def test_a_flood_of_invalid_rows_logs_each_kind_once_per_poll(
                     {"id": 1, "sha": SHA, "environment": "Preview"},
                     {"id": 2, "sha": SHA, "environment": "Preview"},
                     {"sha": SHA, "environment": "Preview"},
+                    {"id": 3, "sha": "not-a-sha", "environment": "Preview"},
                 ],
             )
         rows: list[Any] = [{"id": number, "state": "bogus"} for number in range(100, 140)]
@@ -361,6 +362,8 @@ async def test_a_flood_of_invalid_rows_logs_each_kind_once_per_poll(
     # Two deployments each served 40 bad states and 20 rows without an id; one deployment has no id.
     assert sorted(warnings) == [
         "GitHub deployment row was invalid: missing field id (1 this poll)",
+        "GitHub deployment row was invalid: sha must be a full lowercase hexadecimal commit SHA "
+        "(1 this poll)",
         "GitHub deployment status row was invalid: missing field id (40 this poll)",
         "GitHub deployment status row was invalid: unsupported deployment state (80 this poll)",
     ]

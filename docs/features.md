@@ -158,7 +158,7 @@ makes `merge_gate` answer `pr_stale` or `checks_stale` within that window. A per
 fit even the 15-minute window leaves `merge_gate` refusing until cycles are shorter. The first
 cycle after a start, a cycle much longer than its predecessors (the full pull request walk every
 60th poll), and a rate-limit cooldown can still age evidence past the window once; a cooldown is
-never counted as a cycle's period. A pull request row that no recent change touched is refreshed
+never counted as a cycle's period. A forward clock step or a paused process counts as a slow cycle, so the window can sit at its cap for the next five cycles. A pull request row that no recent change touched is refreshed
 only by the full walk, so its window is the longer of 62 periods and the time the poller has seen
 between full walks, so a return to fast cycles does not strand it.
 

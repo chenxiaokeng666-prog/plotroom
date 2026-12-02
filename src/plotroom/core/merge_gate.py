@@ -154,20 +154,31 @@ def fresh(value: str, now: datetime, max_age: timedelta) -> bool:
     return observed is not None and timedelta() <= now - observed <= max_age
 
 
+def _measure(value: object) -> float | None:
+    """A positive, finite number of seconds from a stored attribute, else None."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        seconds = float(value)  # an absurdly large integer overflows here
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
 def cycle_period(cycle: GitHubResource | None) -> float | None:
     """The polling period the poller measured, in seconds, or None when it has not said."""
-    period = cycle.attributes.get("period") if cycle is not None and cycle.complete else None
-    if isinstance(period, bool) or not isinstance(period, int | float):
-        return None
-    return float(period) if math.isfinite(period) and period > 0 else None
+    return (
+        _measure(cycle.attributes.get("period")) if cycle is not None and cycle.complete else None
+    )
 
 
 def walk_span(cycle: GitHubResource | None) -> float | None:
     """The longest time a pull request row can go unrefreshed, from the poller, in seconds."""
-    span = cycle.attributes.get("walk_span") if cycle is not None and cycle.complete else None
-    if isinstance(span, bool) or not isinstance(span, int | float):
-        return None
-    return float(span) if math.isfinite(span) and span > 0 else None
+    return (
+        _measure(cycle.attributes.get("walk_span"))
+        if cycle is not None and cycle.complete
+        else None
+    )
 
 
 def evidence_window(configured: timedelta, period: float | None) -> timedelta:

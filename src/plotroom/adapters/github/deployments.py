@@ -98,6 +98,7 @@ async def poll_deployments(
         for row in candidates:
             try:
                 deployment_id = number(row["id"])
+                validate_report_sha(string(row["sha"]))  # a bad one would fail every status read
             except _READ_ERRORS as exc:
                 rejects.add("deployment row", exc)
                 continue

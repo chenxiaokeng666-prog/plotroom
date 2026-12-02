@@ -66,7 +66,7 @@ def test_the_pull_request_window_covers_the_time_since_the_last_walk() -> None:
     assert widen_for_cycle(measured(60, walk_span=-1), POLICY) == POLICY
 
 
-@pytest.mark.parametrize("period", [True, "300", None, -5, 0, math.inf, math.nan])
+@pytest.mark.parametrize("period", [True, "300", None, -5, 0, math.inf, math.nan, 10**400])
 def test_a_bad_record_leaves_the_window_alone(period: object) -> None:
     assert widen_for_cycle(measured(period), POLICY) == POLICY
 
