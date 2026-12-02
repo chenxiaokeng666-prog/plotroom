@@ -41,6 +41,7 @@ from plotroom.ports.clock import Clock
 log = logging.getLogger("plotroom.github")
 POLL_OVERLAP = timedelta(minutes=5)
 PERIODS_KEPT = 5  # recent cycles the measured period is the longest of
+WALK_GAPS_KEPT = 3  # recent gaps between full walks the measured span is the longest of
 OVERRUN_REPORT_EVERY = timedelta(minutes=10)
 REST_DIVISOR = 4  # a cycle always rests at least this fraction of the interval
 GITHUB_API = "https://api.github.com"
@@ -373,7 +374,8 @@ class GitHubPoller:
         self._marker_swept = False
         self._reconciled = False  # a full walk has finished since this process started
         self._periods: deque[float] = deque(maxlen=PERIODS_KEPT)  # recent seconds per cycle
-        self._recorded: int | None = None  # the period the merge gate was last told, in seconds
+        self._walked_at: datetime | None = None  # when the last full list walk finished
+        self._walk_gaps: deque[float] = deque(maxlen=WALK_GAPS_KEPT)  # seconds between walks
         self._overruns = 0  # cycles past the window since the last report
         self._slowest = 0.0
         self._overrun_began: datetime | None = None
@@ -485,6 +487,7 @@ class GitHubPoller:
                 if page.final:
                     self._retry_at = None
                     self._reconciled = True
+                    self._walk_finished()
                     return True
         except (GitHubUnavailable, httpx.RequestError) as exc:
             # Pages already projected stay; the cursor is as the last commit left it.
@@ -534,6 +537,12 @@ class GitHubPoller:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
                 await _sleep(delay)
 
+    def _walk_finished(self) -> None:
+        now = self._clock.now()
+        if self._walked_at is not None:
+            self._walk_gaps.append(max(0.0, (now - self._walked_at).total_seconds()))
+        self._walked_at = now
+
     async def _note_cycle(self, took: float, period: float) -> None:
         """Tell the merge gate how often evidence is refreshed, and say when that is too slow.
 
@@ -543,18 +552,21 @@ class GitHubPoller:
         """
         self._periods.append(period)
         longest = max(self._periods)
-        if math.ceil(longest) != self._recorded:
-            self._recorded = math.ceil(longest)
-            as_of = format_time(self._clock.now())
-            resource = GitHubResource((), attributes={"period": self._recorded}, as_of=as_of)
-            await self._ledger.run(
-                "system", lambda uow: uow.save_github_resource(self._repo, POLL_CYCLE, "", resource)
-            )
+        now = self._clock.now()
+        attributes: dict[str, Any] = {"period": math.ceil(longest)}
+        if self._walked_at is not None:
+            # A pull request row nothing touched is as old as the time since the last full walk,
+            # however fast the cycles are now, so the gate needs the longest span, not the period.
+            span = max((now - self._walked_at).total_seconds(), *self._walk_gaps, 0.0)
+            attributes["walk_span"] = math.ceil(span)
+        resource = GitHubResource((), attributes=attributes, as_of=format_time(now))
+        await self._ledger.run(
+            "system", lambda uow: uow.save_github_resource(self._repo, POLL_CYCLE, "", resource)
+        )
         configured = timedelta(seconds=FRESHNESS_INTERVALS * self._seconds)
         if took <= configured.total_seconds() - self._seconds / REST_DIVISOR:
             return
         # The cycle outlasts the window the gate would have without the measure.
-        now = self._clock.now()
         if self._overrun_began is None:
             self._overrun_began = now
         self._overruns += 1

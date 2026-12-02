@@ -162,6 +162,14 @@ def cycle_period(cycle: GitHubResource | None) -> float | None:
     return float(period) if math.isfinite(period) and period > 0 else None
 
 
+def walk_span(cycle: GitHubResource | None) -> float | None:
+    """The longest time a pull request row can go unrefreshed, from the poller, in seconds."""
+    span = cycle.attributes.get("walk_span") if cycle is not None and cycle.complete else None
+    if isinstance(span, bool) or not isinstance(span, int | float):
+        return None
+    return float(span) if math.isfinite(span) and span > 0 else None
+
+
 def evidence_window(configured: timedelta, period: float | None) -> timedelta:
     """The evidence window a measured polling period earns: never below the configured one."""
     if period is None:
@@ -182,9 +190,13 @@ def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy) -> GatePolicy:
     if period is None:
         return policy
     max_age = evidence_window(policy.max_age, period)
-    # A pull request row is refreshed by the full list walk, every RECONCILE_EVERY cycles.
+    # A pull request row nothing touched is refreshed only by the full list walk, every
+    # RECONCILE_EVERY cycles: so by the cycles, or by the longest time between walks.
     seconds = min(period, MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS)
     pull_age = timedelta(seconds=(RECONCILE_EVERY + 2) * seconds)
+    widest = (RECONCILE_EVERY + 2) * MAX_WINDOW.total_seconds() / FRESHNESS_INTERVALS
+    if (span := walk_span(snapshot.poll_cycle)) is not None:
+        pull_age = max(pull_age, timedelta(seconds=min(span + 2 * seconds, widest)))
     return replace(
         policy,
         max_age=max_age,

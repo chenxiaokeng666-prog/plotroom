@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+import test_merge_controller_e2e as e2e
 from fakes import FixedClock
 from plotroom.adapters import github as github_module
 from plotroom.adapters.github import github_secret_name, repository_client
@@ -263,6 +264,41 @@ async def test_one_fast_cycle_does_not_shrink_the_window(
         observer.stop_after = observer.cycles + 4
         observer.release.set()
         await asyncio.wait_for(observer.finished.wait(), 60)
+        assert observer.recorded[-1] == POLL
+
+
+async def test_an_untouched_pull_request_row_outlives_a_return_to_fast_cycles(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The merged pull requests are newer than the open ones by more than the poll overlap, so
+    # an incremental poll never rereads the open rows: only a full walk refreshes them.
+    monkeypatch.setattr(e2e, "LATER", "2026-11-22T12:30:00Z")
+    clock = FixedClock(datetime.fromisoformat("2026-11-22T12:40:00Z"))
+    busy_repository(repository)
+    observer = slow_github(monkeypatch, repository, clock, 2.0)
+    observer.stop_after = 14  # more than an hour of slow cycles, with no full walk between
+    async with running_daemon(
+        tmp_path,
+        clock=clock,
+        poll_seconds=POLL,
+        max_age=WINDOW,
+        pull_max_age=timedelta(seconds=62 * POLL),  # as the configuration sets it
+    ) as (
+        daemon,
+        *_,
+    ):
+        observer.ledger = daemon.ledgers["epic4"]
+        await asyncio.wait_for(observer.finished.wait(), 120)
+        assert (clock.now() - datetime.fromisoformat(LATER)).total_seconds() > 3720
+        assert observer.after_first_cycle() == {"checks_pending"}
+        # GitHub speeds up. The row is as old as the slow cycles were long, so the window the
+        # recent cycles earn is too short for it; the span since the last walk covers it.
+        repository.request_latency = 0.006
+        observer.finished.clear()
+        observer.stop_after = observer.cycles + 8
+        observer.release.set()
+        await asyncio.wait_for(observer.finished.wait(), 120)
+        assert observer.after_first_cycle() == {"checks_pending"}
         assert observer.recorded[-1] == POLL
 
 

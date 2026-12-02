@@ -159,7 +159,8 @@ fit even the 15-minute window leaves `merge_gate` refusing until cycles are shor
 cycle after a start, a cycle much longer than its predecessors (the full pull request walk every
 60th poll), and a rate-limit cooldown can still age evidence past the window once; a cooldown is
 never counted as a cycle's period. A pull request row that no recent change touched is refreshed
-only by the full walk, so its window is 62 periods, scaled the same way.
+only by the full walk, so its window is the longer of 62 periods and the time the poller has seen
+between full walks, so a return to fast cycles does not strand it.
 
 A cycle longer than the configured window is logged as a warning at most once every 10 minutes,
 with how many cycles overran and the longest. The warning says whether the window stretched to

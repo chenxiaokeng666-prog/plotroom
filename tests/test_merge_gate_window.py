@@ -25,8 +25,11 @@ POLICY = GatePolicy(
 )
 
 
-def measured(period: object, *, complete: bool = True) -> GateSnapshot:
-    cycle = GitHubResource((), complete, {"period": period}, 1, "2026-12-02T12:00:00+00:00")
+def measured(period: object, *, complete: bool = True, walk_span: object = None) -> GateSnapshot:
+    attributes = (
+        {"period": period} if walk_span is None else {"period": period, "walk_span": walk_span}
+    )
+    cycle = GitHubResource((), complete, attributes, 1, "2026-12-02T12:00:00+00:00")
     return GateSnapshot(None, None, poll_cycle=cycle)
 
 
@@ -50,6 +53,17 @@ def test_the_window_stops_growing_at_the_cap() -> None:
     widened = widen_for_cycle(measured(5000), POLICY)
     assert widened.max_age == MAX_WINDOW
     assert widened.pull_max_age == timedelta(seconds=62 * MAX_WINDOW.total_seconds() / 2)
+
+
+def test_the_pull_request_window_covers_the_time_since_the_last_walk() -> None:
+    # The cycles have sped up to the poll interval, yet the last walk was five hours ago.
+    widened = widen_for_cycle(measured(60, walk_span=5 * 3600), POLICY)
+    assert widened.max_age == POLICY.max_age
+    assert widened.pull_max_age == timedelta(seconds=5 * 3600 + 120)
+    # A record cannot stretch it without bound.
+    absurd = widen_for_cycle(measured(60, walk_span=10**9), POLICY)
+    assert absurd.pull_max_age == timedelta(seconds=62 * 450)
+    assert widen_for_cycle(measured(60, walk_span=-1), POLICY) == POLICY
 
 
 @pytest.mark.parametrize("period", [True, "300", None, -5, 0, math.inf, math.nan])
