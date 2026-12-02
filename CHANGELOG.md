@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.2.0](https://github.com/mgd43b/plotroom/compare/v0.1.2...v0.2.0) (2026-12-02)
+
+
+### Features
+
+* list --existing-local in connect --help (Refs [#283](https://github.com/mgd43b/plotroom/issues/283)) ([90a6911](https://github.com/mgd43b/plotroom/commit/90a69112df57f789dd2c368254cdb12b89910187))
+
+
+### Bug Fixes
+
+* answer the review of batch 3 on cached heads, shared reads, failure times, test-id collection and ambiguous lane PRs (Refs [#305](https://github.com/mgd43b/plotroom/issues/305), Refs [#306](https://github.com/mgd43b/plotroom/issues/306), Refs [#308](https://github.com/mgd43b/plotroom/issues/308)) ([b4f1635](https://github.com/mgd43b/plotroom/commit/b4f1635940ded42615c16560b4f664039decfc5f))
+* batch 3 of the 0.1.2 trial findings ([#305](https://github.com/mgd43b/plotroom/issues/305), [#306](https://github.com/mgd43b/plotroom/issues/306), [#307](https://github.com/mgd43b/plotroom/issues/307), [#308](https://github.com/mgd43b/plotroom/issues/308), [#283](https://github.com/mgd43b/plotroom/issues/283)) ([a5fd3db](https://github.com/mgd43b/plotroom/commit/a5fd3dbcb1bd912af4561be9d503e9c32435426d))
+* fill older merged PRs' mergers too, and pin the restart verdict in tests (Refs [#307](https://github.com/mgd43b/plotroom/issues/307), Refs [#283](https://github.com/mgd43b/plotroom/issues/283)) ([a52f8c7](https://github.com/mgd43b/plotroom/commit/a52f8c76973553556553e87f6ee9f53c073de97f))
+* keep excerpts out of the cleanup, bound the lane_ready read and tighten the docs after review (Refs [#305](https://github.com/mgd43b/plotroom/issues/305), Refs [#306](https://github.com/mgd43b/plotroom/issues/306), Refs [#307](https://github.com/mgd43b/plotroom/issues/307), Refs [#308](https://github.com/mgd43b/plotroom/issues/308), Refs [#283](https://github.com/mgd43b/plotroom/issues/283)) ([82be281](https://github.com/mgd43b/plotroom/commit/82be281ac93d615a677ea2c6f86ae8154fb3c25a))
+* let Merge gate pass Release Please PRs and hold main during a release ([5443840](https://github.com/mgd43b/plotroom/commit/544384036abacf270c50395b5122f43e1b80b96b)), closes [#299](https://github.com/mgd43b/plotroom/issues/299) [#300](https://github.com/mgd43b/plotroom/issues/300)
+* read per given head, keep spaced test ids whole and find post-step failures (Refs [#305](https://github.com/mgd43b/plotroom/issues/305), Refs [#308](https://github.com/mgd43b/plotroom/issues/308)) ([5d1d2db](https://github.com/mgd43b/plotroom/commit/5d1d2db73a21a3b3acfb3f3fbb043ed6a360748f))
+* reconcile every row on a restart and read merge records in bounded batches (Refs [#307](https://github.com/mgd43b/plotroom/issues/307)) ([d4ad764](https://github.com/mgd43b/plotroom/commit/d4ad76499e476ef1216a571334b6a4ba1d50178c))
+* release pipeline fixes from 0.1.2 (Merge gate, finalize hold, PyPI verify) ([8c9ecf2](https://github.com/mgd43b/plotroom/commit/8c9ecf2b076c635ece6aa995247ecaf6c403baaf))
+* require all four release files and read every live release run ([348923e](https://github.com/mgd43b/plotroom/commit/348923e3ba395db43ae0a5c2efa548c17f8d1d77)), closes [#299](https://github.com/mgd43b/plotroom/issues/299) [#300](https://github.com/mgd43b/plotroom/issues/300)
+* say what the projection holds when lane_ready refuses a head (Refs [#308](https://github.com/mgd43b/plotroom/issues/308)) ([bb2f49f](https://github.com/mgd43b/plotroom/commit/bb2f49f786ecc84e51dbd7d36c6675556005d1c6))
+* start red-main excerpts and ci_log pages at the job's failure (Refs [#305](https://github.com/mgd43b/plotroom/issues/305), Refs [#306](https://github.com/mgd43b/plotroom/issues/306)) ([f181c7e](https://github.com/mgd43b/plotroom/commit/f181c7e978d6b6cfca6d4b8f83836f864aa5d91c))
+* stop the archived witness importing the removed merger window (Refs [#307](https://github.com/mgd43b/plotroom/issues/307)) ([f71f796](https://github.com/mgd43b/plotroom/commit/f71f796a1c07a0698b10cddb6cf871ea9b40d9d4))
+* tighten the release exemption and the live-run read after review ([7ead5be](https://github.com/mgd43b/plotroom/commit/7ead5be385c414609187ae40e36df6e43729291b)), closes [#299](https://github.com/mgd43b/plotroom/issues/299) [#300](https://github.com/mgd43b/plotroom/issues/300)
+* wait for PyPI to list an uploaded release before verifying it ([a307697](https://github.com/mgd43b/plotroom/commit/a30769721104e5a130f3f13f5d73f8cdb1a6ba9c)), closes [#301](https://github.com/mgd43b/plotroom/issues/301)
+
+
+### Documentation
+
+* add the Built note for batch 3 to each ticket (Refs [#305](https://github.com/mgd43b/plotroom/issues/305), [#306](https://github.com/mgd43b/plotroom/issues/306), [#307](https://github.com/mgd43b/plotroom/issues/307), [#308](https://github.com/mgd43b/plotroom/issues/308), [#283](https://github.com/mgd43b/plotroom/issues/283)) ([8121b28](https://github.com/mgd43b/plotroom/commit/8121b28c6554640e22f009c746ffd7c9d1133972))
+* bring the README up to 0.1.2 ([82c4d9a](https://github.com/mgd43b/plotroom/commit/82c4d9a427f5447a3796a62ff8c7e45c3aa8a166))
+* bring the README up to 0.1.2 ([61155fe](https://github.com/mgd43b/plotroom/commit/61155fee95231767bd7d95ed5df274d18e32ef8f))
+* correct [#283](https://github.com/mgd43b/plotroom/issues/283)'s note on CI policy jobs and flake candidates ([1b8fe7a](https://github.com/mgd43b/plotroom/commit/1b8fe7ae9b3fd2800f84089b2a3590d7c977b8cc))
+* correct the batch 3 completion record ([4097292](https://github.com/mgd43b/plotroom/commit/4097292ba96cbbf470eff279f7244190fd9afeb8)), closes [#307](https://github.com/mgd43b/plotroom/issues/307)
+* file the 0.1.2 trial findings ([#305](https://github.com/mgd43b/plotroom/issues/305)-[#308](https://github.com/mgd43b/plotroom/issues/308)) ([298c06b](https://github.com/mgd43b/plotroom/commit/298c06b228e8b2a86bdaa444e48bc6695fc4f910))
+* file the release-process fixes from 0.1.2 ([2fa3862](https://github.com/mgd43b/plotroom/commit/2fa3862878921feed3a203a4d6517ff2de5e34de))
+* file the release-process fixes from 0.1.2 ([#299](https://github.com/mgd43b/plotroom/issues/299)-[#301](https://github.com/mgd43b/plotroom/issues/301)) ([8ad0aeb](https://github.com/mgd43b/plotroom/commit/8ad0aeb596b5672cf088eba1b1708f9982120ff8)), closes [#300](https://github.com/mgd43b/plotroom/issues/300)
+* fill the setup and client documentation gaps from the trials (Refs [#283](https://github.com/mgd43b/plotroom/issues/283)) ([42321d6](https://github.com/mgd43b/plotroom/commit/42321d68cd5d9bdc2993fbf3fe5d0044b4b78684))
+* mirror the published 0.1.2 trial tickets ([#305](https://github.com/mgd43b/plotroom/issues/305)-[#308](https://github.com/mgd43b/plotroom/issues/308)) ([1af0882](https://github.com/mgd43b/plotroom/commit/1af08820fac6f222aa4e2b22b25be35e8db2d7bd)), closes [#306](https://github.com/mgd43b/plotroom/issues/306) [#307](https://github.com/mgd43b/plotroom/issues/307)
+* name the token a private repository needs (Refs [#283](https://github.com/mgd43b/plotroom/issues/283)) ([8cbbd46](https://github.com/mgd43b/plotroom/commit/8cbbd4653194534eac37387bc56556679812c816))
+* plan the 0.1.2 trial findings (held) ([9706311](https://github.com/mgd43b/plotroom/commit/9706311980015a391d4712e46bdd2ece817c341b)), closes [#9](https://github.com/mgd43b/plotroom/issues/9) [#2](https://github.com/mgd43b/plotroom/issues/2)
+* quote the plan title (Refs [#305](https://github.com/mgd43b/plotroom/issues/305)) ([6f1684c](https://github.com/mgd43b/plotroom/commit/6f1684c0ecab5df6e4e0bacc1d4f5c1370fa0153))
+* record [#299](https://github.com/mgd43b/plotroom/issues/299)-[#301](https://github.com/mgd43b/plotroom/issues/301) done after [#303](https://github.com/mgd43b/plotroom/issues/303) ([83565d5](https://github.com/mgd43b/plotroom/commit/83565d57c1fc0b2d762545fa772ea6fd205305ff)), closes [#300](https://github.com/mgd43b/plotroom/issues/300)
+* record the build of [#299](https://github.com/mgd43b/plotroom/issues/299), [#300](https://github.com/mgd43b/plotroom/issues/300) and [#301](https://github.com/mgd43b/plotroom/issues/301) ([31c9da9](https://github.com/mgd43b/plotroom/commit/31c9da9659832bb97127656be4b1bcf24ba1834b))
+* record the known publish-start gap in the [#300](https://github.com/mgd43b/plotroom/issues/300) plan ([f5d85cd](https://github.com/mgd43b/plotroom/commit/f5d85cd61f2cb7d03de47a8e627a61df3982f1d2))
+* record the verified batch 3 completions ([df61747](https://github.com/mgd43b/plotroom/commit/df61747c60ec15fa4de4a41f8c0b65a58c958cac))
+* record the verified batch 3 completions ([#305](https://github.com/mgd43b/plotroom/issues/305)-[#308](https://github.com/mgd43b/plotroom/issues/308)) ([30b2ba8](https://github.com/mgd43b/plotroom/commit/30b2ba880ac0efabbced3ea635c50f59de1118e3)), closes [#306](https://github.com/mgd43b/plotroom/issues/306) [#307](https://github.com/mgd43b/plotroom/issues/307)
+* say what [#307](https://github.com/mgd43b/plotroom/issues/307) reproduced and what it read from the code (Refs [#307](https://github.com/mgd43b/plotroom/issues/307)) ([b7e1dc9](https://github.com/mgd43b/plotroom/commit/b7e1dc9a43e09b1bd6961d042d35647f1ce14f55))
+* tighten [#300](https://github.com/mgd43b/plotroom/issues/300) and [#301](https://github.com/mgd43b/plotroom/issues/301) from review ([8a6c410](https://github.com/mgd43b/plotroom/commit/8a6c41042969bb0cd49054fbedaab5b7cbcad370))
+* tighten the 0.1.2 trial tickets from review ([62eb4fc](https://github.com/mgd43b/plotroom/commit/62eb4fc659454740f72d3b341e6a8b8c279e7a7b)), closes [#9](https://github.com/mgd43b/plotroom/issues/9)
+
 ## [0.1.2](https://github.com/mgd43b/plotroom/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 Follow-ups from a trial of 0.1.1 as a clerk replacement on a real repository: the GitHub projection and merge gate behave on large private repositories, and Plotroom now records what a clerk's ledger needs.
