@@ -243,11 +243,20 @@ async def _record_candidates(
             await uow.raise_item(FLAKE_CANDIDATE, identity, "clerk", {**fields, "excerpt": excerpt})
 
 
-async def record_same_head(uow: UnitOfWork, repository: str, checks: GitHubResource) -> None:
+async def record_same_head(
+    uow: UnitOfWork,
+    repository: str,
+    checks: GitHubResource,
+    *,
+    ignored_checks: Iterable[str] = (),
+) -> None:
     if not checks.complete:
         return
+    ignored = frozenset(ignored_checks)
     successes = [check for check in checks.records if _is_success(check)]
     for failure in prior_check_failures(checks):
+        if failure.fields["name"] in ignored:
+            continue
         require_test_pass = _same_head_requires_test_pass(failure, successes)
         for success in successes:
             if not same_head_recovery(failure, success):

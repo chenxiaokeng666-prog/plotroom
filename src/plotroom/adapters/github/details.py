@@ -1125,7 +1125,12 @@ class GitHubDetailPoller:
                     as_of,
                 )
             if resource == CHECKS:
-                await record_same_head(uow, repository, result)
+                await record_same_head(
+                    uow,
+                    repository,
+                    result,
+                    ignored_checks=self.ledger.merge_gate_policy.ignore_checks,
+                )
             return True
 
         if await self.ledger.run("system", write) and cause is not None:

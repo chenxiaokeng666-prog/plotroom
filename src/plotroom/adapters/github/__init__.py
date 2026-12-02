@@ -31,7 +31,13 @@ from plotroom.ports.clock import Clock
 log = logging.getLogger("plotroom.github")
 RECONCILE_EVERY = 60
 POLL_OVERLAP = timedelta(minutes=5)
+FRESHNESS_INTERVALS = 2  # the merge gate's evidence window, in polling intervals
+REST_DIVISOR = 4  # a cycle always rests at least this fraction of the interval
 GITHUB_API = "https://api.github.com"
+
+
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 class GitHubUnavailable(Exception):
@@ -486,12 +492,33 @@ class GitHubPoller:
         self, after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None
     ) -> None:
         async with repository_client(self._credential) as client:
+            overran = False
             while True:
+                began = self._clock.now()
                 committed = await self.poll(client)
                 if committed and after_pull is not None:
                     await after_pull(client)
+                # A wall clock stepped back during the cycle must not lengthen the wait.
+                took = max(0.0, (self._clock.now() - began).total_seconds())
+                # The merge gate trusts evidence for FRESHNESS_INTERVALS intervals (the config)
+                # and each cycle refreshes it once, so a cycle longer than the window less its
+                # rest leaves the gate stale just before the next refresh.
+                limit = (FRESHNESS_INTERVALS - 1 / REST_DIVISOR) * self._seconds
+                if (took > limit) != overran:
+                    overran = not overran
+                    if overran:
+                        log.warning(
+                            "A GitHub polling cycle took %d s, too long for the merge gate's "
+                            "%d s freshness window; merge_gate refuses stale evidence until "
+                            "a cycle fits inside it",
+                            took,
+                            FRESHNESS_INTERVALS * self._seconds,
+                            extra={"project": self._ledger.project_id},
+                        )
                 if self._retry_at is None:
-                    delay = self._seconds
+                    # Count the cycle's own work against the interval, so a slow detail pass
+                    # does not stretch the cadence; the rest keeps a slow cycle from spinning.
+                    delay = max(self._seconds - took, self._seconds / REST_DIVISOR)
                 else:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
-                await asyncio.sleep(delay)
+                await _sleep(delay)

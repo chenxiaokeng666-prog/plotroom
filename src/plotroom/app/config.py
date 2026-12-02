@@ -18,6 +18,7 @@ import httpx
 
 from plotroom.adapters.claude_desktop import SESSION_ID
 from plotroom.adapters.github import (
+    FRESHNESS_INTERVALS,
     GITHUB_API,
     RECONCILE_EVERY,
     github_secret_name,
@@ -847,7 +848,7 @@ def _merge_gate_policy(
         return GatePolicy(
             minimum,
             tuple(cast("list[str]", ignored)),
-            max_age=timedelta(seconds=2 * poll_seconds),
+            max_age=timedelta(seconds=FRESHNESS_INTERVALS * poll_seconds),
             pull_max_age=timedelta(seconds=(RECONCILE_EVERY + 2) * poll_seconds),
             ci_workflow=workflow,
             fix_label=fix_label,
