@@ -40,6 +40,8 @@ context: []
 - Medium, patched. A wall clock stepped back during a cycle made the wait longer than the interval; the cycle time is now clamped at zero and a test covers it.
 - Medium, patched. The warning fired only above two intervals, but the gate flaps from 1.75; the threshold is now the window less the rest floor, and the docs say so.
 - Medium, documented. The 1.75-interval bound assumes steady cycles; the hourly full walk and a rate-limit cooldown can still age evidence. The docs now say so.
+- Medium, patched (PR review). A cooldown the detail pass starts was not seen by the loop, so it could wake early into it; the loop now re-reads the cooldown after the pass and waits it out as before.
+- Declined (PR review). Measuring the cycle with a monotonic clock: evidence is stamped with the wall clock, so a step back already makes it future-dated and refused until it catches up; the clamp only keeps the wait at one interval.
 - Low, rejected. The warning latch re-arms on a short cycle, so it can repeat; harmless and rare.
 - Low, patched. A test assertion that held on the old loop was joined by one that checks the pass time counts against the interval.
 

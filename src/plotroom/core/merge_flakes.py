@@ -416,7 +416,12 @@ def main_pairs(
 
 
 async def record_main_flakes(
-    uow: UnitOfWork, repository: str, pair: MainPair, comparison: GitHubResource | None
+    uow: UnitOfWork,
+    repository: str,
+    pair: MainPair,
+    comparison: GitHubResource | None,
+    *,
+    ignored_checks: Iterable[str] = (),
 ) -> None:
     paths: set[str] | None = None
     if pair.base != pair.head:
@@ -429,6 +434,9 @@ async def record_main_flakes(
         changed_paths=paths,
         require_test_pass=pair.require_test_pass,
     )
+    if pair.base == pair.head and pair.failure.fields["name"] in frozenset(ignored_checks):
+        # A named job's same-head retry opens no candidate, but still proves the main failure flaky.
+        candidates = ()
     await _record_candidates(uow, repository, candidates)
     if fully_proven:
         check_id = pair.failure.fields["id"]

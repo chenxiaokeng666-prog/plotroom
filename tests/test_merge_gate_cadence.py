@@ -20,7 +20,8 @@ from fakes import FixedClock
 from plotroom.adapters import github as github_module
 from plotroom.adapters.github import github_secret_name, repository_client
 from plotroom.adapters.github.details import GitHubDetailPoller
-from plotroom.core.github import PullRequest
+from plotroom.core.events import format_time
+from plotroom.core.github import DETAILS, FetchRetry, PullRequest
 from plotroom.core.ledger import Ledger
 from test_merge_controller_e2e import (
     LATER,
@@ -203,3 +204,31 @@ async def test_a_wall_clock_stepped_back_does_not_lengthen_the_wait(
     observer = slow_github(monkeypatch, repository, clock, -2.0)  # every request steps it back
     await run_cycles(tmp_path, observer, 2)
     assert set(observer.delays) == {POLL}
+
+
+async def test_a_cooldown_begun_by_the_detail_pass_is_waited_out_after_it(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    busy_repository(repository)
+    observer = slow_github(monkeypatch, repository, clock, 0.5)
+    detail_poll = GitHubDetailPoller.poll
+    limited = False
+
+    async def rate_limited_once(self: GitHubDetailPoller, client: httpx.AsyncClient) -> None:
+        nonlocal limited
+        await detail_poll(self, client)
+        if not limited:
+            limited = True
+            until = format_time(clock.now() + timedelta(seconds=30))
+            await self.ledger.run(
+                "system",
+                lambda uow: uow.save_fetch_retry(
+                    self.api.repository, DETAILS, FetchRetry(until, 60)
+                ),
+            )
+
+    monkeypatch.setattr(GitHubDetailPoller, "poll", rate_limited_once)
+    await run_cycles(tmp_path, observer, 2)
+    # Not the 15 s rest of a 70 s pass: the loop must not wake into the cooldown and skip a poll.
+    assert observer.delays[0] >= POLL

@@ -369,11 +369,7 @@ class GitHubPoller:
             await self._ledger.clear_github_pull_backfill(self._repo)
             self._marker_swept = True
         retry = await self._ledger.fetch_retry(self._repo, PULL_REQUESTS)
-        detail_retry = await self._ledger.fetch_retry(self._repo, DETAILS)
-        self._retry_at = max(
-            (datetime.fromisoformat(row.until) for row in (retry, detail_retry) if row),
-            default=None,
-        )
+        self._retry_at = await self._cooldown_until()
         if self._retry_at is not None and self._clock.now() < self._retry_at:
             await self._ledger.set_github_error("GitHub rate limit reached")
             return False
@@ -395,6 +391,13 @@ class GitHubPoller:
         if not full:
             return await self._poll_incremental(client, baseline, mark, retry)
         return await self._walk(client, baseline, mark, retry)
+
+    async def _cooldown_until(self) -> datetime | None:
+        retries = (
+            await self._ledger.fetch_retry(self._repo, PULL_REQUESTS),
+            await self._ledger.fetch_retry(self._repo, DETAILS),
+        )
+        return max((datetime.fromisoformat(row.until) for row in retries if row), default=None)
 
     async def _poll_incremental(
         self,
@@ -500,6 +503,11 @@ class GitHubPoller:
                     await after_pull(client)
                 # A wall clock stepped back during the cycle must not lengthen the wait.
                 took = max(0.0, (self._clock.now() - began).total_seconds())
+                if self._retry_at is None:
+                    # The detail pass can start a cooldown after the list poll read its own.
+                    until = await self._cooldown_until()
+                    if until is not None and until > self._clock.now():
+                        self._retry_at = until
                 # The merge gate trusts evidence for FRESHNESS_INTERVALS intervals (the config)
                 # and each cycle refreshes it once, so a cycle longer than the window less its
                 # rest leaves the gate stale just before the next refresh.

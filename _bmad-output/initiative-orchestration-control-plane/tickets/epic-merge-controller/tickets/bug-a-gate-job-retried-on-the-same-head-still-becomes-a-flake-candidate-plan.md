@@ -37,6 +37,7 @@ context: []
 
 - Route oneshot: a keyword argument in `core/merge_flakes.py`, one call site in `adapters/github/details.py`, tests in `tests/test_merge_flakes.py` (the unit cases and one through the real poller), and the flake section of `docs/features.md`.
 - `record_same_head` also runs for main-history check reads, so a named job is ignored there as well; the ticket's "no candidate of any kind" reads the same way.
+- Main-history pairs reach `record_main_flakes`, which also emits `same_head_pass` candidates when a run's retry has the same head. It now takes the ignored names too and drops only those candidates, keeping the `MAIN_FLAKE_EVENT` proof and the cross-main candidates (found in PR review).
 
 ## Plan Change Log
 

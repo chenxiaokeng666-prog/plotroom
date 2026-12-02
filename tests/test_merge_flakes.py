@@ -557,6 +557,39 @@ async def test_main_unchanged_test_pass_ignores_only_workflow_paths(path: str, o
         uow.append.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("ignored", "kinds"),
+    [
+        (("test",), [MAIN_FLAKE_EVENT]),  # no candidate, but main's failure is still proven flaky
+        (("other",), [FLAKE_EVENT, MAIN_FLAKE_EVENT]),
+        ((), [FLAKE_EVENT, MAIN_FLAKE_EVENT]),
+    ],
+)
+async def test_main_history_same_head_retry_honors_ignore_checks(
+    ignored: tuple[str, ...], kinds: list[str]
+) -> None:
+    failure, success = _failure_and_success("tests/test_x.py", success_sha=FIRST)
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    pair = MainPair(failure, success, require_test_pass=True)
+    await record_main_flakes(uow, REPO, pair, None, ignored_checks=ignored)
+    assert [call.args[0].kind for call in uow.append.await_args_list] == kinds
+
+
+async def test_a_named_job_still_opens_a_candidate_across_main_commits() -> None:
+    failure, success = _failure_and_success("tests/test_x.py", success_sha=MAIN_SHA)
+    comparison = GitHubResource((), attributes={"paths": ["src/app.py"]})
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_main_flakes(
+        uow, REPO, MainPair(failure, success), comparison, ignored_checks=("test",)
+    )
+    candidate = uow.append.await_args_list[0].args[0]
+    assert candidate.fields["pattern"] == "main_unchanged_test_pass"
+
+
 SAME_HEAD_RECOVERIES: list[tuple[bool, tuple[dict[str, Any], ...], int | None]] = [
     (True, ({},), None),
     (True, ({"passed_tests": []},), None),

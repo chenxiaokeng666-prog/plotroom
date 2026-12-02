@@ -775,7 +775,11 @@ class GitHubDetailPoller:
             await self.ledger.run(
                 "system",
                 partial(
-                    record_main_flakes, repository=api.repository, pair=pair, comparison=comparison
+                    record_main_flakes,
+                    repository=api.repository,
+                    pair=pair,
+                    comparison=comparison,
+                    ignored_checks=self.ledger.merge_gate_policy.ignore_checks,
                 ),
             )
 
