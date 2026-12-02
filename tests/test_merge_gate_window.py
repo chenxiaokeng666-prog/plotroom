@@ -115,12 +115,34 @@ def running(began_ago: object, *, period: object = None, complete: bool = True) 
 
 
 def test_a_cycle_in_progress_stretches_the_window_until_one_is_measured() -> None:
-    # The first cycle of a trial took 189 s; judged at 150 s into it the window is 300 s.
-    assert widen_for_cycle(running(150), POLICY, NOW).max_age == timedelta(seconds=300)
-    assert widen_for_cycle(running(189), POLICY, NOW).max_age == timedelta(seconds=378)
-    assert widen_for_cycle(running(30), POLICY, NOW) == POLICY  # a short run changes nothing
+    # The first cycle of a trial took 189 s; judged at 150 s into it the window is the 120 s
+    # configured plus the 150 s the cycle has run, which holds everything read during the cycle.
+    assert widen_for_cycle(running(150), POLICY, NOW).max_age == timedelta(seconds=270)
+    assert widen_for_cycle(running(189), POLICY, NOW).max_age == timedelta(seconds=309)
+    assert widen_for_cycle(running(0.001), POLICY, NOW).max_age >= POLICY.max_age
     # The pull request row window rests on the cycles between full walks, not on a lower bound.
     assert widen_for_cycle(running(189), POLICY, NOW).pull_max_age == POLICY.pull_max_age
+
+
+def test_the_pull_request_row_window_is_at_least_the_widened_evidence_window() -> None:
+    short = replace(POLICY, max_age=timedelta(seconds=2), pull_max_age=timedelta(seconds=62))
+    widened = widen_for_cycle(running(100), short, NOW)
+    assert widened.max_age == timedelta(seconds=102)
+    assert widened.pull_max_age == timedelta(seconds=102)
+    assert (
+        widen_for_cycle(running(100), replace(short, pull_max_age=None), NOW).pull_max_age is None
+    )
+
+
+@pytest.mark.parametrize("age_at_start", [5, 100, 119, 120, 121, 130, 600])
+def test_evidence_does_not_turn_fresh_again_while_the_first_cycle_runs(age_at_start: int) -> None:
+    """The cutoff stays where it was at the start: stale stays stale; fresh goes stale at the cap."""
+    verdicts: list[bool] = []
+    for elapsed in range(0, 5000, 7):
+        window = widen_for_cycle(running(elapsed), POLICY, NOW).max_age
+        verdicts.append(timedelta(seconds=age_at_start + elapsed) <= window)
+    assert verdicts[0] is (age_at_start <= POLICY.max_age.total_seconds())
+    assert verdicts == sorted(verdicts, reverse=True)  # fresh, then stale; never stale, then fresh
 
 
 def test_the_window_of_a_cycle_in_progress_stops_growing_at_the_cap() -> None:
@@ -133,7 +155,7 @@ def test_a_measured_period_wins_over_the_cycle_in_progress() -> None:
     assert widen_for_cycle(running(700, period=293), POLICY, NOW).max_age == timedelta(seconds=586)
 
 
-@pytest.mark.parametrize("began", ["yesterday", "2026-12-02T12:00:00", 12, "", None])
+@pytest.mark.parametrize("began", ["yesterday", "2026-12-02T12:00:00", [], "", None])
 def test_a_bad_mark_of_a_cycle_in_progress_leaves_the_window_alone(began: object) -> None:
     assert widen_for_cycle(running(began), POLICY, NOW) == POLICY
     future = (NOW + timedelta(minutes=10)).isoformat()

@@ -28,12 +28,16 @@ _ERROR_LINE = re.compile(
 )
 _NO_ERROR = re.compile(r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b")
 # A line that reports a test passing says nothing of a failure, whatever its test id spells:
-# pytest -v ("tests/errors/test_x.py::test_y[error-case] PASSED  [ 25%]"), its progress lines
-# ("tests/test_x.py ....  [ 25%]") and go test ("--- PASS: TestError").
+# pytest -v ("tests/errors/test_x.py::test_y[error-case] PASSED  [ 25%]", or xdist's
+# "[gw0] [ 25%] PASSED tests/..."), its progress lines ("tests/test_x.py ....  [ 25%]") and go
+# test ("--- PASS: TestError"). A failed test's line, or a diagnostic ending in a percentage, is
+# not one.
 _PASSING = re.compile(
-    r"\b(PASSED|SKIPPED|XFAIL|XPASS)\b|^--- (PASS|SKIP)\b|^=== RUN\b|\[\s*\d+%\]\s*$"
+    r"^\S+::.*\b(?:PASSED|SKIPPED|XFAIL|XPASS)\b(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?\s*$"
+    r"|^(?:\[gw\d+\]\s+)?(?:\[\s*\d+%\]\s+)?(?:PASSED|SKIPPED|XFAIL|XPASS)\s+\S+::"
+    r"|^\S+\.py\s+[.sxX]+\s+\[\s*\d+%\]\s*$"
+    r"|^--- (?:PASS|SKIP)\b|^=== RUN\b"
 )
-_COUNTED_FAILURE = re.compile(r"(?i)\b[1-9]\d* (failed|failures?|errors?)\b")
 _EXIT_STATUS = re.compile(r"^(?:##\[error\])?Process completed with exit code -?\d+\.?$")
 _PYTEST_SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
 _PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
@@ -81,7 +85,7 @@ def is_exit_status(message: str) -> bool:
 
 
 def _is_passing(text: str) -> bool:
-    return bool(_PASSING.search(text)) and not _COUNTED_FAILURE.search(text)
+    return bool(_PASSING.search(text))
 
 
 def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | None) -> int | None:

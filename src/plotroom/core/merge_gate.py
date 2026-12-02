@@ -205,18 +205,24 @@ def widen_for_cycle(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -
     healthy polling is. The window never shrinks below the configured one; a period past the
     cap, or a poller that has stopped, still leaves the evidence older than the window.
 
-    Until the first cycle has finished there is no measure, but the cycle in progress has lasted
-    at least as long as it has run, so that is the period until the real one lands. The window
-    stops growing at the cap, so a poller that stopped mid-cycle still turns stale.
+    Until the first cycle has finished there is no measure, so the window is the configured one
+    plus the time the cycle in progress has run (the cycle lasts at least that long). It stops
+    growing at the cap, so a poller that stopped mid-cycle still turns stale.
     """
     period = cycle_period(snapshot.poll_cycle)
     if period is None:
-        # A lower bound is a weak basis for the pull request row window, which rests on the
-        # cycles between full walks; the first poll of a process is a walk, so rows are fresh.
         elapsed = cycle_elapsed(snapshot.poll_cycle, now)
         if elapsed is None:
             return policy
-        return replace(policy, max_age=evidence_window(policy.max_age, elapsed))
+        # The cutoff stays where it was when the cycle began: evidence that was fresh then stays
+        # fresh, and evidence that was stale then stays stale, however long the cycle runs. (A
+        # window that grew faster than the evidence aged would make old evidence fresh again.)
+        # Evidence read during the cycle is younger than the cycle, so it is always inside.
+        max_age = max(policy.max_age, min(MAX_WINDOW, policy.max_age + timedelta(seconds=elapsed)))
+        # The pull request row window rests on the cycles between full walks, which a lower bound
+        # does not measure, so it is only kept as wide as the evidence window.
+        pull_age = max(policy.pull_max_age, max_age) if policy.pull_max_age else None
+        return replace(policy, max_age=max_age, pull_max_age=pull_age)
     max_age = evidence_window(policy.max_age, period)
     # A pull request row nothing touched is refreshed only by the full list walk, every
     # RECONCILE_EVERY cycles: so by the cycles, or by the longest time between walks.

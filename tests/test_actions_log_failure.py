@@ -319,3 +319,30 @@ def actions_step(output: list[str]) -> str:
     lines = ["##[group]Run ./check.sh", "##[endgroup]", *output]
     lines.append("##[error]Process completed with exit code 1.")
     return "\n".join(f"2026-12-01T17:41:56.0000000Z {line}" for line in lines)
+
+
+def test_a_failed_test_line_ending_in_a_percentage_is_not_a_passing_line() -> None:
+    # pytest -v --tb=no -rN: no traceback section and no short summary to anchor on.
+    log = actions_step(
+        [
+            "tests/test_x.py::test_a PASSED                                         [ 50%]",
+            "tests/test_x.py::test_b FAILED                                         [100%]",
+            "=========================== 1 failed, 1 passed in 0.05s ============================",
+        ]
+    )
+    failure = locate_failure(log)
+    assert failure is not None
+    assert log_lines(log)[failure.line].startswith("tests/test_x.py::test_b FAILED")
+
+
+def test_a_diagnostic_ending_in_a_percentage_is_still_an_error_line() -> None:
+    log = actions_step(["uploading", "Error: upload failed [50%]", "cleaning up"])
+    failure = locate_failure(log)
+    assert failure is not None
+    assert log_lines(log)[failure.line] == "Error: upload failed [50%]"
+    xdist = actions_step(
+        ["[gw0] [ 25%] PASSED tests/errors/test_x.py::test_a[error-case]", "Error: boom"]
+    )
+    failure = locate_failure(xdist)
+    assert failure is not None
+    assert log_lines(xdist)[failure.line] == "Error: boom"
