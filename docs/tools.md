@@ -23,7 +23,12 @@ advice: it does not stop anyone from merging outside the gate.
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs. A job with a kept log gives its failing step, and, when it has no test evidence of
 its own, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
-it. When every listed job's log shows when it failed, the item names a `root_cause`: the job that
+it. For a pytest step that is the first `E` line of its failures or errors, or else the first
+failed test its summary lists; for any other step it is the first error-looking line that does not
+report a passing test, or the step's last lines when it names no error. GitHub's own annotation
+for a failed step, which says only "Process completed with exit code 1.", is not used as a
+test or an excerpt, and neither is any other annotation of the workflow itself. An annotation that
+names a reason but no test is given as `annotations` when the job's log is not kept. When every listed job's log shows when it failed, the item names a `root_cause`: the job that
 failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
 Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
 step; every page also gives `step_offset` and `failure_offset` to page from there.

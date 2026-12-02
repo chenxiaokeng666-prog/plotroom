@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
-from plotroom.core.job_failure import Failure, locate_failure, log_lines
-from plotroom.core.merge_flakes import FAILURES
+from plotroom.core.job_failure import Failure, block_end, is_exit_status, locate_failure, log_lines
+from plotroom.core.merge_flakes import FAILURES, has_test_identity, in_workflow_folder
 from plotroom.core.merge_gate import (
     POLL_CYCLE,
     GatePolicy,
@@ -69,7 +69,7 @@ def log_excerpt(text: str) -> str:
     lines = log_lines(text)
     failure = locate_failure(text)
     if failure is not None:
-        return excerpt("\n".join(lines[failure.line : failure.end]))
+        return excerpt("\n".join(lines[failure.line : block_end(lines, failure)]))
     if "Post job cleanup." in lines:
         lines = lines[: lines.index("Post job cleanup.")]
     return excerpt("\n".join(lines), tail=True)
@@ -151,22 +151,37 @@ def job_report(
         "log_kept": log is not None,
     }
     tests: list[dict[str, Any]] = []
+    notes: list[dict[str, str]] = []
     check_id = job.get("check_run_id")
     if checks is not None and check_id is not None:
         for check in checks.records:
             if check.fields.get("id") == check_id:
                 for entry in check.details.get("annotations", []):
-                    tests.append(
-                        {
-                            "path": entry["path"],
-                            "test": entry["test_id"],
-                            "excerpt": excerpt(str(entry.get("excerpt", ""))),
-                        }
+                    message = str(entry.get("excerpt", ""))
+                    # A workflow's own annotation (a step's exit status, ``::error title=...``) is
+                    # filed under the workflow, not under a test.
+                    path = str(entry["path"])
+                    named = has_test_identity(path, entry["test_id"]) and not (
+                        path == ".github" or in_workflow_folder(path)
                     )
+                    if named:
+                        tests.append(
+                            {
+                                "path": entry["path"],
+                                "test": entry["test_id"],
+                                "excerpt": excerpt(message),
+                            }
+                        )
+                    elif message and not is_exit_status(message):
+                        # GitHub annotates every failed step with its exit status, which names
+                        # no test and gives no reason; it must not stand in for the log.
+                        notes.append({"path": entry["path"], "excerpt": excerpt(message)})
     if tests:
         report["tests"] = tests[:MAX_TESTS_PER_JOB]
         if len(tests) > MAX_TESTS_PER_JOB:
             report["tests_omitted"] = len(tests) - MAX_TESTS_PER_JOB
+    if notes and log is None:
+        report["annotations"] = notes[:MAX_TESTS_PER_JOB]
     if log is not None:
         failure = locate_failure(log["text"])
         if failure is not None and failure.step is not None:

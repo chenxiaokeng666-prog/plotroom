@@ -14,6 +14,7 @@ from datetime import datetime
 
 STEP_WIDTH = 120
 MAX_TEST_IDS = 20
+EXCERPT_CONTEXT = 2  # lines of a step's output kept when it names no error
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?")
@@ -26,6 +27,22 @@ _ERROR_LINE = re.compile(
     r"|^E {2,}\S)"
 )
 _NO_ERROR = re.compile(r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b")
+# A line that reports a test passing says nothing of a failure, whatever its test id spells:
+# pytest -v ("tests/errors/test_x.py::test_y[error-case] PASSED  [ 25%]", or xdist's
+# "[gw0] [ 25%] PASSED tests/..."), its progress lines ("tests/test_x.py ....  [ 25%]") and go
+# test ("--- PASS: TestError"). A failed test's line, or a diagnostic ending in a percentage, is
+# not one.
+_PASSING = re.compile(
+    r"^\S+::.*\b(?:PASSED|SKIPPED|XFAIL|XPASS)\b(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?\s*$"
+    r"|^(?:\[gw\d+\]\s+)?(?:\[\s*\d+%\]\s+)?(?:PASSED|SKIPPED|XFAIL|XPASS)\s+\S+::"
+    r"|^\S+\.py\s+[.sxX]+\s+\[\s*\d+%\]\s*$"
+    r"|^--- (?:PASS|SKIP)\b|^=== RUN\b"
+)
+_EXIT_STATUS = re.compile(r"^(?:##\[error\])?Process completed with exit code -?\d+\.?$")
+_PYTEST_SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
+_PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
+_PYTEST_E_LINE = re.compile(r"^E {2,}\S")
+_PYTEST_BLOCK = re.compile(r"^(_+ .+ _+|={3,} .*)$")
 _TEST_ID = (
     # pytest's short summary: a node id may hold spaces (a parameter), and ends at " - message"
     re.compile(r"^(?:FAILED|ERROR) (\S+::.+?)(?: - .*)?\s*$"),
@@ -46,7 +63,7 @@ class Failure:
 
 
 def _clean(line: str) -> tuple[str, datetime | None]:
-    line = _ANSI.sub("", line)
+    line = _ANSI.sub("", line.lstrip("\ufeff"))  # the first line of a log carries a byte order mark
     match = _TIMESTAMP.match(line)
     if match is None:
         return line.strip(), None
@@ -60,6 +77,70 @@ def _clean(line: str) -> tuple[str, datetime | None]:
 def log_lines(text: str) -> list[str]:
     """The log's lines without their timestamps."""
     return [_clean(line)[0] for line in text.splitlines()]
+
+
+def is_exit_status(message: str) -> bool:
+    """Whether a message is only the runner's report of a step's exit status, not a reason."""
+    return bool(_EXIT_STATUS.match(message.strip()))
+
+
+def _is_passing(text: str) -> bool:
+    return bool(_PASSING.search(text))
+
+
+def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | None) -> int | None:
+    """The line where the failing step's own output shows what went wrong.
+
+    A pytest run is read by its structure: the first ``E`` line of its FAILURES or ERRORS section,
+    else the first failed test its summary lists. That text also survives a log cut at its head.
+    Any other step gives its first error-looking line that does not report something passing. A
+    step with no such line gives the end of its own output, never the generic ``##[error]``
+    annotation GitHub adds after it.
+    """
+    stop = min(stop, len(texts) - 1)
+    summary = next((i for i in range(first, stop + 1) if _PYTEST_SUMMARY.match(texts[i])), None)
+    section = next((i for i in range(first, stop + 1) if _PYTEST_SECTION.match(texts[i])), None)
+    if section is not None or summary is not None:
+        begin = section if section is not None else first
+        until = summary if summary is not None and summary > begin else stop + 1
+        for i in range(begin, until):
+            if _PYTEST_E_LINE.match(texts[i]):
+                return i
+        if summary is not None:
+            for i in range(summary + 1, stop + 1):
+                if any(pattern.match(texts[i]) for pattern in _TEST_ID):
+                    return i
+    for i in range(first, stop + 1):
+        if (
+            _ERROR_LINE.search(texts[i])
+            and not _NO_ERROR.search(texts[i])
+            and not _is_passing(texts[i])
+            and not _EXIT_STATUS.match(texts[i])
+        ):
+            return i
+    if marker is None:
+        return None
+    # The step's last lines before the mark: all it said about why it failed.
+    if not _EXIT_STATUS.match(texts[marker]):
+        return marker  # an error mark that says more than the exit status is the best line
+    output = [i for i in range(first, marker) if texts[i] and not texts[i].startswith("##[")]
+    return output[-EXCERPT_CONTEXT] if len(output) >= EXCERPT_CONTEXT else (output or [marker])[0]
+
+
+def block_end(lines: list[str], failure: Failure) -> int:
+    """Where the failure's own text ends: at the runner's exit status, which is not a reason.
+
+    A pytest report also stops at the next report's header.
+    """
+    pytest = bool(_PYTEST_E_LINE.match(lines[failure.line]))
+    return next(
+        (
+            i
+            for i in range(failure.line + 1, failure.end)
+            if _EXIT_STATUS.match(lines[i]) or (pytest and _PYTEST_BLOCK.match(lines[i]))
+        ),
+        failure.end,
+    )
 
 
 def locate_failure(text: str) -> Failure | None:
@@ -94,14 +175,7 @@ def locate_failure(text: str) -> Failure | None:
                 break
             if texts[i].startswith("##["):
                 break
-    line = next(
-        (
-            i
-            for i in range(first, stop + 1)
-            if _ERROR_LINE.search(texts[i]) and not _NO_ERROR.search(texts[i])
-        ),
-        marker,
-    )
+    line = _first_failure_line(texts, first, stop, marker)
     if line is None:
         return None
     step = None

@@ -156,10 +156,12 @@ seconds gives about ten minutes). The window never shrinks below twice `poll_sec
 stops growing at 15 minutes (the cap limits only this automatic widening: a longer window that
 `poll_seconds` itself gives, twice 600 seconds for example, is kept). Evidence older than the window still refuses, so a stopped poller
 makes `merge_gate` answer `pr_stale` or `checks_stale` within that window. A period that does not
-fit even the 15-minute window leaves `merge_gate` refusing until cycles are shorter. The first
-cycle after a start, a cycle much longer than its predecessors (the full pull request walk every
-60th poll), and a rate-limit cooldown can still age evidence past the window once; a cooldown is
-never counted as a cycle's period. A forward clock step or a paused process counts as a slow cycle, so the window can sit at its cap for the next five cycles. A pull request row that no recent change touched is refreshed
+fit even the 15-minute window leaves `merge_gate` refusing until cycles are shorter. Until the
+first cycle after a start has finished there is no measured period, so the gate goes by how long
+that cycle has run, which is at least as long as its period, and holds the same 15-minute cap: a
+poller that stops mid-cycle still turns stale. A cycle much longer than its predecessors (the
+full pull request walk every 60th poll) and a rate-limit cooldown can still age evidence past
+the window once; a cooldown is never counted as a cycle's period. A forward clock step or a paused process counts as a slow cycle, so the window can sit at its cap for the next five cycles. A pull request row that no recent change touched is refreshed
 only by the full walk, so its window is the longer of 62 periods and the time the poller has seen
 between full walks, so a return to fast cycles does not strand it.
 
