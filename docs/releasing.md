@@ -30,7 +30,7 @@ Please rewrites the PR; edit it just before merging.
 
 **If publishing fails,** rerun the failed jobs of that run; a registry that already holds the exact
 verified files is accepted and anything different fails closed. If the artifacts expired, dispatch
-**Release** on `main` with `tag` set to the release tag (for example `v0.2.1`). It refuses a tag that has no published GitHub release or whose commit is not on `main`, then builds that
+**Release** on `main`, only when no run for that tag is still publishing, with `tag` set to the release tag (for example `v0.2.1`). It refuses a tag that has no published GitHub release or whose commit is not on `main`, then builds that
 tag's commit again and publishes the same way. If GHCR already holds the index and the artifacts have
 expired, a rebuild can differ from it (base images move) and GHCR refuses it, so rerun failed jobs
 while the run's artifacts last (GitHub keeps them 90 days). This works only for tags released with this flow: an
