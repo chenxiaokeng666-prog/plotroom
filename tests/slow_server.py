@@ -22,7 +22,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-POLL_TIMEOUT = 60.0
+from patience import HANG_GUARD
+
+POLL_TIMEOUT = HANG_GUARD
 
 
 class SlowState:
