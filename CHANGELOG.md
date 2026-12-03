@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.4 (2026-12-02)
+
+## What's Changed
+* fix: count only real tests among failure annotations by @mgd43b in https://github.com/mgd43b/plotroom/pull/333
+* docs: file two backlog bugs from #328 (#329, #332) by @mgd43b in https://github.com/mgd43b/plotroom/pull/330
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.3...v0.2.4
+
 ## 0.2.3 (2026-12-02)
 
 ## What's Changed
