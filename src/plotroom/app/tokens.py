@@ -14,10 +14,10 @@ import re
 import secrets
 import stat
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from plotroom.core.roles import Identity, validate_token_role
 
@@ -45,12 +45,23 @@ class _InstanceRecord(TypedDict):
     hash: str
     project: str
     role: str
+    cwd: NotRequired[str]  # the working directory the token is bound to; absent when unbound
 
 
 @dataclass(frozen=True)
 class IssuedToken:
     token_id: str
     bearer: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class TokenSummary:
+    """What token administration shows about a token. Never its hash or bearer."""
+
+    token_id: str
+    project: str
+    role: str
+    binding: str | None
 
 
 def local_token_path() -> Path:
@@ -108,8 +119,10 @@ def _validate_instance(path: Path, records: dict[str, Any]) -> dict[str, _Instan
             raise TokenError(f"invalid instance token file {path}")
         record = cast("dict[str, Any]", raw)
         digest, project, role = record.get("hash"), record.get("project"), record.get("role")
+        binding = record.get("cwd")
         if (
-            record.keys() != {"hash", "project", "role"}
+            record.keys() - {"cwd"} != {"hash", "project", "role"}
+            or ("cwd" in record and not _valid_binding(binding))
             or not isinstance(digest, str)
             or not _HASH.fullmatch(digest)
             or not isinstance(project, str)
@@ -122,6 +135,24 @@ def _validate_instance(path: Path, records: dict[str, Any]) -> dict[str, _Instan
         except ValueError:
             raise TokenError(f"invalid instance token file {path}") from None
     return cast("dict[str, _InstanceRecord]", records)
+
+
+def _valid_binding(binding: object) -> bool:
+    return (
+        isinstance(binding, str)
+        and "\0" not in binding
+        and Path(binding).is_absolute()
+        and binding == str(Path(binding))
+    )
+
+
+def _binding_for(directory: str | Path) -> str:
+    """The absolute, symlink-free form a binding is stored in."""
+    try:
+        resolved = Path(directory).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise TokenError("the binding directory cannot be resolved") from exc
+    return str(resolved)
 
 
 def _read_local(path: Path) -> dict[str, dict[str, str]]:
@@ -170,17 +201,28 @@ class TokenRegistry:
         self._data_dir = data_dir.resolve()
         self.path = self._data_dir / INSTANCE_TOKEN_FILE_NAME
 
-    def issue(self, project_id: str, role: str, *, local: bool = True) -> IssuedToken:
+    def issue(
+        self,
+        project_id: str,
+        role: str,
+        *,
+        local: bool = True,
+        binding: str | Path | None = None,
+    ) -> IssuedToken:
         if not project_id:
             raise TokenError("invalid token project ID")
         validate_token_role(role)
+        bound = None if binding is None else _binding_for(binding)
         with _locked(self.path):
             records = _read_instance(self.path)
             token_id = secrets.token_hex(12)
             while token_id in records:
                 token_id = secrets.token_hex(12)
             bearer = f"{token_id}.{secrets.token_urlsafe(32)}"
-            records[token_id] = {"hash": _digest(bearer), "project": project_id, "role": role}
+            record: _InstanceRecord = {"hash": _digest(bearer), "project": project_id, "role": role}
+            if bound is not None:
+                record["cwd"] = bound
+            records[token_id] = record
             if local:
                 self._save_locally(token_id, bearer, records)
             else:
@@ -228,6 +270,45 @@ class TokenRegistry:
                 del entries[token_id]
                 _write(path, local_records)
 
+    def bind(self, token_id: str, directory: str | Path) -> str:
+        """Limit a token to a working directory; returns the stored, resolved directory."""
+        bound = _binding_for(directory)
+
+        def set_binding(record: _InstanceRecord) -> None:
+            record["cwd"] = bound
+
+        self._update(token_id, set_binding)
+        return bound
+
+    def unbind(self, token_id: str) -> None:
+        def clear_binding(record: _InstanceRecord) -> None:
+            record.pop("cwd", None)
+
+        self._update(token_id, clear_binding)
+
+    def _update(self, token_id: str, change: Callable[[_InstanceRecord], None]) -> None:
+        if not _ID.fullmatch(token_id):
+            raise TokenError("invalid token ID")
+        with _locked(self.path):
+            records = _read_instance(self.path)
+            if token_id not in records:
+                raise TokenError("no token with that ID")
+            change(records[token_id])
+            _write(self.path, records)
+
+    def show(self, token_id: str | None = None) -> list[TokenSummary]:
+        """The issued tokens (one when ``token_id`` is given), without their hashes."""
+        if token_id is not None and not _ID.fullmatch(token_id):
+            raise TokenError("invalid token ID")
+        records = _read_instance(self.path)
+        if token_id is not None and token_id not in records:
+            raise TokenError("no token with that ID")
+        return [
+            TokenSummary(ident, record["project"], record["role"], record.get("cwd"))
+            for ident, record in sorted(records.items())
+            if token_id in (None, ident)
+        ]
+
     async def has_role(self, project_id: str, role: str) -> bool:
         """Check whether the instance has a token for the project role."""
         try:
@@ -262,4 +343,4 @@ class TokenRegistry:
         ):
             return None
         record = _validate_instance(self.path, records)[token_id]
-        return Identity(record["project"], record["role"])
+        return Identity(record["project"], record["role"], record.get("cwd"))

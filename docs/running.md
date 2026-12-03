@@ -23,12 +23,12 @@ uv run --locked plotroom token issue --config ../plotroom.toml --project example
 uv run --locked plotroom token issue --config ../plotroom.toml --project example --role worker:agent
 ```
 
-Configure each MCP client to launch the stdio proxy. Set `--directory` to the absolute checkout
+Configure each MCP client to launch the stdio proxy. Set `--project` to the absolute checkout
 path so uv finds the project even when the client starts elsewhere. Set `--config` to the absolute
 TOML path and replace `YOUR_TOKEN_ID` with the ID for that client's role.
 
 ```sh
-uv --directory /path/to/plotroom run --locked plotroom connect --stdio \
+uv --project /path/to/plotroom run --locked plotroom connect --stdio \
   --config /path/to/plotroom.toml --token-id YOUR_TOKEN_ID
 ```
 
@@ -50,6 +50,44 @@ configure trust. These bearer connections go directly to the endpoint and bypass
 
 Docker Compose and the Helm chart are covered below. See the [local server and ledger design](../_bmad-output/initiative-orchestration-control-plane/tickets/epic-server-and-ledger/epic-server-and-ledger.md)
 and the [architecture notes](../_bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md).
+
+### Limit a token to one directory
+
+Claude Code applies a repository's local MCP entry in every worktree of that repository, so an
+orchestrator entry, and its token, is visible to every lane session on the machine. A token can
+carry a binding: a working-directory prefix. The stdio proxy reports the directory it runs in, and
+the server refuses each call from a bound token whose reported directory is outside the binding.
+It also refuses a bound token that reports no directory, such as a direct HTTP caller. The error
+names the binding and never the token. Tokens without a binding behave as before, and a token file
+from before bindings works unchanged.
+
+```sh
+plotroom token issue --config plotroom.toml --project example --role orchestrator \
+  --bind-dir /path/to/the/orchestrator/checkout
+plotroom token bind --config plotroom.toml TOKEN_ID /path/to/the/orchestrator/checkout
+plotroom token show --config plotroom.toml            # every token; add a token ID for one
+plotroom token unbind --config plotroom.toml TOKEN_ID
+```
+
+These commands work without a running daemon, and a change applies to the next request. A binding
+is stored with symlinks resolved, and a reported directory is resolved the same way, so a symlink
+cannot move a path in or out. Paths compare by whole components: a binding of `/a/b` admits
+`/a/b/c` and not `/a/bc`. The directory is the proxy's own working directory, so launch it with
+`uv --project /path/to/plotroom run ...` rather than `uv --directory`, which changes the
+directory the proxy sees to the checkout. The server does the resolving, so a binding assumes the
+server and the proxy share a filesystem: use it with a local daemon. The proxy reports its
+directory only to a local daemon (the private socket or a loopback URL), never to a remote
+endpoint, so a bound token used through one is refused. A binding admits every directory under it,
+including a lane worktree nested inside the bound checkout (Claude Code's default puts worktrees
+under `.claude/worktrees/`). Bind the orchestrator token to a directory that contains no lane
+worktree, or keep lane worktrees outside the bound tree, after symlinks are resolved. (Binding a
+session id instead of a directory is not supported yet.)
+
+**This guards against mistakes, not against a lane determined to use the token.** The client reports
+its own directory, so a caller can report any directory. Every lane runs as the same operating
+system user, which can read the local token file and so can use any token in it. A binding stops a
+lane from calling the orchestrator's tools by accident, such as through an inherited MCP entry. It
+is not an access control.
 
 ## Run locally with Docker Compose
 
