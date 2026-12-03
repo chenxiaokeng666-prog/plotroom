@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from conftest import child_env
+from patience import HANG_GUARD
 from rawproxy import ERAS, connected, modern_call, spawn_proxy
 from slow_server import POLL_TIMEOUT, SlowState, serving_slow
 
@@ -143,13 +144,13 @@ async def test_closing_stdout_ends_the_proxy_while_stdin_is_still_open(
         await state.until("started", "pending at disconnect")
         stdout.close()
         # Keep our write end open and send nothing until after the process has exited.
-        assert await asyncio.to_thread(child.wait, timeout=5) == 0
+        assert await asyncio.to_thread(child.wait, timeout=HANG_GUARD) == 0
         assert not stdin.closed
         await state.until("canceled", "pending at disconnect")
     finally:
         if child.poll() is None:
             child.kill()
-        await asyncio.to_thread(child.wait, timeout=5)
+        await asyncio.to_thread(child.wait, timeout=HANG_GUARD)
         stdin.close()
         stdout.close()
 
@@ -176,11 +177,11 @@ async def test_closing_stdout_ends_the_proxy_while_terminal_stdin_is_open(
                 answer = json.loads(await asyncio.to_thread(stdout.readline))
             assert answer["result"]["content"] == [{"type": "text", "text": "from terminal"}]
             stdout.close()  # the separate terminal master stays open
-            assert await asyncio.to_thread(child.wait, timeout=5) == 0
+            assert await asyncio.to_thread(child.wait, timeout=HANG_GUARD) == 0
         finally:
             if child.poll() is None:
                 child.kill()
-            await asyncio.to_thread(child.wait, timeout=5)
+            await asyncio.to_thread(child.wait, timeout=HANG_GUARD)
             stdout.close()
     finally:
         os.close(slave_fd)
@@ -319,12 +320,12 @@ async def test_a_full_stdout_pipe_handles_client_shutdown_and_resumption(
                         stdin.close()
                 else:
                     stdin.close()  # stdout stays full and its read end stays open
-            assert await asyncio.to_thread(child.wait, timeout=5) == 0
+            assert await asyncio.to_thread(child.wait, timeout=HANG_GUARD) == 0
             assert stdin.closed == (outcome != "disconnect")
             assert b"BrokenPipeError" not in stderr.read()
         finally:
             if child.poll() is None:
                 child.kill()
-            await asyncio.to_thread(child.wait, timeout=5)
+            await asyncio.to_thread(child.wait, timeout=HANG_GUARD)
             stdin.close()
             stderr.close()

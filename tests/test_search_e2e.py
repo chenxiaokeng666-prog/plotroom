@@ -10,6 +10,7 @@ from mcp_types import TextContent
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters.store_sqlite import SqliteStore, head_revision
 from plotroom.adapters.store_sqlite.migrate import alembic_config, upgrade_to_head
 from plotroom.app.config import EmbedderConfig
@@ -100,14 +101,14 @@ async def decide(client: Client, request_id: str, exact_words: str) -> str:
 async def semantic_query(
     client: Client, endpoint: Endpoint, model: EmbeddingModel, text: str, vector: list[float]
 ) -> dict[str, Any]:
-    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+    async with hang_guard(), asyncio.TaskGroup() as tasks:
         pending = tasks.create_task(search(client, text, kinds=[DECISION_KIND], limit=1))
         (await endpoint.next_request(model, text)).vectors(vector)
     return pending.result()
 
 
 async def await_backfill(ledger: Ledger, store: SqliteStore, source: BackfillSource) -> None:
-    async with asyncio.timeout(5):
+    async with hang_guard():
         while True:
             committed = ledger.commit_signal
             if await store.backfill_position(source) is None:

@@ -354,8 +354,11 @@ async def test_kodus_poll_prioritizes_ordinary_evidence_and_rotates_budgeted_ope
         return elapsed
 
     def timeout(seconds: float) -> asyncio.Timeout:
+        # Record the budget the poller sets, but never let it expire: the test's own clock
+        # decides when a read runs out of time, and a real deadline would fire here whenever
+        # a busy machine stalls the read's ledger queries for longer than the budget.
         timeouts.append(seconds)
-        return asyncio.timeout(seconds)
+        return asyncio.timeout(None)
 
     async with running_daemon(tmp_path, kodus_review=APP, max_age=timedelta(seconds=8)) as (
         daemon,

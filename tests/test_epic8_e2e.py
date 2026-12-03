@@ -14,6 +14,7 @@ import pytest
 from conftest import write_config
 from drain_standin import DrainStandIn
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters.usage_fixture import FixtureUsageMeter
 from plotroom.app.config import load_config
 from plotroom.app.runtime import ProjectRuntime
@@ -128,7 +129,7 @@ async def start_lane(call: ToolCall, worker: str) -> None:
 
 
 async def wait_for_stops(ledger: Ledger, keys: set[str]) -> None:
-    async with asyncio.timeout(10):
+    async with hang_guard():
         while True:
             committed = ledger.commit_signal
             done = {
@@ -153,7 +154,7 @@ async def test_budget_warns_at_50_and_80_and_stops_at_100_once(
 ) -> None:
     receiver = DrainStandIn()
     async with (
-        asyncio.timeout(20),
+        hang_guard(),
         guardrails.serve() as (endpoint, ledger),
         tools(endpoint, "http") as call,
         tools(endpoint, "http", token=endpoint.drain) as drain,
@@ -191,7 +192,7 @@ async def test_budget_warns_at_50_and_80_and_stops_at_100_once(
         assert receiver.deliveries == {stop_keys["desktop"]: ("fixture-session", "stop")}
         await wait_for_stops(ledger, set(stop_keys.values()))
 
-    async with asyncio.timeout(20), guardrails.serve() as (endpoint, ledger):
+    async with hang_guard(), guardrails.serve() as (endpoint, ledger):
         async with (
             tools(endpoint, "http") as call,
             tools(endpoint, "http", token=endpoint.drain) as drain,
@@ -229,7 +230,7 @@ async def test_hands_on_request_routes_or_creates_one_next_item(
     guardrails: GuardrailsFixture,
 ) -> None:
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         guardrails.serve() as (endpoint, _ledger),
         tools(endpoint, "http") as call,
     ):

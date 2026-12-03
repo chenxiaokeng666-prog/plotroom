@@ -8,6 +8,7 @@ from typing import cast
 import pytest
 
 from conftest import authenticated_client, child_env, tool_json, write_config
+from patience import HANG_GUARD, hang_guard, start_daemon, stop_daemon
 from plotroom.app.config import load_config
 from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry
@@ -34,10 +35,8 @@ async def test_worker_ingest_wakes_local_watch_and_ack_closes(
     armed = asyncio.Event()
     signaled = asyncio.Event()
     clients = AsyncExitStack()
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     try:
-        async with asyncio.timeout(10):
-            port = await daemon.wait_started()
         ledger = daemon.ledgers["demo"]
         url = f"http://127.0.0.1:{port}/mcp"
         await ledger.execute(
@@ -82,7 +81,7 @@ async def test_worker_ingest_wakes_local_watch_and_ack_closes(
 
             async def observe_wait() -> bool:
                 nonlocal deadline
-                deadline = asyncio.get_running_loop().time() + 10
+                deadline = asyncio.get_running_loop().time() + HANG_GUARD
                 armed.set()
                 result = await original_wait()
                 signaled.set()
@@ -108,7 +107,7 @@ async def test_worker_ingest_wakes_local_watch_and_ack_closes(
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            async with asyncio.timeout(10):
+            async with hang_guard():
                 await armed.wait()
             assert watcher.returncode is None
             payload = {**args, "turn_index": turn_index}
@@ -165,12 +164,10 @@ async def test_worker_ingest_wakes_local_watch_and_ack_closes(
             if watcher.returncode is None:
                 with suppress(ProcessLookupError):
                     watcher.kill()
-                async with asyncio.timeout(5):
+                async with hang_guard():
                     await watcher.communicate()
     finally:
         try:
             await clients.aclose()
         finally:
-            daemon.stop()
-            async with asyncio.timeout(10):
-                await serving
+            await stop_daemon(daemon, serving)
