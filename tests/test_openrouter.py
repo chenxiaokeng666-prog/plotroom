@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters.openrouter import OpenRouterRun, OpenRouterUsageMeter
 from plotroom.adapters.store_sqlite import SqliteStore, budgets_sql
 from plotroom.app import serve
@@ -42,10 +43,15 @@ RECEIPT = {
 }
 
 
+# The meter's read timeout is 0.8 of a tick, in real time. A tick this long keeps an in-process
+# reply well inside it, however slowly a busy machine runs the test.
+TICK = 10
+
+
 def config_text() -> str:
     return f'''data_dir = "data"
 port = 0
-tick_seconds = 1
+tick_seconds = {TICK}
 [projects.demo.workers.fixture]
 [projects.demo.openrouter.trial]
 key_file = "trial.key"
@@ -151,7 +157,7 @@ async def test_daemon_polls_a_pinned_openrouter_key(
     monkeypatch.setattr(ProjectRuntime, "start", capture)
 
     async def tick() -> None:
-        clock.advance(1)
+        clock.advance(TICK)
         assert await runtimes[-1].tick_if_due()
 
     daemon = Daemon(config, clock=clock)
@@ -398,20 +404,41 @@ async def test_a_slow_openrouter_key_does_not_discard_other_runs(tmp_path: Path)
 
     async def reply(request: httpx.Request) -> httpx.Response:
         if "slow" in request.headers["authorization"]:
-            await asyncio.Event().wait()
+            raise httpx.ReadTimeout("the key endpoint did not answer", request=request)
         return httpx.Response(200, json={"data": RECEIPT})
 
     meter = OpenRouterUsageMeter(
-        runs,
-        registered,
-        FixedClock(),
-        timeout=0.2,
-        transport=httpx.MockTransport(reply),
+        runs, registered, FixedClock(), transport=httpx.MockTransport(reply)
     )
-    async with asyncio.timeout(2):
+    async with hang_guard():
         [reading] = await meter.observations()
     assert reading.run == "healthy"
     assert reading.spent_usd == 0.0000033
+
+
+async def test_a_key_read_that_never_answers_is_abandoned_at_the_timeout(tmp_path: Path) -> None:
+    secret = tmp_path / "fixture.key"
+    secret.write_text(FIXTURE_KEY)
+    binding = OpenRouterRun(secret, PIN)
+
+    async def registered() -> list[tuple[str, float, str]]:
+        return [("trial", 5, binding.reservation)]
+
+    async def never(_: httpx.Request) -> httpx.Response:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    # Only this run is waiting, so a short real timeout cannot starve another run: the read
+    # either ends at it or the guard below fails the test.
+    meter = OpenRouterUsageMeter(
+        {"trial": binding},
+        registered,
+        FixedClock(),
+        timeout=0.05,
+        transport=httpx.MockTransport(never),
+    )
+    async with hang_guard():
+        assert await meter.observations() == ()
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

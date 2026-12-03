@@ -1,0 +1,58 @@
+"""The waits of ``patience``: a daemon that fails or hangs fails the test, promptly and clearly."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+import patience
+from patience import start_daemon, stop_daemon
+from plotroom.app.serve import Daemon
+from test_daemon import make_config
+
+
+@pytest.fixture
+def short_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(patience, "HANG_GUARD", 0.05)
+
+
+async def test_a_daemon_that_fails_to_start_fails_with_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(_self: Daemon) -> None:
+        raise RuntimeError("the data directory is unusable")
+
+    monkeypatch.setattr(Daemon, "run", fail)
+    with pytest.raises(RuntimeError, match="data directory is unusable"):
+        await start_daemon(Daemon(make_config(tmp_path)))
+
+
+@pytest.mark.usefixtures("short_guard")
+async def test_a_daemon_that_never_listens_fails_the_test_and_is_cleaned_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[asyncio.Task[None]] = []
+
+    async def hang(_self: Daemon) -> None:
+        ran.append(asyncio.current_task() or pytest.fail("no task"))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Daemon, "run", hang)
+    with pytest.raises(pytest.fail.Exception, match="not listening"):
+        await start_daemon(Daemon(make_config(tmp_path)))
+    assert ran[0].cancelled()
+
+
+@pytest.mark.usefixtures("short_guard")
+async def test_a_daemon_that_does_not_stop_fails_the_test_and_is_cleaned_up(
+    tmp_path: Path,
+) -> None:
+    async def forever() -> None:
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(forever())
+    with pytest.raises(pytest.fail.Exception, match="did not stop"):
+        await stop_daemon(Daemon(make_config(tmp_path)), task)
+    assert task.cancelled()

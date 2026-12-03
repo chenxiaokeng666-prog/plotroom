@@ -15,6 +15,7 @@ import httpx
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from patience import hang_guard
 from plotroom.adapters import embedding_http
 from plotroom.adapters.embedding_http import HttpEmbedder
 from plotroom.adapters.store_sqlite import SqliteStore
@@ -87,7 +88,8 @@ class Endpoint:
     requests: asyncio.Queue[Request]
 
     async def next_request(self, model: EmbeddingModel, *messages: str) -> Request:
-        request = await asyncio.wait_for(self.requests.get(), 5)
+        async with hang_guard():
+            request = await self.requests.get()
         assert request.body == {
             "model": model.name,
             "dimensions": model.dimension,

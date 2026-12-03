@@ -18,6 +18,7 @@ import pytest
 
 import test_merge_controller_e2e as e2e
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters import github as github_module
 from plotroom.adapters.github import github_secret_name, repository_client
 from plotroom.adapters.github.details import GitHubDetailPoller
@@ -100,6 +101,12 @@ class Observer:
             self.release.clear()
 
 
+async def finished_in_time(observer: Observer) -> None:
+    """Wait for the cycles asked for; the test clock owns the time, so the wait is only a hang guard."""
+    async with hang_guard():
+        await observer.finished.wait()
+
+
 def slow_github(
     monkeypatch: pytest.MonkeyPatch, repository: Repository, clock: FixedClock, latency: float
 ) -> Observer:
@@ -151,7 +158,7 @@ async def run_cycles(
         tmp_path, clock=observer.clock, poll_seconds=POLL, max_age=WINDOW
     ) as (daemon, *_):
         observer.ledger = daemon.ledgers["epic4"]
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         if finish is not None:
             await finish()
 
@@ -184,7 +191,7 @@ async def test_the_gate_gives_its_final_verdict_when_ci_ends(
         *_,
     ):
         observer.ledger = daemon.ledgers["epic4"]
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         assert set(observer.codes) == {"checks_pending"}
         # CI finishes. The loop reads it on its next cycle and the verdict is final.
         repository.pulls[TARGET].checks = ("success", "success")
@@ -192,7 +199,7 @@ async def test_the_gate_gives_its_final_verdict_when_ci_ends(
         observer.finished.clear()
         observer.stop_after = observer.cycles + 3
         observer.release.set()
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         assert set(observer.codes) <= {"checks_pending", "MERGE"}
         assert observer.codes[-1] == "MERGE"
 
@@ -249,7 +256,7 @@ async def test_one_fast_cycle_does_not_shrink_the_window(
         *_,
     ):
         observer.ledger = daemon.ledgers["epic4"]
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         assert (observer.recorded[-1] or 0) > 2 * POLL
         # GitHub speeds up. The next cycles are quick, yet the longest of the last few counts.
         repository.request_latency = 0.006
@@ -258,14 +265,14 @@ async def test_one_fast_cycle_does_not_shrink_the_window(
         observer.finished.clear()
         observer.stop_after = observer.cycles + 3
         observer.release.set()
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         assert (observer.recorded[-1] or 0) > 2 * POLL  # the slow cycles are still remembered
         assert set(observer.codes) == {"checks_pending"}
         # Once the slow cycles leave the record, the window returns to the configured one.
         observer.finished.clear()
         observer.stop_after = observer.cycles + 4
         observer.release.set()
-        await asyncio.wait_for(observer.finished.wait(), 60)
+        await finished_in_time(observer)
         assert observer.recorded[-1] == POLL
 
 
@@ -290,7 +297,7 @@ async def test_an_untouched_pull_request_row_outlives_a_return_to_fast_cycles(
         *_,
     ):
         observer.ledger = daemon.ledgers["epic4"]
-        await asyncio.wait_for(observer.finished.wait(), 120)
+        await finished_in_time(observer)
         assert (clock.now() - datetime.fromisoformat(LATER)).total_seconds() > 3720
         assert observer.after_first_cycle() == {"checks_pending"}
         # GitHub speeds up. The row is as old as the slow cycles were long, so the window the
@@ -299,7 +306,7 @@ async def test_an_untouched_pull_request_row_outlives_a_return_to_fast_cycles(
         observer.finished.clear()
         observer.stop_after = observer.cycles + 8
         observer.release.set()
-        await asyncio.wait_for(observer.finished.wait(), 120)
+        await finished_in_time(observer)
         assert observer.after_first_cycle() == {"checks_pending"}
         assert observer.recorded[-1] == POLL
 

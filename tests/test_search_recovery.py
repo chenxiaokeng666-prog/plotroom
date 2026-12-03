@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import authenticated_client, tool_json
+from patience import hang_guard
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app import serve
 from plotroom.app.config import EmbedderConfig
@@ -88,7 +89,7 @@ async def test_daemon_retries_backfill_and_embedding_writes_in_process(
                     (await endpoint.next_request(MODEL, exact_words)).vectors([1, 0])
                     ledger = daemon.ledgers["demo"]
                     await await_cursor(ledger, store.embedding_index(MODEL), 1)
-                    async with asyncio.timeout(5):
+                    async with hang_guard():
                         while True:
                             committed = ledger.commit_signal
                             if await store.backfill_position(BackfillSource.DECISIONS) is None:
@@ -96,7 +97,7 @@ async def test_daemon_retries_backfill_and_embedding_writes_in_process(
                             await committed.wait()
 
                     paraphrase = "secure doorway"
-                    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                    async with hang_guard(), asyncio.TaskGroup() as tasks:
                         pending = tasks.create_task(
                             client.call_tool(
                                 "search", {"text": paraphrase, "kinds": [DECISION_KIND]}

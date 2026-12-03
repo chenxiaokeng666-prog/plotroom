@@ -23,9 +23,10 @@ from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp_types import TextContent
 
+from patience import HANG_GUARD
 from plotroom.app.tokens import IssuedToken, TokenRegistry
 
-CHILD_TIMEOUT = 60.0
+CHILD_TIMEOUT = HANG_GUARD
 BRIEF_TICKET_REF = "1"
 BRIEF_TICKET_BODY = (
     "---\nid: 1\ntype: story\ntitle: Fixture ticket\nrefined: true\n---\n"
