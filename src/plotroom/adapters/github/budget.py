@@ -9,7 +9,9 @@ rows, and the existing cooldown reads honor it.
 from __future__ import annotations
 
 import logging
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -24,6 +26,8 @@ from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
 OPTIONAL_MARGIN = 2  # optional reads stop at this many floors; whole cycles stop at one
+CYCLE = "cycle"  # the scheduled poll; anything else is a caller asking for a read
+_caller: ContextVar[str] = ContextVar("github_rate_caller", default=CYCLE)
 RESERVE_DIVISOR = 4  # a hold's gate-only passes stop at this fraction of the floor
 
 
@@ -52,11 +56,12 @@ class RateBudget:
         self.limit: int | None = None
         self.remaining: int | None = None
         self.reset: datetime | None = None
-        self.requests = 0  # requests made since the last ``take_spend``
+        self.by_caller: dict[str, int] = {}  # requests since the last ``take_spend``
 
     def observe(self, response: httpx.Response) -> None:
         """Count one request and note the core bucket's headers (GraphQL has its own bucket)."""
-        self.requests += 1
+        name = _caller.get()
+        self.by_caller[name] = self.by_caller.get(name, 0) + 1
         if response.headers.get("X-RateLimit-Resource", "core") != "core":
             return
         try:
@@ -68,8 +73,21 @@ class RateBudget:
         with suppress(KeyError, ValueError):
             self.limit = int(response.headers["X-RateLimit-Limit"])
 
-    def take_spend(self) -> int:
-        spent, self.requests = self.requests, 0
+    @property
+    def requests(self) -> int:
+        return sum(self.by_caller.values())
+
+    @contextmanager
+    def calling(self, name: str) -> Generator[None]:
+        """Count the requests made inside as ``name``'s, not the scheduled cycle's."""
+        token = _caller.set(name)
+        try:
+            yield
+        finally:
+            _caller.reset(token)
+
+    def take_spend(self) -> dict[str, int]:
+        spent, self.by_caller = self.by_caller, {}
         return spent
 
     def _below(self, scale: float) -> bool:
@@ -90,7 +108,7 @@ class RateBudget:
         """Whether whole cycles are deferred until the limit resets."""
         return self._below(1)
 
-    def reserve_ok(self) -> bool:
+    def reserve_ok(self) -> bool:  # also what an essential read may still spend
         """Whether a hold may still spend on keeping a merge verdict fresh."""
         return not self._below(1 / RESERVE_DIVISOR)
 

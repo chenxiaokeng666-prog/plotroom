@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -187,6 +188,7 @@ class GitHubDetailPoller:
             async with (
                 asyncio.timeout(20),
                 repository_client(self.credential) as client,
+                self._counted("confirm_gate"),
             ):
                 return await self.read_gate_snapshot(client, snapshot)
         except GitHubRateLimited as exc:
@@ -234,6 +236,7 @@ class GitHubDetailPoller:
             async with (
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
                 repository_client(self.credential) as client,
+                self._counted("read_pull_head"),
             ):
                 if await self.cooling_down():  # a diagnostic note is not worth the reserve
                     return None
@@ -339,17 +342,30 @@ class GitHubDetailPoller:
             kodus_review=replace(review, as_of=observed_at) if review is not None else None,
         )
 
+    @asynccontextmanager
+    async def _counted(self, caller: str) -> AsyncGenerator[None]:
+        """Count the requests of an on-demand read as ``caller``'s in the spend log."""
+        if self.api.budget is None:
+            yield
+            return
+        with self.api.budget.calling(caller):
+            yield
+
     async def cooling_down(self, *, essential: bool = False) -> bool:
         """Whether a cooldown is running. An essential read (one that keeps a merge verdict
-        fresh or confirms it) ignores the hold under the rate-limit floor, not a real limit."""
+        fresh or confirms it, or reads the ticket tree) ignores the hold under the rate-limit
+        floor, but stops with the reserve; a real limit stops every read."""
         repository = self.api.repository
         retry = await self.ledger.fetch_retry(repository, DETAILS)
         pr_retry = await self.ledger.fetch_retry(repository, PULL_REQUESTS)
         now = self.clock.now()
         if any(row and datetime.fromisoformat(row.until) > now for row in (retry, pr_retry)):
             return True
-        held = await hold_until(self.ledger, repository, now, self.api.budget)
-        return not essential and held is not None
+        budget = self.api.budget
+        if essential:
+            return budget is not None and not budget.reserve_ok()
+        held = await hold_until(self.ledger, repository, now, budget)
+        return held is not None or (budget is not None and budget.holding())
 
     async def record_rate_limit(self, exc: GitHubRateLimited) -> None:
         await self.ledger.set_github_error("GitHub rate limit reached")
@@ -647,7 +663,14 @@ class GitHubDetailPoller:
         recoveries = main_recovery_check_ids(history)
         junit_budget = JUnitBudget()
         junit_start = self._junit_offset % max(1, len(targets))
+        budget = api.budget
+        stopped = False
         for index, (sha, candidates) in enumerate(targets.items()):
+            if not gate_only and budget is not None and budget.holding():
+                # The floor was crossed mid-pass (a start-up pass reads every open pull request).
+                # The pull requests not reached record no attempt, so they come first next time.
+                stopped = True
+                break
             attempts_before = junit_budget.attempts_left
             try:
                 result = await self._refresh(
@@ -688,6 +711,8 @@ class GitHubDetailPoller:
                     needs_statuses=pull.state == "open" and sha in status_heads,
                     gate_only=gate_only,
                 )
+        if stopped:
+            return
         if not junit_budget.exhausted:
             self._junit_offset = 0
         if not gate_only:

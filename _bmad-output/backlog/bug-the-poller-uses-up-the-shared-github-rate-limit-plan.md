@@ -71,6 +71,8 @@ context: ['AGENTS.md']
 
 Default floor decision: `"20%"` of `X-RateLimit-Limit` (1,000 of 5,000). It leaves roughly 16 requests a minute for other clients over the hour, enough for Release Please, `gh` and a few CI jobs, and costs the poller the last fifth of the hour only. A share scales to a GitHub App's larger limit; a count (`rate_floor = 1500`) is also accepted. Optional reads stop at twice the floor so the gate reads, the most useful ones, are the last to go. No new knob for the second line.
 
+Start-up decision (from the trial, 2026-12-03): a start-up pass spent about 220 requests in two minutes, so the floor is checked inside the pass (between list pages and between pull request heads), not only per cycle; a cold store with nothing to keep fresh skips polling during a hold. Spreading the walk over several cycles was not added: the open-PR rotation already reads at most 17 active and 2 terminal pull requests per pass and records attempts, so the pull requests a stopped pass did not reach come first next time. On-demand reads are counted by caller (`confirm_gate`, `read_pull_head`, `ticket_tree`) and obey the floor, except the gate's confirm and the ticket tree, which stop at the reserve (a quarter of the floor).
+
 ## Plan Change Log
 
 ## Review Triage Log

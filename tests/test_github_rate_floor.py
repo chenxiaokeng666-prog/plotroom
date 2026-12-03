@@ -14,12 +14,14 @@ import pytest
 from fakes import FixedClock
 from plotroom.adapters import github as github_module
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
+from plotroom.adapters.github import details as details_module
 from plotroom.adapters.github.budget import RateBudget, RateFloor
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import ConfigError, load_config
 from plotroom.core.catalog import build_catalog
+from plotroom.core.events import format_time
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_READY
 from plotroom.core.merge_gate import GatePolicy
@@ -41,10 +43,12 @@ class Provider:
     fixture: Fixture
     clock: FixedClock
     remaining: int
+    drop: int = 0  # what each request takes off the count, as other clients would
     paths: list[str] = field(default_factory=lambda: list[str]())
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         response = self.fixture.handle(request)
+        self.remaining -= self.drop
         self.paths.append(request.url.path.removeprefix(f"/repos/{REPO}"))
         graphql = request.url.path == "/graphql"
         response.headers.update(
@@ -367,7 +371,7 @@ def test_graphql_responses_do_not_move_the_core_count() -> None:
         )
     )
     assert (budget.remaining, budget.requests, budget.holding()) == (900, 2, True)
-    assert budget.take_spend() == 2
+    assert budget.take_spend() == {"cycle": 2}
     assert budget.requests == 0
 
 
@@ -418,3 +422,99 @@ repository = "example/repo"
 """
     )
     return path
+
+
+async def test_a_cold_start_stops_at_the_floor_and_resumes_after_the_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path / "unlimited", 5000, RateFloor(count=0)) as free:
+        await run_cycles(monkeypatch, free, 1, nothing)
+        full = len(free.provider.paths)  # what a start-up pass costs with no floor
+    async with rig(tmp_path / "limited", FLOOR + 6) as r:
+        r.provider.drop = 3  # the start-up walk shares the hour with other clients
+        marks: list[int] = []
+        delays: list[float] = []
+
+        async def between(cycle: int, seconds: float) -> None:
+            marks.append(len(r.provider.paths))
+            delays.append(seconds)
+            if cycle == 3:  # the reset: a fresh hour, and the walk begins again
+                r.clock.advance(RESET_IN + 5)
+                r.provider.remaining = 5000
+                r.provider.drop = 0
+
+        await run_cycles(monkeypatch, r, 4, between)
+        # The first pass stops short of what an unlimited start-up reads, and the held cycle
+        # after it reads nothing at all.
+        assert marks[0] <= full // 2
+        assert marks[2] == marks[1] == marks[0]
+        assert delays[2] == pytest.approx(RESET_IN + 1, abs=2)
+        # After the reset the start-up completes.
+        assert marks[3] - marks[2] >= full - marks[0]
+        assert r.provider.asked("/pulls/4/files")
+
+
+async def test_a_long_first_walk_stops_between_pages_at_the_floor(tmp_path: Path) -> None:
+    clock = FixedClock()
+    reset = str(int(clock.now().timestamp()) + RESET_IN)
+    pages: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        pages.append(page)
+        row = {
+            "number": page,
+            "state": "open",
+            "merged_at": None,
+            "updated_at": "2026-11-22T12:00:00Z",
+            "head": {"ref": f"b{page}", "sha": "1" * 40, "repo": {"full_name": REPO}},
+            "body": "",
+        }
+        headers = {
+            "X-RateLimit-Limit": "5000",
+            "X-RateLimit-Remaining": str(FLOOR + 5 - 3 * page),
+            "X-RateLimit-Reset": reset,
+            "Link": f'<{API}/repositories/1/pulls?page={page + 1}>; rel="next"',
+        }
+        return httpx.Response(200, json=[row], headers=headers)
+
+    async with rig(tmp_path, 5000) as r:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            assert not await r.poller.poll(client)
+        assert len(pages) < 4  # the list has no end; the floor does
+        assert r.ledger.github_error is None
+        await r.poller._note_spend()  # pyright: ignore[reportPrivateUsage]
+        saved = await r.ledger.fetch_retry(REPO, "rate_floor")
+        assert saved is not None
+        assert saved.until > format_time(r.clock.now())
+
+
+async def test_the_spend_log_tells_scheduled_and_on_demand_reads_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="plotroom.github")
+    async with rig(tmp_path, 4000) as r:
+
+        @asynccontextmanager
+        async def client(*_: Any, **__: Any) -> AsyncGenerator[httpx.AsyncClient]:
+            yield r.client
+
+        monkeypatch.setattr(details_module, "repository_client", client)
+        assert await r.details.read_pull_head(4, "2" * 40) == "1" * 40
+        await run_cycles(monkeypatch, r, 1, nothing)
+        line = next(m for m in caplog.messages if "poll cycle made" in m)
+        assert "on demand since the last cycle: read_pull_head 1" in line
+        assert f"made {len(r.provider.paths) - 1} requests" in line
+
+
+async def test_essential_reads_go_on_below_the_floor_and_stop_at_the_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, FLOOR - 100) as r:
+        await run_cycles(monkeypatch, r, 1, nothing)
+        assert await r.details.cooling_down()  # diagnostics and optional work wait
+        assert not await r.details.cooling_down(essential=True)  # the gate's confirm does not
+        r.provider.remaining = FLOOR // 4 - 1
+        await r.poller.poll(r.client)  # not held for want of a verdict; read nothing
+        r.budget.remaining = FLOOR // 4 - 1
+        assert await r.details.cooling_down(essential=True)  # the reserve is the end

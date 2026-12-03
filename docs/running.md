@@ -99,7 +99,10 @@ the `X-RateLimit-*` headers of every response and, per project:
 
 - **Spend is logged.** Each poll cycle logs `GitHub poll cycle made N requests; last
   X-RateLimit-Remaining seen: R of L`. Use it to tune `poll_seconds`: a cycle's cost is mostly the
-  detail reads, so a longer interval is the way to spend less.
+  detail reads, so a longer interval is the way to spend less. Reads that do not follow
+  `poll_seconds` are counted apart, by caller, as `on demand since the last cycle: confirm_gate 12,
+  read_pull_head 3, ticket_tree 2`: a merge-gate confirm, a pull-request head lookup and the ticket
+  tree. A large on-demand count means changing a caller, not the interval.
 - **Under twice the floor, optional reads wait.** Deployments, Kodus reviews of pull requests
   without an open merge verdict, merge-commit backfill and kept job logs stop. Everything the merge
   gate reads continues.
@@ -111,6 +114,15 @@ one cycle's reads below it. While a
   pull request has an open merge verdict, only the reads that keep its evidence fresh go on, at
   the normal interval, and they stop when a quarter of the floor is left. Without an open verdict
   nothing is read until the reset.
+- **A start-up obeys the floor too.** The first pass after a start from a cold or stale store
+  reads every open pull request (the list, then each one's files, text, checks and threads). It
+  checks the floor between list pages and between pull requests, stops when it is crossed, and
+  after the reset starts again; pull requests it did not reach are read first.
+- **On-demand callers below the floor.** The floor applies to them as well, with one exception:
+  the reads a merge needs. Below the floor, `merge_gate` with a pinned head still confirms
+  against GitHub, and so do the ticket tree's briefs, until a quarter of the floor is left; below
+  that the gate fails closed (the refusal says GitHub is unavailable) and a brief is refused. A
+  refused head mismatch no longer says what GitHub's head is. Nothing else reads below the floor.
 - **Stale, not wrong.** The board's `github` summary carries `age_seconds` (how old the last
   reading is), and, while held, a `holding` note with the reset time. It does not report GitHub as
   unavailable. The merge gate still refuses evidence older than its window, as it does when polling
