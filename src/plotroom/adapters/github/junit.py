@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import re
+from collections.abc import Callable
 from ipaddress import ip_address
 
 import httpx
@@ -214,10 +215,10 @@ async def _download(url: httpx.URL, size: int) -> bytes:
             await response.aclose()
 
 
-async def download_tail(url: httpx.URL, keep: int, limit: int) -> tuple[bytes, int]:
-    """Download a body without credentials, keeping its last ``keep`` bytes.
+async def download_chunks(url: httpx.URL, limit: int, on_chunk: Callable[[bytes], None]) -> int:
+    """Download a body without credentials, handing each chunk to ``on_chunk`` as it arrives.
 
-    Returns the kept tail and the full size. A body over ``limit`` bytes is refused.
+    Returns the body's size. A body over ``limit`` bytes is refused.
     """
     request = httpx.Request("GET", url, headers={"Accept-Encoding": "identity"})
     async with (
@@ -231,15 +232,13 @@ async def download_tail(url: httpx.URL, keep: int, limit: int) -> tuple[bytes, i
                 or response.headers.get("Content-Encoding", "identity").lower() != "identity"
             ):
                 raise GitHubUnavailable("job log download was unavailable")
-            tail = bytearray()
             total = 0
             async for chunk in response.aiter_raw():
                 total += len(chunk)
                 if total > limit:
                     raise GitHubUnavailable("job log download exceeded its limit")
-                tail.extend(chunk)
-                if len(tail) > keep:
-                    del tail[: len(tail) - keep]
-            return bytes(tail), total
+                on_chunk(chunk)
+                await asyncio.sleep(0)  # a large log is read in many chunks; let others run
+            return total
         finally:
             await response.aclose()

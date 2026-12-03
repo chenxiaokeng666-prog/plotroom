@@ -15,6 +15,7 @@ from datetime import datetime
 STEP_WIDTH = 120
 MAX_TEST_IDS = 20
 EXCERPT_CONTEXT = 2  # lines of a step's output kept when it names no error
+TAP_BLOCK_LINES = 40  # how far a TAP "not ok" line's YAML block is read
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?")
@@ -26,18 +27,40 @@ _ERROR_LINE = re.compile(
     r"(?i)(\b(error|errors|fail|failed|failure|fatal|exception|traceback|panic|assertionerror)\b"
     r"|^E {2,}\S)"
 )
-_NO_ERROR = re.compile(r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b")
+_NO_ERROR = re.compile(
+    r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b|\b(?:fail|failures?) 0\b"
+)
 # A line that reports a test passing says nothing of a failure, whatever its test id spells:
 # pytest -v ("tests/errors/test_x.py::test_y[error-case] PASSED  [ 25%]", or xdist's
-# "[gw0] [ 25%] PASSED tests/..."), its progress lines ("tests/test_x.py ....  [ 25%]") and go
-# test ("--- PASS: TestError"). A failed test's line, or a diagnostic ending in a percentage, is
-# not one.
+# "[gw0] [ 25%] PASSED tests/..."), its progress lines ("tests/test_x.py ....  [ 25%]"), go
+# test ("--- PASS: TestError"), node:test's spec and TAP reporters (a check mark and the name,
+# "ok 3 - name", an info line such as its "fail 0" count) and Playwright's list and line reporters
+# (a check mark, a test number and "[chromium] > file > name"; "[1/5]" and the same name). A failed
+# test's line, or a diagnostic ending in a percentage, is not one.
 _PASSING = re.compile(
     r"^\S+::.*\b(?:PASSED|SKIPPED|XFAIL|XPASS)\b(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?\s*$"
     r"|^(?:\[gw\d+\]\s+)?(?:\[\s*\d+%\]\s+)?(?:PASSED|SKIPPED|XFAIL|XPASS)\s+\S+::"
     r"|^\S+\.py\s+[.sxX]+\s+\[\s*\d+%\]\s*$"
     r"|^--- (?:PASS|SKIP)\b|^=== RUN\b"
+    r"|^(?:[\u2714\u2713\ufe63\u25b6\u2139]|ok \d+\b|# Subtest:|\[\d+/\d+\] )"
 )
+# What a test runner prints about a failure, read by structure as pytest's sections are. node:test's
+# spec reporter ends with a "failing tests:" section (marked with a heavy X, U+2716) that gives each
+# failed test its error; its TAP reporter prints "not ok N - name" with a YAML block that holds the
+# error. Playwright's list, line and dot reporters end with numbered blocks, "1) [project] >
+# file:line:col > title" (the separator is U+203A, then a rule of U+2500), each with the error, and
+# the list reporter marks a failed spec with U+2718 as it runs.
+_NODE_DETAILS = re.compile(r"^\u2716 failing tests:$")
+_NODE_FAILED = re.compile(r"^\u2716 (\S.*?)(?: \(\d[\d.]*m?s\))?$")
+_NODE_AT = re.compile(r"^test at (\S+)$")
+_TAP_FAILED = re.compile(r"^not ok \d+ - (.+?)(?: # .*)?$")
+_TAP_ERROR = re.compile(r"^error: ")
+_TAP_END = re.compile(r"^(?:ok|not ok) \d+\b|^# Subtest:|^\.\.\.$")
+_TAP_TYPE = re.compile(r"^type: '(\w+)'")
+_PLAYWRIGHT_BLOCK = re.compile(
+    r"^\d+\) ((?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a .+?)(?: \u2500+)?$"
+)
+_RUNNER_FAILED = re.compile(r"^(?:\u2716|\u2718)\s+\S")
 _EXIT_STATUS = re.compile(r"^(?:##\[error\])?Process completed with exit code -?\d+\.?$")
 _PYTEST_SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
 _PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
@@ -88,11 +111,103 @@ def _is_passing(text: str) -> bool:
     return bool(_PASSING.search(text))
 
 
+def line_text(line: str) -> str:
+    """One raw log line as the readers here see it: no timestamp, color or byte order mark."""
+    return _clean(line)[0]
+
+
+def is_step_start(text: str) -> bool:
+    return text.startswith(_STEPS)
+
+
+def is_error_mark(text: str) -> bool:
+    return text.startswith(_ERROR)
+
+
+def is_cleanup(text: str) -> bool:
+    return text == _CLEANUP
+
+
+def is_group_end(text: str) -> bool:
+    return text == _GROUP_END
+
+
+def is_failure_line(text: str) -> bool:
+    """Whether a line of a step's output could be where the step first shows it failed.
+
+    The log keeper uses this to hold on to the log around a failure it cannot keep whole, so it
+    must hold for every line ``locate_failure`` could pick as the first error line of a step.
+    """
+    if _RUNNER_FAILED.match(text) or _TAP_FAILED.match(text) or _PLAYWRIGHT_BLOCK.match(text):
+        return True
+    return (
+        bool(_ERROR_LINE.search(text))
+        and not _NO_ERROR.search(text)
+        and not _is_passing(text)
+        and not _EXIT_STATUS.match(text)
+    )
+
+
+def _runner_failure(texts: list[str], first: int, stop: int) -> int | None:
+    """The line where a test runner's own report says why a test failed, or None.
+
+    node:test's spec reporter gives the test's name, then its error, in a closing "failing tests"
+    section; its TAP reporter gives the error in the YAML block of a "not ok" line. Playwright
+    gives each failed test a numbered block that starts with its title and then its error; a
+    reporter that only marks failures as they happen (the list reporter's "✘") gives that line.
+    """
+    for i in range(first, stop + 1):
+        if _NODE_DETAILS.match(texts[i]):
+            return next((j for j in range(i + 1, stop + 1) if _NODE_FAILED.match(texts[j])), i)
+    block = next((i for i in range(first, stop + 1) if _PLAYWRIGHT_BLOCK.match(texts[i])), None)
+    if block is not None:
+        # A log cut at its head starts its blocks part way (at "37)"); the "✘" lines that came
+        # before name the first failure then.
+        inline = next((i for i in range(first, block) if _RUNNER_FAILED.match(texts[i])), None)
+        return block if inline is None or texts[block].startswith("1)") else inline
+    for i in range(first, stop + 1):
+        if _TAP_FAILED.match(texts[i]):
+            for j in range(i + 1, min(i + TAP_BLOCK_LINES, stop + 1)):
+                if _TAP_ERROR.match(texts[j]):
+                    return j
+                if _TAP_END.match(texts[j]):
+                    break
+            return i
+    return next((i for i in range(first, stop + 1) if _RUNNER_FAILED.match(texts[i])), None)
+
+
+def _runner_tests(texts: list[str], first: int, stop: int) -> list[str]:
+    """The failed tests a runner's report names: its file and title, as it prints them."""
+    found: list[str] = []
+    for i in range(first, stop + 1):
+        text = texts[i]
+        if _NODE_DETAILS.match(text):
+            where = ""
+            for j in range(i + 1, stop + 1):
+                if (at := _NODE_AT.match(texts[j])) is not None:
+                    where = at.group(1)
+                elif (named := _NODE_FAILED.match(texts[j])) is not None and where:
+                    found.append(f"{where} \u203a {named.group(1)}")
+                    where = ""
+        elif (block := _PLAYWRIGHT_BLOCK.match(text)) is not None:
+            found.append(block.group(1))
+        elif (tap := _TAP_FAILED.match(text)) is not None:
+            for j in range(i + 1, min(i + TAP_BLOCK_LINES, stop + 1)):
+                if (kind := _TAP_TYPE.match(texts[j])) is not None:
+                    if kind.group(1) != "suite":  # a suite fails because a test in it did
+                        found.append(tap.group(1))
+                    break
+                if _TAP_END.match(texts[j]):
+                    break
+    return found
+
+
 def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | None) -> int | None:
     """The line where the failing step's own output shows what went wrong.
 
     A pytest run is read by its structure: the first ``E`` line of its FAILURES or ERRORS section,
     else the first failed test its summary lists. That text also survives a log cut at its head.
+    A node:test or Playwright run is read the same way, by what its reporter prints about a failure.
     Any other step gives its first error-looking line that does not report something passing. A
     step with no such line gives the end of its own output, never the generic ``##[error]``
     annotation GitHub adds after it.
@@ -110,13 +225,10 @@ def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | N
             for i in range(summary + 1, stop + 1):
                 if any(pattern.match(texts[i]) for pattern in _TEST_ID):
                     return i
+    if (reported := _runner_failure(texts, first, stop)) is not None:
+        return reported
     for i in range(first, stop + 1):
-        if (
-            _ERROR_LINE.search(texts[i])
-            and not _NO_ERROR.search(texts[i])
-            and not _is_passing(texts[i])
-            and not _EXIT_STATUS.match(texts[i])
-        ):
+        if is_failure_line(texts[i]):
             return i
     if marker is None:
         return None
@@ -130,14 +242,18 @@ def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | N
 def block_end(lines: list[str], failure: Failure) -> int:
     """Where the failure's own text ends: at the runner's exit status, which is not a reason.
 
-    A pytest report also stops at the next report's header.
+    A pytest report also stops at the next report's header, and a test marked on its own line
+    (a failed spec in a runner's list) stops at the next test's line.
     """
     pytest = bool(_PYTEST_E_LINE.match(lines[failure.line]))
+    marked = bool(_RUNNER_FAILED.match(lines[failure.line]))
     return next(
         (
             i
             for i in range(failure.line + 1, failure.end)
-            if _EXIT_STATUS.match(lines[i]) or (pytest and _PYTEST_BLOCK.match(lines[i]))
+            if _EXIT_STATUS.match(lines[i])
+            or (pytest and _PYTEST_BLOCK.match(lines[i]))
+            or (marked and (_is_passing(lines[i]) or _RUNNER_FAILED.match(lines[i])))
         ),
         failure.end,
     )
@@ -183,11 +299,10 @@ def locate_failure(text: str) -> Failure | None:
         step = texts[step_line].removeprefix("##[group]")[:STEP_WIDTH]
     tests: list[str] = []
     for i in range(first, stop + 1):
-        if len(tests) >= MAX_TEST_IDS:
-            break
         for pattern in _TEST_ID:
             if (found := pattern.match(texts[i])) and found.group(1) not in tests:
                 tests.append(found.group(1))
+    tests.extend(name for name in _runner_tests(texts, first, stop) if name not in tests)
     # Only the failure mark's own time ranks jobs; a stray error-looking line proves nothing.
     at = cleaned[marker][1] if marker is not None else None
     return Failure(line, end, step, step_line, tuple(tests[:MAX_TEST_IDS]), at)
