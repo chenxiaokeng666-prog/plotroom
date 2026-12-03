@@ -17,7 +17,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from conftest import authenticated_client, child_env, start_plotroom, tool_json, write_config
 from fakes import FixedClock
-from patience import start_daemon, stop_daemon
+from patience import HANG_GUARD, start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import load_config
@@ -98,7 +98,7 @@ def github_fixture() -> Iterator[FixtureGitHub]:
             second = parse_qs(request.query).get("page") == ["2"]
             if second:
                 data.page_two_entered.set()
-                if (release := data.release_page_two) is not None and not release.wait(20):
+                if (release := data.release_page_two) is not None and not release.wait(HANG_GUARD):
                     return
             content = data.page_two if second else data.rows
             payload = json.dumps(
@@ -658,9 +658,9 @@ async def test_daemon_killed_mid_poll_replays_from_committed_cursor(
         github_fixture.rows = [pull(state="closed", seconds=1)]
         github_fixture.release_page_two = release = threading.Event()
         github_fixture.page_two = [pull(number=13, seconds=1)]
-        assert await asyncio.to_thread(github_fixture.page_two_entered.wait, 10)
+        assert await asyncio.to_thread(github_fixture.page_two_entered.wait, HANG_GUARD)
         first.process.kill()
-        await asyncio.to_thread(first.process.wait, 10)
+        await asyncio.to_thread(first.process.wait, HANG_GUARD)
         release.set()
         assert await store.fetch_cursor(REPO, PULL_REQUESTS) == baseline
         assert [event.kind for event in await store.events_after(0)] == [PR_OPENED]

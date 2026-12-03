@@ -8,6 +8,7 @@ from threading import Event
 import httpx
 import pytest
 
+from patience import HANG_GUARD
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import ConfigError
 from plotroom.app.serve import Daemon
@@ -79,14 +80,14 @@ async def test_store_close_waits_for_its_backup_worker(
 
     def copy(_path: Path, _root: Path, _project: str, _retain: int) -> str:
         entered.set()
-        assert release.wait(timeout=10)
+        assert release.wait(timeout=HANG_GUARD)
         return "fixture.bak"
 
     monkeypatch.setattr("plotroom.adapters.store_sqlite.store.scheduled_backup", copy)
     store = SqliteStore("test", tmp_path)
     backup = asyncio.create_task(store.backup(tmp_path, 1))
     try:
-        assert await asyncio.to_thread(entered.wait, 5)
+        assert await asyncio.to_thread(entered.wait, HANG_GUARD)
         closing_store = asyncio.create_task(store.close())
         await asyncio.sleep(0)
         assert not closing_store.done()
