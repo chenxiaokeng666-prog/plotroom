@@ -34,7 +34,7 @@ request_rebase() {
     # timestamp (gh prints `null` for a missing field) is as good as unreadable.
     if ! head_date=$(gh api "repos/${repo}/commits/${sha}" --jq .commit.committer.date 2>/dev/null) ||
         [[ ! "$head_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
-        ! asked=$(gh api --paginate "repos/${repo}/issues/${n}/comments" --jq '.[]|select((.author_association|IN("OWNER","MEMBER","COLLABORATOR")) and (.body|test("^\\s*@dependabot rebase\\b")))|.created_at' 2>/dev/null); then
+        ! asked=$(gh api --paginate "repos/${repo}/issues/${n}/comments" --jq '.[]|select((.author_association|IN("OWNER","MEMBER","COLLABORATOR")) and (.body|test("^\\s*@dependabot rebase(\\s|$)")))|.created_at' 2>/dev/null); then
         echo "::warning::#$n: $behind commits behind, and the Dependabot rebase request was not made (could not read the head commit or the comments)"
         return
     fi

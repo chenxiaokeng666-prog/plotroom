@@ -143,7 +143,7 @@ pull request once someone else has pushed to it). So for such a pull request the
 head passes rule 4 again. The app is recognized by identity (an `is_bot` author whose login is
 `dependabot`, `app/dependabot` or `dependabot[bot]`: the same app the gate checks), never by a
 `dependabot/` branch name: a person's pull request on such a branch is updated like any other. A
-`@dependabot rebase` comment from an owner, member or collaborator (the people Dependabot obeys)
+`@dependabot rebase` comment from an owner, member or collaborator (a stand-in for write access: GitHub's association does not say which collaborators can write, and this repository has none who cannot)
 that is newer than the head commit is a pending request, so a run of pushes to `main` posts it
 once; the log then says a rebase is already requested. If Dependabot cannot rebase
 (it declines after someone else pushed, or the pull request has a conflict it cannot resolve) the

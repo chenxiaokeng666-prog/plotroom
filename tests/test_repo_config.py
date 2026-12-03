@@ -237,6 +237,7 @@ def test_update_behind_does_not_ask_again_while_a_request_is_pending(gh: Gh) -> 
         ("@dependabot rebase", HEAD_DATE, "OWNER"),  # the same second is not newer
         ("thanks, @dependabot rebase later", "2026-12-03T10:05:00Z", "OWNER"),  # not a command
         ("@dependabot recreate", "2026-12-03T10:05:00Z", "OWNER"),  # another command
+        ("@dependabot rebase-not", "2026-12-03T10:05:00Z", "OWNER"),  # another command token
         ("@dependabot rebase", "2026-12-03T10:05:00Z", "NONE"),  # a stranger: Dependabot ignores it
     ],
 )
