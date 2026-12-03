@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -1268,3 +1269,91 @@ async def test_requests_refused_together_share_one_restart() -> None:
     assert starts == [1, 1], "one start at first use and one shared restart, not one per request"
     assert sorted(m["id"] for m in stdout.messages()) == [1, 2, 3]
     assert all("result" in m for m in stdout.messages())
+
+
+# --- the working directory a credentialed request reports --------------------------------------
+
+
+async def _sent_directory_headers(
+    bearer: str | None, directory: str | None, body: bytes = b"", status: int = 200
+) -> tuple[list[httpx.Request], list[dict[str, Any]]]:
+    sent: list[httpx.Request] = []
+    stdout = Output()
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        sent.append(http_request)
+        return httpx.Response(status, content=body, headers={"content-type": "application/json"})
+
+    proxy = StdioProxy(
+        "http://127.0.0.1:1/mcp",
+        stdin=lines(modern("tools/call", 1, {"name": "snapshot"})),
+        stdout=stdout,
+        http=client_for(handler),
+        bearer=bearer,
+        directory=directory,
+    )
+    await asyncio.wait_for(proxy.run(), timeout=30)
+    return sent, stdout.messages()
+
+
+async def test_a_credentialed_request_reports_its_directory_percent_encoded() -> None:
+    sent, _ = await _sent_directory_headers("abc.def", "/work/plot room/é")
+    assert sent[0].headers["x-plotroom-cwd"] == "/work/plot%20room/%C3%A9"
+
+
+async def test_a_directory_that_is_not_valid_utf8_is_still_reported() -> None:
+    raw = os.fsdecode(b"/work/\xff")
+    sent, _ = await _sent_directory_headers("abc.def", raw)
+    assert sent[0].headers["x-plotroom-cwd"] == "/work/%FF"
+
+
+async def test_the_proxy_defaults_to_its_own_working_directory() -> None:
+    sent, _ = await _sent_directory_headers("abc.def", None)
+    assert unquote(sent[0].headers["x-plotroom-cwd"]) == os.getcwd()
+
+
+async def test_a_request_without_a_credential_reports_no_directory() -> None:
+    sent, _ = await _sent_directory_headers(None, "/work")
+    assert "x-plotroom-cwd" not in sent[0].headers
+
+
+async def test_a_403_refusal_with_an_error_text_is_relayed_as_the_error() -> None:
+    body = json.dumps({"error": "this token is bound to /w"}).encode()
+    _, replies = await _sent_directory_headers("abc.def", "/x", body, status=403)
+    assert replies == [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32603, "message": "this token is bound to /w"},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(403, b"not json"), (403, b'{"error": 5}'), (403, b"[]"), (500, b'{"error": "boom"}')],
+)
+async def test_any_other_answer_without_json_rpc_keeps_the_generic_error(
+    status: int, body: bytes
+) -> None:
+    _, replies = await _sent_directory_headers("abc.def", "/x", body, status=status)
+    assert replies[0]["error"]["message"] == (
+        f"plotroom server answered HTTP {status} without a reply"
+    )
+
+
+async def test_a_refused_notification_gets_no_reply() -> None:
+    stdout = Output()
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, content=b'{"error": "bound"}')
+
+    proxy = StdioProxy(
+        "http://127.0.0.1:1/mcp",
+        stdin=lines(request("notifications/initialized", None)),
+        stdout=stdout,
+        http=client_for(handler),
+        bearer="abc.def",
+    )
+    await asyncio.wait_for(proxy.run(), timeout=30)
+    assert stdout.messages() == []

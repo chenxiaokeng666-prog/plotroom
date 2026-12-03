@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal
+from urllib.parse import unquote
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -18,13 +20,14 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from plotroom.adapters.mcp.proxy import DIRECTORY_HEADER
 from plotroom.core.clerk_import import PullImportRow, SkipImportRow, TriggerImportRow
 from plotroom.core.envelope import err, ok
 from plotroom.core.events import LedgerError
 from plotroom.core.intake import record_claude
 from plotroom.core.ledger import Ledger
 from plotroom.core.outbox import lease_request_id
-from plotroom.core.roles import Identity
+from plotroom.core.roles import Identity, within_binding
 from plotroom.core.snapshot import (
     DEFAULT_SNAPSHOT_BUDGET,
     LOG_STARTS,
@@ -91,6 +94,16 @@ def _allowed_host(host: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _outside_binding(binding: str, directory: str | None) -> Response:
+    """The refusal names the binding, never the token. The proxy relays ``error`` to the client."""
+    where = (
+        "the caller reported no working directory"
+        if not directory
+        else ("the caller's working directory is outside it")
+    )
+    return JSONResponse({"error": f"this token is bound to {binding} and {where}"}, status_code=403)
+
+
 class _AccessMiddleware:
     """Check the request's address and target project before the MCP SDK sees its body."""
 
@@ -132,6 +145,15 @@ class _AccessMiddleware:
             if identity is None or identity.project_id not in self._projects:
                 await Response(status_code=401)(scope, receive, send)
                 return
+            if identity.binding is not None:
+                reported = headers.getlist(DIRECTORY_HEADER)
+                directory = (
+                    unquote(reported[0], errors="surrogateescape") if len(reported) == 1 else None
+                )
+                # Resolving symlinks touches the filesystem, so it runs off the event loop.
+                if not await asyncio.to_thread(within_binding, identity.binding, directory):
+                    await _outside_binding(identity.binding, directory)(scope, receive, send)
+                    return
             scope.setdefault("state", {})["plotroom"] = ProjectRequest(
                 identity, self._ledgers.get(identity.project_id)
             )

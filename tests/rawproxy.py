@@ -7,6 +7,7 @@ import contextlib
 import json
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from mcp_types import PROTOCOL_VERSION_META_KEY
@@ -63,7 +64,9 @@ class RawProxy:
             self._reader.cancel()
 
 
-async def spawn_proxy(*args: str, env: dict[str, str] | None = None) -> RawProxy:
+async def spawn_proxy(
+    *args: str, env: dict[str, str] | None = None, cwd: str | Path | None = None
+) -> RawProxy:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -74,6 +77,7 @@ async def spawn_proxy(*args: str, env: dict[str, str] | None = None) -> RawProxy
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         env={**child_env(), **(env or {})},
+        cwd=cwd,
     )
     return RawProxy(process)
 

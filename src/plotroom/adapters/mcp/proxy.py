@@ -24,7 +24,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapp
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Protocol, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote_from_bytes, urlsplit, urlunsplit
 
 import httpx
 from mcp.shared.inbound import NAME_BEARING_METHODS, encode_header_value
@@ -41,6 +41,7 @@ _BASE_HEADERS = {
     "accept": "application/json, text/event-stream",
 }
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+DIRECTORY_HEADER = "x-plotroom-cwd"  # read by the server's access check for a bound token
 
 
 class UpstreamStartError(Exception):
@@ -197,12 +198,14 @@ class StdioProxy:
         ensure: Callable[[], Awaitable[_Endpoint | None]] | None = None,
         bearer: str | None = None,
         current_endpoint: Callable[[], Awaitable[LocalEndpoint | None]] | None = None,
+        directory: str | None = None,
     ) -> None:
         if bearer is not None and not _BEARER.fullmatch(bearer):
             raise EndpointError("invalid bearer token")
         check_endpoint(url, credentialed=bearer is not None)
         self._target: _Endpoint = url
         self._bearer = bearer
+        self._directory = directory if directory is not None else _working_directory()
         self._shown_url = _display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
@@ -476,6 +479,11 @@ class StdioProxy:
             headers = envelope_headers(message, self._negotiated)
             if self._bearer is not None:
                 headers["authorization"] = f"Bearer {self._bearer}"
+                if self._directory is not None:
+                    # Only a credentialed request says where it runs; a bound token needs it.
+                    headers[DIRECTORY_HEADER] = quote_from_bytes(
+                        os.fsencode(self._directory), safe="/"
+                    )
             target = self._target
             stream = (
                 target.stream("POST", content=body, headers=headers)
@@ -502,12 +510,10 @@ class StdioProxy:
                 if is_request or response.status_code >= 400:  # a notification's 202 is expected
                     log.error("daemon answered HTTP %s with no JSON-RPC body", response.status_code)
                 if is_request:
-                    await self._emit(
-                        _error_response(
-                            request_id,
-                            f"plotroom server answered HTTP {response.status_code} without a reply",
-                        )
+                    reason = _refusal(response.status_code, raw) or (
+                        f"plotroom server answered HTTP {response.status_code} without a reply"
                     )
+                    await self._emit(_error_response(request_id, reason))
         except asyncio.CancelledError:
             raise
         except BrokenPipeError:
@@ -678,6 +684,25 @@ def _certificate_error(exc: BaseException) -> str | None:
         # HTTPcore can suppress the TLS exception's context when reraising its connection error.
         cause = cause.__cause__ or cause.__context__
     return None
+
+
+def _working_directory() -> str | None:
+    try:
+        return os.getcwd()
+    except OSError:  # the directory was removed under the process
+        return None
+
+
+def _refusal(status: int, body: bytes) -> str | None:
+    """The text of a 403 refusal body (``{"error": ...}``), for a call the server turned away."""
+    if status != 403:
+        return None
+    try:
+        decoded: Any = json.loads(body)
+    except ValueError:
+        return None
+    message: Any = decoded.get("error") if isinstance(decoded, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    return message if isinstance(message, str) else None
 
 
 def _valid_id(request_id: Any) -> bool:
