@@ -44,7 +44,13 @@ from plotroom.core.github_projection import GitHubResource
 from plotroom.core.lanes import HeadMismatch
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
-from plotroom.core.merge_gate import GatePolicy, GateSnapshot, GateVerdict, evaluate_gate
+from plotroom.core.merge_gate import (
+    GatePolicy,
+    GateSnapshot,
+    GateVerdict,
+    evaluate_gate,
+    observation_time,
+)
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
 from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
@@ -141,6 +147,7 @@ class Ledger:
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self._github_error_revision = 0
+        self._github_hold_until: str | None = None
         # True from a first walk's first deferred page until the pull request list cursor exists
         # (the final page saved it). A provider error, a rate limit or a cancel leaves it set: the
         # board is still half projected, so no transaction reconciles it until a walk ends.
@@ -756,8 +763,27 @@ class Ledger:
     def _refusal_cutoff(self) -> str:
         return format_time(self._clock.now() - REFUSAL_WINDOW)
 
+    def set_github_hold(self, until: str | None) -> None:
+        """Say the poller is held under its rate-limit floor until ``until``, or no longer."""
+        self._github_hold_until = until
+
+    def _aged(self, github: GitHubSummary | None) -> GitHubSummary | None:
+        """Mark the summary with how old its reading is, and with a rate-limit hold."""
+        if github is None:
+            return github
+        age = None
+        if github.as_of is not None:
+            observed = observation_time(github.as_of)
+            if observed is not None:
+                age = max(0, int((self._clock.now() - observed).total_seconds()))
+        holding = self._github_hold_until
+        if holding is not None and holding <= format_time(self._clock.now()):
+            holding = None
+        return replace(github, age_seconds=age, holding_until=holding)
+
     def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:
         """Keep only refusals the poller re-observed recently; each entry's as_of is dropped."""
+        github = self._aged(github)
         if github is None or not github.unreadable:
             return github
         cutoff = self._refusal_cutoff()

@@ -19,6 +19,7 @@ from plotroom.adapters.github import (
     GitHubUnavailable,
     repository_client,
 )
+from plotroom.adapters.github.budget import hold_until, merge_verdict_live
 from plotroom.adapters.github.ci import (
     JUnitBudget,
     fetch_checks,
@@ -234,7 +235,7 @@ class GitHubDetailPoller:
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
                 repository_client(self.credential) as client,
             ):
-                if await self.cooling_down():
+                if await self.cooling_down(essential=True):
                     return None
                 current = obj(
                     await self.api.get(client, await self.credential.token(), f"/pulls/{number}")
@@ -252,7 +253,7 @@ class GitHubDetailPoller:
     ) -> GateSnapshot | None:
         pull = snapshot.pull
         workflow = self.ci_workflow
-        if pull is None or workflow is None or await self.cooling_down():
+        if pull is None or workflow is None or await self.cooling_down(essential=True):
             return None
         api, token = self.api, await self.credential.token()
         observed_at = format_time(self.clock.now())
@@ -338,12 +339,16 @@ class GitHubDetailPoller:
             kodus_review=replace(review, as_of=observed_at) if review is not None else None,
         )
 
-    async def cooling_down(self) -> bool:
+    async def cooling_down(self, *, essential: bool = False) -> bool:
+        """Whether a cooldown is running. An essential read (one that keeps a merge verdict
+        fresh or confirms it) ignores the hold under the rate-limit floor, not a real limit."""
         repository = self.api.repository
         retry = await self.ledger.fetch_retry(repository, DETAILS)
         pr_retry = await self.ledger.fetch_retry(repository, PULL_REQUESTS)
         now = self.clock.now()
-        return any(row and datetime.fromisoformat(row.until) > now for row in (retry, pr_retry))
+        if any(row and datetime.fromisoformat(row.until) > now for row in (retry, pr_retry)):
+            return True
+        return not essential and await hold_until(self.ledger, repository, now) is not None
 
     async def record_rate_limit(self, exc: GitHubRateLimited) -> None:
         await self.ledger.set_github_error("GitHub rate limit reached")
@@ -358,20 +363,40 @@ class GitHubDetailPoller:
 
     async def poll(self, client: httpx.AsyncClient) -> None:
         repository = self.api.repository
-        if await self.cooling_down():
+        if await self.cooling_down(essential=True):
             return
+        budget = self.api.budget
+        held = await hold_until(self.ledger, repository, self.clock.now()) is not None or (
+            budget is not None and budget.holding()
+        )
+        optional = not held and (budget is None or budget.optional_ok())
+        # Under the floor only the pull requests with an open merge verdict are kept fresh, and
+        # only while the reserve lasts; between the floor and twice the floor Kodus is read for
+        # those alone and the reads nothing needs right now wait.
+        live: frozenset[str] | None = None
+        if held or not optional:
+            live = await merge_verdict_live(self.ledger)
+            if held and (not live or (budget is not None and not budget.reserve_ok())):
+                return
         retry = await self.ledger.fetch_retry(repository, DETAILS)
         try:
             token = await self.credential.token()
             self._refused_this_pass = set()
-            await self._poll_resources(client, token)
-            # Forget a refusal only once a whole pass finishes without it.
-            self._refused &= self._refused_this_pass
-            await self._backfill_merge_shas(client, token)
-            # Both log passes share a fraction of the evidence window.
-            deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
-            await self._report_red_main(client, token, deadline)
-            await self._keep_owned_pull_logs(client, token, deadline)
+            if live is None and not held:
+                await self._poll_resources(client, token)
+                # Forget a refusal only once a whole pass finishes without it.
+                self._refused &= self._refused_this_pass
+            else:
+                # A reduced pass skips reads, and the refusals they would have repeated stay known.
+                await self._poll_resources(client, token, live=live, gate_only=held)
+            if optional:
+                await self._backfill_merge_shas(client, token)
+            if not held:
+                # Both log passes share a fraction of the evidence window.
+                deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
+                await self._report_red_main(client, token, deadline, read_logs=optional)
+                if optional:
+                    await self._keep_owned_pull_logs(client, token, deadline)
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
         except GitHubUnavailable:
@@ -384,7 +409,7 @@ class GitHubDetailPoller:
                 )
 
     async def _report_red_main(
-        self, client: httpx.AsyncClient, token: str, deadline: float
+        self, client: httpx.AsyncClient, token: str, deadline: float, *, read_logs: bool = True
     ) -> None:
         """Keep the logs of a red main run's failing jobs and open (or clear) its one item."""
         repository = self.api.repository
@@ -404,7 +429,11 @@ class GitHubDetailPoller:
             checks = await self.ledger.github_resource(repository, CHECKS, run.fields["head_sha"])
             for job in jobs[:MAX_JOBS]:
                 kept = await self.ledger.github_resource(repository, JOB_LOGS, str(job["id"]))
-                if kept is None and self._log_attempts.get(job["id"], 0) < MAX_LOG_ATTEMPTS:
+                if (
+                    kept is None
+                    and read_logs
+                    and self._log_attempts.get(job["id"], 0) < MAX_LOG_ATTEMPTS
+                ):
                     try:
                         kept = await self._read_job_log(
                             client,
@@ -531,7 +560,16 @@ class GitHubDetailPoller:
             if rate_limit is not None:
                 raise rate_limit
 
-    async def _poll_resources(self, client: httpx.AsyncClient, token: str) -> None:
+    async def _poll_resources(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        *,
+        live: frozenset[str] | None = None,
+        gate_only: bool = False,
+    ) -> None:
+        """Refresh the resources. ``live`` limits Kodus reads (and, with ``gate_only``, every
+        pull request read) to the pull requests with an open merge verdict."""
         api = self.api
         main = await self._refresh(
             MAIN,
@@ -545,8 +583,12 @@ class GitHubDetailPoller:
                 "",
                 lambda previous: fetch_main_ci(api, client, token, workflow, previous, main),
             )
-        issues = await self._refresh(
-            ISSUES, "", lambda previous: fetch_issues(api, client, token, previous)
+        issues = (
+            None
+            if gate_only
+            else await self._refresh(
+                ISSUES, "", lambda previous: fetch_issues(api, client, token, previous)
+            )
         )
         if issues is not None:
             numbers = frozenset(
@@ -557,18 +599,22 @@ class GitHubDetailPoller:
             await self._poll_comments(client, token, numbers)
             await self._poll_ask_histories(client, token, issues)
         targets: dict[str, list[PullRequest]] = {}
-        history = tuple(
-            sorted(
-                {
-                    run.key: run
-                    for run in (*main_runs(main), *main_runs(main_ci, limit=MAIN_CI_WINDOW))
-                }.values(),
-                key=lambda run: (
-                    run.details["created_at"],
-                    run.fields["id"],
-                    run.fields["attempt"],
-                ),
-                reverse=True,
+        history = (
+            ()
+            if gate_only
+            else tuple(
+                sorted(
+                    {
+                        run.key: run
+                        for run in (*main_runs(main), *main_runs(main_ci, limit=MAIN_CI_WINDOW))
+                    }.values(),
+                    key=lambda run: (
+                        run.details["created_at"],
+                        run.fields["id"],
+                        run.fields["attempt"],
+                    ),
+                    reverse=True,
+                )
             )
         )
         if main is not None:
@@ -579,6 +625,8 @@ class GitHubDetailPoller:
         for run in history:
             targets.setdefault(run.fields["head_sha"], [])
         pulls = await self.ledger.github_pull_targets(api.repository)
+        if gate_only and live is not None:
+            pulls = tuple(pull for pull in pulls if str(pull.number) in live)
         for pull in pulls:
             targets.setdefault(pull.head_sha, []).append(pull)
         checks: dict[str, GitHubResource] = {}
@@ -630,15 +678,19 @@ class GitHubDetailPoller:
                     main,
                     result,
                     needs_statuses=pull.state == "open" and sha in status_heads,
+                    gate_only=gate_only,
                 )
         if not junit_budget.exhausted:
             self._junit_offset = 0
-        await self._poll_main_flakes(client, token, history, checks)
+        if not gate_only:
+            await self._poll_main_flakes(client, token, history, checks)
         if self.on_merge_evidence is not None:
             for pull in pulls:
                 await self.on_merge_evidence(pull.number)
 
-        if self.include_issue_tree or await self.ledger.goals_use_blockers():
+        if gate_only:
+            pass  # a hold reads only what a merge verdict needs
+        elif self.include_issue_tree or await self.ledger.goals_use_blockers():
             if issues is not None:
                 await self._refresh(
                     ISSUE_TREE,
@@ -647,8 +699,11 @@ class GitHubDetailPoller:
                 )
             else:
                 await self._mark_incomplete(ISSUE_TREE, "")
-        await poll_deployments(self.ledger, api, client, token, format_time(self.clock.now()))
+        if live is None:
+            await poll_deployments(self.ledger, api, client, token, format_time(self.clock.now()))
         if self.ledger.merge_gate_policy.kodus_review is not None:
+            if live is not None:
+                pulls = tuple(pull for pull in pulls if str(pull.number) in live)
             await self._poll_kodus_reviews(client, token, pulls)
 
     async def _poll_pull_details(
@@ -660,6 +715,7 @@ class GitHubDetailPoller:
         checks: GitHubResource | None,
         *,
         needs_statuses: bool,
+        gate_only: bool = False,
     ) -> None:
         api = self.api
         complete = False
@@ -670,6 +726,8 @@ class GitHubDetailPoller:
                 (FILES, fetch_files),
                 (LABELS, fetch_labels),
             ):
+                if gate_only and resource == FILES:
+                    continue  # the gate does not read the changed files
                 observations[resource] = await self._refresh(
                     resource,
                     str(pull.number),
@@ -703,7 +761,7 @@ class GitHubDetailPoller:
                     lambda _: fetch_pull_text(api, client, token, pull),
                     pull=pull,
                 )
-            files = observations[FILES]
+            files = observations.get(FILES)
             if files is not None and checks is not None:
                 await self.ledger.run(
                     "system",

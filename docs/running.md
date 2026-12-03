@@ -89,6 +89,48 @@ system user, which can read the local token file and so can use any token in it.
 lane from calling the orchestrator's tools by accident, such as through an inherited MCP entry. It
 is not an access control.
 
+## Keep GitHub's rate limit for your other tools
+
+A personal access token's REST limit is 5,000 requests an hour, **shared by every token and OAuth
+app of the same GitHub user**: the `gh` CLI, other tools, and any CI job that runs with that user's
+token. A poller that spent the whole hour would starve all of them (a release job that fails on
+`API rate limit exceeded` is the usual sign). So Plotroom keeps a floor under the limit. It reads
+the `X-RateLimit-*` headers of every response and, per project:
+
+- **Spend is logged.** Each poll cycle logs `GitHub poll cycle made N requests; last
+  X-RateLimit-Remaining seen: R of L`. Use it to tune `poll_seconds`: a cycle's cost is mostly the
+  detail reads, so a longer interval is the way to spend less.
+- **Under twice the floor, optional reads wait.** Deployments, Kodus reviews of pull requests
+  without an open merge verdict, merge-commit backfill and kept job logs stop. Everything the merge
+  gate reads continues.
+- **Under the floor, polling holds until the limit resets.** One warning says so and gives the
+  reset time. The hold is saved, so a restart does not spend what the hold is keeping. The floor is checked
+between reads of a cycle, not inside one, so a cycle that crosses it can finish, spending up to
+one cycle's reads below it. While a
+  pull request has an open merge verdict, only the reads that keep its evidence fresh go on, at
+  the normal interval, and they stop when a quarter of the floor is left. Without an open verdict
+  nothing is read until the reset.
+- **Stale, not wrong.** The board's `github` summary carries `age_seconds` (how old the last
+  reading is), and, while held, a `holding` note with the reset time. It does not report GitHub as
+  unavailable. The merge gate still refuses evidence older than its window, as it does when polling
+  stops for any reason, so a held project does not merge on old facts.
+
+The floor defaults to 20% of the limit GitHub reports (1,000 of 5,000). Set it per project, as a
+request count or a share; `0` turns it off:
+
+```toml
+[projects.example.github]
+repository = "owner/repository"
+rate_floor = "30%"   # or a count, such as rate_floor = 1500
+```
+
+A floor above the limit holds polling for good, so keep it well under. A GitHub App installation
+has its own limit, separate from your user's (5,000 an hour to start, higher for a larger
+installation), so a project that uses one (see [GitHub App credentials](features.md#github-app-credentials)) leaves the user's budget to
+the user's other tools. The floor applies to an App's limit as well, as a share of it.
+GraphQL reads (review threads and merge records) count in a separate bucket that the floor does not
+watch.
+
 ## Run locally with Docker Compose
 
 From the checkout, choose a Compose project name for this instance. Compose

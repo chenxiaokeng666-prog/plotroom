@@ -17,6 +17,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from plotroom._secret_file import read_secret_file
+from plotroom.adapters.github.budget import (
+    RateBudget,
+    enter_hold,
+    hold_until,
+    merge_verdict_live,
+)
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
@@ -258,8 +264,9 @@ class PullPage:
 class PullRequestFetcher:
     """Fetch one resource. Pagination stays on the configured repository endpoint."""
 
-    def __init__(self, api_url: str, repository: str) -> None:
+    def __init__(self, api_url: str, repository: str, budget: RateBudget | None = None) -> None:
         self._endpoint = httpx.URL(f"{api_url}/repos/{repository}/pulls")
+        self._budget = budget
 
     async def fetch(
         self, client: httpx.AsyncClient, token: str, floor: str | None
@@ -294,6 +301,8 @@ class PullRequestFetcher:
                     "X-GitHub-Api-Version": "2026-03-10",
                 },
             )
+            if self._budget is not None:
+                self._budget.observe(response)
             if is_rate_limited(response):
                 raise GitHubRateLimited(response.headers)
             if response.status_code in (401, 403, 404):
@@ -364,7 +373,10 @@ class GitHubPoller:
         credential: GitHubCredential,
         fetcher: PullRequestFetcher,
         seconds: int,
+        budget: RateBudget | None = None,
     ) -> None:
+        self._budget = budget
+        self._optional_deferred = False  # whether the log said optional reads are being deferred
         self._ledger = ledger
         self._clock = clock
         self._repo = repo
@@ -394,6 +406,12 @@ class GitHubPoller:
         if self._retry_at is not None and self._clock.now() < self._retry_at:
             await self._ledger.set_github_error("GitHub rate limit reached")
             return False
+        held = await self._held_until()
+        if held is not None and not await self._keeps_verdict_fresh():
+            # Under the floor: the board and the gate go on serving the last state, which the gate
+            # refuses once it is older than its window. Not an error: GitHub is not unavailable.
+            self._retry_at = held
+            return False
         baseline = await self._ledger.fetch_cursor(self._repo, PULL_REQUESTS)
         # Inclusive overlap tolerates equal timestamps and rows moving between pages.
         # A periodic full reconciliation also refreshes old records.
@@ -409,9 +427,51 @@ class GitHubPoller:
             and baseline.generation % RECONCILE_EVERY
             and self._reconciled
         )
+        if held is not None and baseline is not None and baseline.watermark:
+            full = False  # a hold reads only what a verdict needs, and a full walk is many pages
         if not full:
             return await self._poll_incremental(client, baseline, mark, retry)
         return await self._walk(client, baseline, mark, retry)
+
+    async def _held_until(self) -> datetime | None:
+        until = await hold_until(self._ledger, self._repo, self._clock.now())
+        self._ledger.set_github_hold(format_time(until) if until is not None else None)
+        return until
+
+    async def _keeps_verdict_fresh(self) -> bool:
+        """Whether a hold still spends: only while a merge verdict is open and the reserve lasts."""
+        if self._budget is not None and not self._budget.reserve_ok():
+            return False
+        return bool(await merge_verdict_live(self._ledger))
+
+    async def _note_spend(self) -> None:
+        """Log what the cycle spent, and cross the floor's two lines in the log and the ledger."""
+        budget = self._budget
+        if budget is None:
+            return
+        spent = budget.take_spend()
+        if spent:
+            log.info(
+                "GitHub poll cycle made %d requests; last X-RateLimit-Remaining seen: %s of %s",
+                spent,
+                budget.remaining if budget.remaining is not None else "unknown",
+                budget.limit if budget.limit is not None else "unknown",
+                extra={"project": self._ledger.project_id},
+            )
+        if budget.holding():
+            await enter_hold(self._ledger, self._clock, self._repo, budget)
+        # The hold's own line covers a reading that dropped straight under the floor.
+        deferred = not budget.optional_ok() and not budget.holding()
+        if deferred and not self._optional_deferred:
+            log.warning(
+                "GitHub rate limit down to %s of %s, under twice the floor of %d: deferring "
+                "optional reads (deployments, Kodus, merge-commit backfill, kept job logs)",
+                budget.remaining,
+                budget.limit,
+                budget.floor.resolve(budget.limit),
+                extra={"project": self._ledger.project_id},
+            )
+        self._optional_deferred = deferred
 
     async def _cooldown_until(self) -> datetime | None:
         retries = (
@@ -523,6 +583,7 @@ class GitHubPoller:
                 committed = await self.poll(client)
                 if committed and after_pull is not None:
                     await after_pull(client)
+                await self._note_spend()
                 # A wall clock stepped back during the cycle must not lengthen the wait.
                 took = max(0.0, (self._clock.now() - began).total_seconds())
                 if self._retry_at is None:
