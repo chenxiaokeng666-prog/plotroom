@@ -42,7 +42,7 @@ Expected: a kept log is deleted once no item, PR head or reader can need it, aft
 2. **Reachable logs stay**
    **Given** a kept log of a failing job on an open PR's current head, or in an open red-main item, or one that became unreachable within the grace period
    **When** the sweep runs
-   **Then** the log stays, and `ci_log` still returns it
+   **Then** the log stays in storage, and `ci_log` returns it to any caller its access rules allow (a worker that no longer owns the PR still gets `forbidden`)
 3. **The sweep is cheap**
    **Given** a store with many kept logs
    **When** the sweep runs
