@@ -79,7 +79,10 @@ and `checks` read) passes when rules 1 and 2, or rule 3 or rule 4 instead of bot
      the same number of added lines, the i-th added line replacing the i-th removed one, so a
      grouped bump of two neighboring `uses:` lines (the `actions/checkout` and `astral-sh/setup-uv`
      steps in `ci.yml`) passes, and a run with a different number of removals and additions, or
-     with a line between them, needs Kody.
+     with a line between them, needs Kody. The patch must also be whole: GitHub cuts off the patch of a
+     big diff, so a file whose patch does not hold exactly the `additions` and `deletions` GitHub
+     counts for it (or has no counts) makes the gate raise and refuse, and a patch with a "No
+     newline at end of file" marker (a bump that also changes the final newline) needs Kody.
    - Left out on purpose: `uv.lock` and `pyproject.toml`. The uv ecosystem is disabled in
      `.github/dependabot.yml`, and a lock or specifier change cannot be proved version-only from a
      patch. Digest-pinned images and anything that is not a version are left out too.

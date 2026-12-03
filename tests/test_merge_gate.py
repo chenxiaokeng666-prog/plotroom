@@ -2,12 +2,13 @@
 
 import contextlib
 import importlib
+import re
 import sys
 import urllib.error
 from collections.abc import Mapping
 from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -563,7 +564,13 @@ def bot_commit(oid: str, **identity: Any) -> dict[str, Any]:
 
 
 def changed(path: str, patch: Any, **more: Any) -> dict[str, Any]:
-    return {"filename": path, "status": "modified", "patch": patch, **more}
+    """A modified file as the REST file list shows it, with the counts its patch really has."""
+    lines = patch.split("\n") if isinstance(patch, str) else []
+    counts = {
+        "additions": sum(line.startswith("+") for line in lines),
+        "deletions": sum(line.startswith("-") for line in lines),
+    }
+    return {"filename": path, "status": "modified", "patch": patch, **counts, **more}
 
 
 def dependabot_fake(
@@ -863,6 +870,117 @@ def test_dependabot_exemption_refuses_other_files_and_odd_entries(
     gate: Any, files: list[dict[str, Any]]
 ) -> None:
     refused(gate, dependabot_fake(files))
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"additions": 2, "deletions": 2},  # a patch cut off after the version change
+        {"additions": 1, "deletions": 2},
+        {"additions": 2, "deletions": 1},
+        {"additions": 0, "deletions": 0},
+        {"additions": "1", "deletions": 1},
+        {"additions": True, "deletions": True},
+        {"additions": None, "deletions": None},
+    ],
+)
+def test_a_patch_that_does_not_match_the_change_counts_fails_closed(
+    gate: Any, counts: dict[str, Any]
+) -> None:
+    # GitHub cuts off a long patch; an omitted `RUN` edit after the FROM change must not pass.
+    for path, patch in (("Dockerfile", DOCKER_PATCH), (WORKFLOW, TAG_PATCH)):
+        with pytest.raises(gate.GateError, match="change counts"):
+            judge(gate, dependabot_fake([changed(path, patch, **counts)]))
+
+
+def test_missing_change_counts_fail_closed(gate: Any) -> None:
+    entry = changed("Dockerfile", DOCKER_PATCH)
+    del entry["additions"]
+    with pytest.raises(gate.GateError, match="change counts"):
+        judge(gate, dependabot_fake([entry]))
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        DOCKER_PATCH.replace("\n ENV", "\n\\ No newline at end of file\n ENV"),
+        "@@ -1 +1 @@\n-FROM python:3.14\n\\ No newline at end of file\n+FROM python:3.15",
+        "@@ -1 +1 @@\n-FROM python:3.14\n+FROM python:3.15\n\\ No newline at end of file",
+    ],
+)
+def test_a_bump_that_changes_the_final_newline_is_not_version_only(gate: Any, patch: str) -> None:
+    refused(gate, dependabot_fake([changed("Dockerfile", patch)]))
+
+
+@pytest.mark.parametrize("login", [["dependabot"], {"x": "dependabot"}, 7, True])
+def test_an_odd_bot_login_falls_back_to_kody_without_raising(gate: Any, login: Any) -> None:
+    refused(gate, dependabot_fake(author={"__typename": "Bot", "login": login}))
+
+
+def selection(query: str) -> dict[str, Any]:
+    """The query's selection set as nested dicts (a leaf is None); arguments are skipped."""
+    tokens = re.findall(r"[{}]|\([^)]*\)|[A-Za-z_]\w*", query)
+
+    def parse(i: int) -> tuple[dict[str, Any], int]:
+        fields: dict[str, Any] = {}
+        while tokens[i] != "}":
+            name = tokens[i]
+            i += 1
+            if tokens[i].startswith("("):
+                i += 1
+            if tokens[i] == "{":
+                fields[name], i = parse(i + 1)
+            else:
+                fields[name] = None
+        return fields, i + 1
+
+    start = tokens.index("{")  # past `query` and its variables
+    return parse(start + 1)[0]
+
+
+def prune(data: Any, wanted: Any) -> Any:
+    """Keep only what the query selected, as GitHub does."""
+    if wanted is None:
+        return data
+    if isinstance(data, list):
+        return [prune(item, wanted) for item in cast("list[Any]", data)]
+    if isinstance(data, dict):
+        return {
+            key: prune(value, wanted[key])
+            for key, value in cast("dict[str, Any]", data).items()
+            if key in wanted
+        }
+    return data
+
+
+class QueryAware(Fake):
+    """GraphQL answers cut down to the fields the query selects."""
+
+    def graphql(self, query: str, variables: Mapping[str, Any]) -> Any:
+        page = super().graphql(query, variables)
+        return {"data": prune(page["data"], selection(query))}
+
+
+def test_the_query_asks_for_every_identity_field_the_exemption_reads(gate: Any) -> None:
+    # The fixtures above answer with fields whether or not the query selects them; here a missing
+    # selection would show up as the exemption refusing, as it would on GitHub.
+    fake = dependabot_fake()
+    assert judge(gate, QueryAware(fake.pages, fake.rest_answers)) == []
+    for dropped in (
+        "author { __typename login }",
+        "authors(first: 5) { totalCount nodes { name email user { login } } }",
+        "committer { email user { login } }",
+        "signature { isValid wasSignedByGitHub signer { login } }",
+    ):
+        assert dropped in gate.QUERY
+        fake = dependabot_fake()
+        aware = QueryAware(fake.pages, fake.rest_answers)
+        gate_query = gate.QUERY
+        try:
+            gate.QUERY = gate_query.replace(dropped, "")
+            refused(gate, aware)
+        finally:
+            gate.QUERY = gate_query
 
 
 def test_dependabot_exemption_fails_closed_on_an_unreadable_file_list(gate: Any) -> None:

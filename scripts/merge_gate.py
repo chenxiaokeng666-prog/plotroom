@@ -29,7 +29,8 @@ check of that name leaves every later head BLOCKED. The rule here:
          two kinds of manifest the repository's Dependabot config updates and the gate can check
          strictly: a `Dockerfile` `FROM` line whose image, platform and stage stay and whose tag
          changes, and a workflow `uses:` line whose action stays and whose tag or commit SHA
-         changes (neighboring lines bumped together pair up in order). `uv.lock` and
+         changes (neighboring lines bumped together pair up in order), in a patch that holds
+         every line GitHub counts for the file and leaves the final newline alone. `uv.lock` and
          `pyproject.toml` are deliberately left out (the uv ecosystem is disabled here, and a lock
          or specifier change cannot be proved version-only from a patch), so they, digest-pinned
          images, and any commit by anyone else (an `update-behind` merge of `main` included) fall
@@ -465,7 +466,8 @@ def dependabot_authored(facts: Mapping[str, Any]) -> bool:
         facts.get("base_ref") == "main"
         and facts.get("cross_repository") is False
         and _get(author, "__typename") == "Bot"
-        and _get(author, "login") in DEPENDABOT_APP
+        and isinstance(login := _get(author, "login"), str)
+        and login in DEPENDABOT_APP
         and isinstance(commits, list)
         and len(cast("list[Any]", commits)) > 0
         and all(_dependabot_commit(item) for item in cast("list[Any]", commits))
@@ -478,7 +480,11 @@ def paired_changes(patch: str) -> list[tuple[str, str]]:
     A change is a run of adjacent changed lines (no context line or end-of-file marker inside it):
     n removals directly followed by n additions, the i-th addition replacing the i-th removal. So
     two neighboring lines bumped together (Dependabot's grouped updates) pair up, and any other
-    shape (a lone removal or addition, more of one than the other, a mixed run) is []."""
+    shape (a lone removal or addition, more of one than the other, a mixed run) is []. A patch with
+    a "\\ No newline at end of file" marker is [] too: a version bump that also adds or removes the
+    final newline is not version-only."""
+    if any(line.startswith("\\") for line in patch.split("\n")):
+        return []
     runs: list[list[str]] = []
     for line, previous in changed_lines(patch):
         if runs and previous == runs[-1][-1]:
@@ -546,6 +552,24 @@ def action_version_only(patch: str) -> bool:
     return bool(pairs)
 
 
+def _whole_patch(entry: Mapping[str, Any], patch: str) -> None:
+    """Raise unless the patch holds every added and removed line GitHub counts for the file.
+
+    GitHub truncates the patch of a big diff, and a patch cut off after a valid version change would
+    hide whatever follows it. The file's `additions` and `deletions` are the totals to match."""
+    additions, deletions = entry.get("additions"), entry.get("deletions")
+    if not (
+        type(additions) is int
+        and type(deletions) is int
+        and additions == sum(line.startswith("+") for line, _ in changed_lines(patch))
+        and deletions == sum(line.startswith("-") for line, _ in changed_lines(patch))
+    ):
+        raise GateError(
+            f"the patch of {entry.get('filename')} does not match its change counts; "
+            "refusing to guess"
+        )
+
+
 def dependabot_version_bump(
     rest: Rest, owner: str, name: str, number: int, facts: Mapping[str, Any]
 ) -> bool:
@@ -577,10 +601,11 @@ def dependabot_version_bump(
             ):
                 return False
             seen.add(path)
-            if path == "Dockerfile":
-                if not docker_version_only(patch):
-                    return False
-            elif not (WORKFLOW_PATH.match(path) and action_version_only(patch)):
+            if path != "Dockerfile" and not WORKFLOW_PATH.match(path):
+                return False
+            _whole_patch(entry, patch)
+            check = docker_version_only if path == "Dockerfile" else action_version_only
+            if not check(patch):
                 return False
         found += len(entries)
         if len(entries) < PAGE:
