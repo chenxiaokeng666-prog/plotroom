@@ -108,6 +108,7 @@ from plotroom.core.merge_flakes import (
 from plotroom.core.merge_gate import GateSnapshot
 from plotroom.core.merge_overlap import PULL_COMPARISON, bind_overlap_labels
 from plotroom.core.unit_of_work import UnitOfWork
+from plotroom.core.worker_ci import PULL_HEAD_SHA, owned_failing_jobs
 from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
@@ -367,7 +368,10 @@ class GitHubDetailPoller:
             # Forget a refusal only once a whole pass finishes without it.
             self._refused &= self._refused_this_pass
             await self._backfill_merge_shas(client, token)
-            await self._report_red_main(client, token)
+            # Both log passes share a fraction of the evidence window.
+            deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
+            await self._report_red_main(client, token, deadline)
+            await self._keep_owned_pull_logs(client, token, deadline)
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
         except GitHubUnavailable:
@@ -379,7 +383,9 @@ class GitHubDetailPoller:
                     "system", lambda uow: uow.save_fetch_retry(repository, DETAILS, None)
                 )
 
-    async def _report_red_main(self, client: httpx.AsyncClient, token: str) -> None:
+    async def _report_red_main(
+        self, client: httpx.AsyncClient, token: str, deadline: float
+    ) -> None:
         """Keep the logs of a red main run's failing jobs and open (or clear) its one item."""
         repository = self.api.repository
         policy = self.ledger.merge_gate_policy
@@ -396,13 +402,17 @@ class GitHubDetailPoller:
         jobs = failing_jobs(run, flakes) if run is not None else None
         if run is not None and jobs:
             checks = await self.ledger.github_resource(repository, CHECKS, run.fields["head_sha"])
-            # The logs share a fraction of the evidence window, like the merge-commit reads.
-            deadline = monotonic() + policy.max_age.total_seconds() / 4
             for job in jobs[:MAX_JOBS]:
                 kept = await self.ledger.github_resource(repository, JOB_LOGS, str(job["id"]))
                 if kept is None and self._log_attempts.get(job["id"], 0) < MAX_LOG_ATTEMPTS:
                     try:
-                        kept = await self._read_job_log(client, token, run, job, deadline)
+                        kept = await self._read_job_log(
+                            client,
+                            token,
+                            job["id"],
+                            deadline,
+                            {"run": f"{run.fields['id']}/{run.fields['attempt']}"},
+                        )
                     except GitHubRateLimited as exc:
                         rate_limit = exc  # report what is known now; the cooldown covers the rest
                         break
@@ -415,21 +425,46 @@ class GitHubDetailPoller:
         if rate_limit is not None:
             raise rate_limit
 
+    async def _keep_owned_pull_logs(
+        self, client: httpx.AsyncClient, token: str, deadline: float
+    ) -> None:
+        """Keep the logs of the failed jobs of the open PRs a worker owns, as red main's are.
+
+        Only a PR some worker owns is looked at (``owned_failing_jobs``), so a PR no worker owns
+        costs no request. A job is read once, within what is left of the evidence window, and a
+        log already kept is not read again.
+        """
+        repository = self.api.repository
+        ignored = self.ledger.merge_gate_policy.ignore_checks
+        wanted = await self.ledger.run(
+            "system", lambda uow: owned_failing_jobs(uow, repository, ignored)
+        )
+        for target in wanted:
+            if self._log_attempts.get(target.job, 0) >= MAX_LOG_ATTEMPTS:
+                continue
+            await self._read_job_log(
+                client,
+                token,
+                target.job,
+                deadline,
+                {"run": str(target.run), PULL_HEAD_SHA: target.head_sha},
+            )
+
     async def _read_job_log(
         self,
         client: httpx.AsyncClient,
         token: str,
-        run: GitHubRecord,
-        job: dict[str, Any],
+        job: int,
         deadline: float,
+        attributes: dict[str, Any],
     ) -> GitHubResource | None:
         remaining = deadline - monotonic()
         if remaining <= 0:
             return None  # out of time this poll; the next poll tries again
-        self._log_attempts[job["id"]] = self._log_attempts.get(job["id"], 0) + 1
+        self._log_attempts[job] = self._log_attempts.get(job, 0) + 1
         try:
             async with asyncio.timeout(remaining):
-                text = await fetch_job_log(self.api, client, token, job["id"])
+                text = await fetch_job_log(self.api, client, token, job)
         except GitHubRateLimited:
             raise
         except (
@@ -442,12 +477,11 @@ class GitHubDetailPoller:
             ValueError,
         ):
             return None  # the item still opens; a later poll retries the log
-        attempt = f"{run.fields['id']}/{run.fields['attempt']}"
-        kept = GitHubResource((), attributes={**text, "run": attempt})
+        kept = GitHubResource((), attributes={**text, **attributes})
         repository = self.api.repository
         await self.ledger.run(
             "system",
-            lambda uow: uow.save_github_resource(repository, JOB_LOGS, str(job["id"]), kept),
+            lambda uow: uow.save_github_resource(repository, JOB_LOGS, str(job), kept),
         )
         return kept
 

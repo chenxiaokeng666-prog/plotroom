@@ -53,6 +53,7 @@ TOOL_NAMES = {
     "merge_gate",
     "prs",
     "ci_log",
+    "pr_ci",
     "freeze",
     "unfreeze",
     "ack",
@@ -627,6 +628,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert [(row["number"], row["lane"]) for row in listed][:1] == [(1, "lane")]
         assert listed[0]["state"] == "open"
         await call("ci_log", job=1, error="not_found")
+        assert (await call("pr_ci", pr=1))["pr"] == 1
+        await call("pr_ci", pr=99, error="not_found")
         await call("ci_log", job=1, at="middle", error="invalid")
         await call("ci_log", job=1, at="failure", offset=3, error="invalid")
         assert (await call("release", lane="lane", globs=["src/**"]))["changed"]
@@ -782,6 +785,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             "search": {"text": "needle"},
             "merge_gate": {"pr": 1},
             "ci_log": {"job": 1},
+            "pr_ci": {"pr": 1},
             "freeze": {"reason": "fixture"},
             "claim": {"lane": "fixture", "globs": ["src/**"], "reason": "fixture"},
             "release": {"lane": "fixture", "globs": ["src/**"]},

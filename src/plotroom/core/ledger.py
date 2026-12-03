@@ -55,6 +55,7 @@ from plotroom.core.search_sources import PRIVATE_KINDS, SEARCH_KINDS
 from plotroom.core.triggers import trigger_snapshot_is_too_deep
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.core.watchers import Watchers
+from plotroom.core.worker_ci import WORKER_CI_REFUSAL, PullCi, worker_slug
 from plotroom.core.writer import ProjectWriter
 from plotroom.ports.clock import Clock
 from plotroom.ports.search import MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH, Search, SearchPage
@@ -850,17 +851,55 @@ class Ledger:
         return await self._store.read_pulls(self.github_repository, state, offset, limit)
 
     async def read_job_log(self, role: str, job: int) -> dict[str, Any]:
-        """The kept log of one failing main CI job, as stored by the red-main report."""
-        if _check_role(role) not in PULL_READERS:
-            raise LedgerError("forbidden", "only the clerk and orchestrator may read job logs")
+        """The kept log of one failing CI job.
+
+        The clerk and orchestrator read the log of any job Plotroom kept: a red main run's, or a
+        pull request's. A worker reads only the log of a failed job of the current head of a pull
+        request it owns (see ``worker_ci``).
+        """
+        family = _check_role(role)
+        if family not in PULL_READERS and family != "worker":
+            raise LedgerError("forbidden", "only the clerk, orchestrator and workers read job logs")
         if not 0 < job <= 2**63 - 1:
             raise LedgerError("invalid", "job must be a positive integer")
         if self.github_repository is None:
             raise LedgerError("unavailable", "no GitHub repository is configured")
-        kept = await self._store.github_resource(self.github_repository, JOB_LOGS, str(job))
+        if family == "worker":
+            read = await self._store.read_owned_job_log(
+                self.github_repository,
+                worker_slug(role),
+                job,
+                self._merge_gate_policy.ignore_checks,
+            )
+            if not read.owned:
+                raise LedgerError("forbidden", WORKER_CI_REFUSAL)
+            kept = read.kept
+        else:
+            kept = await self._store.github_resource(self.github_repository, JOB_LOGS, str(job))
         if kept is None:
             raise LedgerError("not_found", "no log is kept for that job")
         return kept.attributes
+
+    async def read_pull_ci(self, role: str, pr: int) -> PullCi:
+        """A PR's checks at its head; a worker gets only the PRs it owns."""
+        family = _check_role(role)
+        if family not in PULL_READERS and family != "worker":
+            raise LedgerError("forbidden", "only the clerk, orchestrator and workers read CI state")
+        if not 1 <= pr <= 2**63 - 1:
+            raise LedgerError("invalid", "pr must be a positive SQLite integer")
+        if self.github_repository is None:
+            raise LedgerError("unavailable", "no GitHub repository is configured")
+        ci = await self._store.read_pull_ci(
+            self.github_repository,
+            worker_slug(role) if family == "worker" else None,
+            pr,
+            self._merge_gate_policy.ignore_checks,
+        )
+        if ci is None:
+            if family == "worker":
+                raise LedgerError("forbidden", WORKER_CI_REFUSAL)
+            raise LedgerError("not_found", "pull request not found")
+        return ci
 
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int
