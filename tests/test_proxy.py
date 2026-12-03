@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from mcp_types import PROTOCOL_VERSION_META_KEY
 
+from plotroom.adapters.mcp import proxy as proxy_module
 from plotroom.adapters.mcp.proxy import (
     EndpointError,
     StdioProxy,
@@ -1310,6 +1311,45 @@ async def test_a_directory_that_is_not_valid_utf8_is_still_reported() -> None:
 async def test_the_proxy_defaults_to_its_own_working_directory() -> None:
     sent, _ = await _sent_directory_headers("abc.def", None)
     assert unquote(sent[0].headers["x-plotroom-cwd"]) == os.getcwd()
+
+
+async def test_a_remote_endpoint_is_not_told_the_directory() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        sent.append(http_request)
+        return httpx.Response(200, content=result_for({"id": 1}))
+
+    proxy = StdioProxy(
+        "https://plotroom.example/mcp",
+        stdin=lines(modern("tools/call", 1, {"name": "snapshot"})),
+        stdout=Output(),
+        http=client_for(handler),
+        bearer="abc.def",
+        directory="/work",
+    )
+    await asyncio.wait_for(proxy.run(), timeout=30)
+    assert "x-plotroom-cwd" not in sent[0].headers
+
+
+async def test_the_directory_is_read_for_each_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    readings = iter(["/work/first", "/work/second"])
+    monkeypatch.setattr(proxy_module, "_working_directory", lambda: next(readings))
+    sent: list[httpx.Request] = []
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        sent.append(http_request)
+        return httpx.Response(200, content=result_for({"id": len(sent)}))
+
+    proxy = StdioProxy(
+        "http://127.0.0.1:1/mcp",
+        stdin=lines(modern("tools/call", 1, {}), modern("tools/call", 2, {})),
+        stdout=Output(),
+        http=client_for(handler),
+        bearer="abc.def",
+    )
+    await asyncio.wait_for(proxy.run(), timeout=30)
+    assert sorted(r.headers["x-plotroom-cwd"] for r in sent) == ["/work/first", "/work/second"]
 
 
 async def test_a_request_without_a_credential_reports_no_directory() -> None:

@@ -297,3 +297,18 @@ async def test_an_unbound_token_behaves_as_before_from_anywhere(
         headers={"authorization": f"Bearer {server_token.bearer}"}
     ) as http:
         assert (await http.post(url, json={})).status_code != 403
+
+
+async def test_a_binding_with_non_utf8_bytes_still_gets_a_readable_refusal(
+    server: tuple[Child, str], config_path: Path
+) -> None:
+    _, url = server
+    registry = _registry(config_path)
+    issued = registry.issue("demo", "orchestrator", local=False)
+    records: dict[str, Any] = json.loads(registry.path.read_text(encoding="utf-8"))
+    records[issued.token_id]["cwd"] = "/work/\udcff"  # what a raw 0xff byte becomes in a str
+    registry.path.write_text(json.dumps(records), encoding="utf-8")
+    async with httpx.AsyncClient(headers={"authorization": f"Bearer {issued.bearer}"}) as http:
+        response = await http.post(url, json={})
+    assert response.status_code == 403
+    assert "this token is bound to /work/" in response.json()["error"]

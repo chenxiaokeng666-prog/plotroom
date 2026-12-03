@@ -75,8 +75,12 @@ cannot move a path in or out. Paths compare by whole components: a binding of `/
 `/a/b/c` and not `/a/bc`. The directory is the proxy's own working directory, so launch it with
 `uv --project /path/to/plotroom run ...` rather than `uv --directory`, which changes the
 directory the proxy sees to the checkout. The server does the resolving, so a binding assumes the
-server and the proxy share a filesystem: use it with a local daemon. With a remote endpoint the
-proxy would send its local directory to that server on every credentialed request. (Binding a
+server and the proxy share a filesystem: use it with a local daemon. The proxy reports its
+directory only to a local daemon (the private socket or a loopback URL), never to a remote
+endpoint, so a bound token used through one is refused. A binding admits every directory under it,
+including a lane worktree nested inside the bound checkout (Claude Code's default puts worktrees
+under `.claude/worktrees/`). Bind the orchestrator token to a directory that contains no lane
+worktree, or keep lane worktrees outside the bound tree, after symlinks are resolved. (Binding a
 session id instead of a directory is not supported yet.)
 
 **This guards against mistakes, not against a lane determined to use the token.** The client reports

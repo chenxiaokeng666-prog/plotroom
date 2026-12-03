@@ -99,9 +99,11 @@ def _outside_binding(binding: str, directory: str | None) -> Response:
     where = (
         "the caller reported no working directory"
         if not directory
-        else ("the caller's working directory is outside it")
+        else "the caller's working directory is outside it"
     )
-    return JSONResponse({"error": f"this token is bound to {binding} and {where}"}, status_code=403)
+    # ASCII escapes keep a binding with non-UTF-8 bytes encodable.
+    body = json.dumps({"error": f"this token is bound to {binding} and {where}"})
+    return Response(body, status_code=403, media_type="application/json")
 
 
 class _AccessMiddleware:

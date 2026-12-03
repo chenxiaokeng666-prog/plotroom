@@ -205,7 +205,7 @@ class StdioProxy:
         check_endpoint(url, credentialed=bearer is not None)
         self._target: _Endpoint = url
         self._bearer = bearer
-        self._directory = directory if directory is not None else _working_directory()
+        self._directory = directory  # an override; otherwise read afresh for each request
         self._shown_url = _display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
@@ -477,14 +477,14 @@ class StdioProxy:
         try:
             relied_on = await self._ensure_ready()
             headers = envelope_headers(message, self._negotiated)
+            target = self._target
             if self._bearer is not None:
                 headers["authorization"] = f"Bearer {self._bearer}"
-                if self._directory is not None:
-                    # Only a credentialed request says where it runs; a bound token needs it.
-                    headers[DIRECTORY_HEADER] = quote_from_bytes(
-                        os.fsencode(self._directory), safe="/"
-                    )
-            target = self._target
+                # A bound token needs to know where its caller runs. Only a local daemon is told:
+                # a remote endpoint does not share this filesystem and learns nothing about it.
+                directory = self._directory if self._directory is not None else _working_directory()
+                if directory is not None and _is_local(target):
+                    headers[DIRECTORY_HEADER] = quote_from_bytes(os.fsencode(directory), safe="/")
             stream = (
                 target.stream("POST", content=body, headers=headers)
                 if isinstance(target, LocalEndpoint)
@@ -684,6 +684,13 @@ def _certificate_error(exc: BaseException) -> str | None:
         # HTTPcore can suppress the TLS exception's context when reraising its connection error.
         cause = cause.__cause__ or cause.__context__
     return None
+
+
+def _is_local(target: _Endpoint) -> bool:
+    if isinstance(target, LocalEndpoint):
+        return True
+    host = urlsplit(target).hostname
+    return host is not None and _is_loopback(host)
 
 
 def _working_directory() -> str | None:

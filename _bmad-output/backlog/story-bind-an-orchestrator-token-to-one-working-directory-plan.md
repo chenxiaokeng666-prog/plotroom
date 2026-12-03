@@ -68,3 +68,11 @@ Quick review, one subagent. All findings were real and patched except where note
 **Commands:**
 - `uv run pytest tests/test_tokens.py tests/test_token_binding.py tests/test_proxy.py -q` -- expected: pass
 - `uv run ruff check src tests && uv run ruff format --check src tests && uv run pyright` -- expected: clean
+
+## PR Review Log
+
+- patched: the proxy read its directory once at startup; it now reads it for each request (a moved checkout is not reported at its old path).
+- patched: the proxy reports its directory only to a local daemon (private socket or loopback URL), not to a remote endpoint.
+- patched: the 403 refusal is serialized with ASCII escapes, so a binding with non-UTF-8 bytes still gets a 403 and its explanation (a test pins it).
+- documented: a binding admits nested worktrees, and Claude Code puts lane worktrees under `.claude/worktrees/` inside the checkout. The docs say to bind a directory that contains no lane worktree.
+- declined: do not re-resolve the stored binding at check time. The ticket asks for symlinks resolved on both sides, which also covers a binding written by hand and a path that moved. Replacing a directory with a symlink needs the same OS user who can already read the token file, which the docs name as the limit.
