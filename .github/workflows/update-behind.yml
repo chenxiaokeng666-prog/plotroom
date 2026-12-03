@@ -3,7 +3,9 @@ name: Update behind pull requests
 # After every push to main (and when auto-merge is turned on for a PR), brings each open pull
 # request that has auto-merge on and is behind main up to date (a merge of main into its branch,
 # never a force-push), so its CI runs again on code that contains main before GitHub merges it
-# (the ruleset's "require branches to be up to date"; docs/auto-merge.md).
+# (the ruleset's "require branches to be up to date"; docs/auto-merge.md). A pull request authored by
+# the Dependabot app is not updated that way (the merge commit would end the Merge gate's Dependabot
+# exemption); the script comments `@dependabot rebase` on it instead.
 # A push made with GITHUB_TOKEN starts no workflow, so this uses the repository secret
 # UPDATE_BEHIND_TOKEN (a fine-grained personal access token for this repository with Contents:
 # read and write and Pull requests: read and write; or a GitHub App's token). Until it exists the

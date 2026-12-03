@@ -87,10 +87,11 @@ and `checks` read) passes when rules 1 and 2, or rule 3 or rule 4 instead of bot
      `.github/dependabot.yml`, and a lock or specifier change cannot be proved version-only from a
      patch. Digest-pinned images and anything that is not a version are left out too.
 
-   A commit by anyone else ends rule 4, including the merge of `main` that `update-behind.yml` (or
-   the Update branch button) adds: to bring a Dependabot pull request up to date, comment
-   `@dependabot rebase` so Dependabot makes the new commit itself. The judge is `main`'s copy of
-   the script, so a Dependabot pull request that was blocked before this rule landed needs its
+   A commit by anyone else ends rule 4, including the Update branch button's merge of `main`: to
+   bring a Dependabot pull request up to date, comment `@dependabot rebase` so Dependabot makes the
+   new commit itself. `update-behind.yml` does exactly that for a Dependabot pull request that has
+   auto-merge on (see "Up-to-date branches"), and never updates its branch. The judge is `main`'s
+   copy of the script, so a Dependabot pull request that was blocked before this rule landed needs its
    `Merge gate` job re-run to be judged again.
 
 It reads the pull request's live state with one GraphQL query (the author, the commits, their authorship and signatures, and their Kody runs), the
@@ -131,8 +132,28 @@ review, which is exactly the case the Merge gate accepts. It needs the repositor
 `UPDATE_BEHIND_TOKEN` (a fine-grained personal access token for this repository with Contents and
 Pull requests read and write, or a GitHub App token): a push made with `GITHUB_TOKEN` starts no
 workflow. Until the secret exists the job updates nothing and passes with a warning that names it,
-and the clerk's sweep keeps updating stale branches with `gh pr update-branch`. The script that
-runs is always `main`'s. To drop the rule instead, set `strict_required_status_checks_policy` to
+and the clerk's sweep keeps updating stale branches with `gh pr update-branch` (which, for a
+Dependabot pull request, ends rule 4 the way the Update branch button does: comment
+`@dependabot rebase` there too). The script that runs is always `main`'s.
+
+A pull request authored by the Dependabot app is the exception: a merge of `main` is a commit that
+is not Dependabot's, which ends rule 4 of the Merge gate for good (and Dependabot stops rebasing a
+pull request once someone else has pushed to it). So for such a pull request the script comments
+`@dependabot rebase` and never pushes to it; Dependabot rebases it onto `main` itself, and the new
+head passes rule 4 again. The app is recognized by identity (an `is_bot` author whose login is
+`dependabot`, `app/dependabot` or `dependabot[bot]`: the same app the gate checks), never by a
+`dependabot/` branch name: a person's pull request on such a branch is updated like any other. A
+`@dependabot rebase` comment from an owner, member or collaborator (a stand-in for write access: GitHub's association does not say which collaborators can write, and this repository has none who cannot)
+that is newer than the head commit is a pending request, so a run of pushes to `main` posts it
+once; the log then says a rebase is already requested. If Dependabot cannot rebase
+(it declines after someone else pushed, or the pull request has a conflict it cannot resolve) the
+request stays pending and the pull request needs a person. A pull request the script cannot read or
+comment on gets a `::warning::` and the run goes on.
+
+The comment is an issue comment, which a fine-grained personal access token may post with Pull
+requests: write or Issues: write (GitHub's REST documentation for "Create an issue comment" lists
+either). The Contents and Pull requests permissions above are therefore enough: the token needs no
+new permission for this. To drop the rule instead, set `strict_required_status_checks_policy` to
 `false` in the file and delete the workflow.
 
 ## Applying or updating the ruleset (the owner's step)
