@@ -22,6 +22,7 @@ from plotroom.adapters.github import (
     github_secret_name,
     is_github_api_url,
 )
+from plotroom.adapters.github.budget import RateFloor
 from plotroom.adapters.github.ticket_tree import validate_tree_path
 from plotroom.adapters.openrouter import OpenRouterRun
 from plotroom.core.briefs import BriefSettings
@@ -109,6 +110,7 @@ class GitHubConfig:
     merge_gate_policy: GatePolicy = field(default_factory=GatePolicy)
     app: GitHubAppConfig | None = None
     token_ref: str | None = None  # a secret-manager reference the daemon resolves
+    rate_floor: RateFloor = field(default_factory=RateFloor)
 
 
 @dataclass(frozen=True)
@@ -697,8 +699,28 @@ def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[
             _merge_gate_policy(label, settings, poll_seconds, repository),
             app,
             token_ref,
+            _rate_floor(f"{label}.rate_floor", settings.get("rate_floor")),
         )
     return configured
+
+
+def _rate_floor(name: str, value: Any) -> RateFloor:
+    """A request count (0 turns the floor off) or a share of the limit such as ``"20%"``."""
+    if value is None:
+        return RateFloor()
+    if isinstance(value, str) and value.strip().endswith("%"):
+        try:
+            percent = float(value.strip()[:-1])
+        except ValueError:
+            percent = -1.0
+        if 0 <= percent < 100:
+            return RateFloor(None, percent / 100)
+    elif not isinstance(value, bool) and isinstance(value, int) and value >= 0:
+        return RateFloor(value)
+    raise ConfigError(
+        f"{name} must be a request count (0 turns the floor off) or a share such as "
+        f'"20%" of the limit, got {value!r}'
+    )
 
 
 def _token_ref(settings: dict[str, Any], label: str) -> str | None:

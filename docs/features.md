@@ -170,7 +170,9 @@ with how many cycles overran and the longest. The warning says whether the windo
 fit or the cycle is too slow even for the 15-minute cap.
 
 When configured, optional Kodus review reads also have their own time budget.
-GitHub rate limits stop the pass and suppress reads during cooldown. Completed
+GitHub rate limits stop the pass and suppress reads during cooldown, and a configurable floor
+(see [Keep GitHub's rate limit for your other tools](running.md#keep-githubs-rate-limit-for-your-other-tools))
+holds polling before the limit runs out. Completed
 attempts retain their place in the rotation. A repeatedly interrupted pass can
 delay either group's remaining work, including terminal enrichment.
 

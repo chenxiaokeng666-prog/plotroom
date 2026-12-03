@@ -15,6 +15,7 @@ from plotroom.adapters.github import (
     GitHubUnavailable,
     is_rate_limited,
 )
+from plotroom.adapters.github.budget import RateBudget
 from plotroom.core.events import format_time
 from plotroom.core.github import MergeRecord, PullRequest, valid_git_sha
 
@@ -126,9 +127,10 @@ def _authorization_failure(error: Row) -> bool:
 
 
 class GitHubReadClient:
-    def __init__(self, api_url: str, repository: str) -> None:
+    def __init__(self, api_url: str, repository: str, budget: RateBudget | None = None) -> None:
         self.api_url = api_url
         self.repository = repository
+        self.budget = budget
         self.endpoint = f"{api_url}/repos/{repository}"
 
     async def _read(
@@ -157,6 +159,8 @@ class GitHubReadClient:
             headers=headers,
             follow_redirects=False,
         ) as response:
+            if self.budget is not None:
+                self.budget.observe(response)  # a 304 still says how much is left
             if (response.status_code == 304 and etag is not None) or (
                 response.status_code == 302 and artifact_redirect
             ):

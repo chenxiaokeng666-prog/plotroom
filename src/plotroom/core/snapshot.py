@@ -111,6 +111,13 @@ def render_snapshot(
         }
         if github.backfill is not None:
             summary["backfill"] = github.backfill.render()
+        if github.age_seconds is not None:
+            summary["age_seconds"] = github.age_seconds
+        if github.holding_until is not None:
+            summary["holding"] = {
+                "until": github.holding_until,
+                "reason": "GitHub rate-limit floor; this is the last state read",
+            }
         if github_error is not None:
             summary["error"] = github_error
         board["github"] = summary
