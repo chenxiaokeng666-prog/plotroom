@@ -18,6 +18,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from starlette.requests import Request
 
 from conftest import authenticated_client, tool_json
+from patience import hang_guard, start_daemon, stop_daemon
 from plotroom.adapters.mcp.server import execute_command
 from plotroom.adapters.store_sqlite import SqliteStore, head_revision
 from plotroom.app.config import Config, ConfigError
@@ -52,20 +53,8 @@ def bearer(config: Config, project: str = "demo", role: str = "orchestrator") ->
     return TokenRegistry(config.data_dir).issue(project, role, local=False).bearer
 
 
-async def run_daemon(daemon: Daemon) -> tuple[asyncio.Task[None], int]:
-    task = asyncio.create_task(daemon.run())
-    started = asyncio.create_task(daemon.wait_started())
-    try:
-        done, _ = await asyncio.wait({task, started}, return_when=asyncio.FIRST_COMPLETED)
-        if task in done:
-            task.result()
-            pytest.fail("the daemon exited before it started serving")
-        return task, started.result()
-    except BaseException:
-        task.cancel()
-        started.cancel()
-        await asyncio.gather(task, started, return_exceptions=True)
-        raise
+run_daemon = start_daemon
+stop = stop_daemon
 
 
 async def test_run_daemon_cleans_up_interrupted_startup(
@@ -116,9 +105,31 @@ async def test_run_daemon_cleans_up_interrupted_startup(
             await asyncio.gather(launch, return_exceptions=True)
 
 
-async def stop(daemon: Daemon, task: asyncio.Task[None]) -> None:
-    daemon.stop()
-    await asyncio.wait_for(task, timeout=30)
+async def test_a_stop_asked_for_while_projects_open_ends_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = Daemon(make_config(tmp_path))
+    opening, release = asyncio.Event(), asyncio.Event()
+    open_projects = Daemon._open_projects  # pyright: ignore[reportPrivateUsage]
+
+    async def slow_open(self: Daemon) -> None:
+        opening.set()
+        await release.wait()
+        await open_projects(self)
+
+    monkeypatch.setattr(Daemon, "_open_projects", slow_open)
+    task = asyncio.create_task(daemon.run())
+    async with hang_guard():
+        await opening.wait()
+    daemon.stop()  # no server exists yet, and a loaded machine spends a long time here
+    release.set()
+    try:
+        async with hang_guard():
+            await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert not task.cancelled()
 
 
 async def test_the_project_file_is_migrated_before_serving(tmp_path: Path) -> None:

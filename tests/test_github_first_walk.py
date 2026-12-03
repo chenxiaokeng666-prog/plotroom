@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from fakes import FixedClock
+from patience import HANG_GUARD
 from plotroom.adapters.github import (
     RECONCILE_EVERY,
     GitHubPoller,
@@ -104,7 +105,7 @@ def paged_github() -> Iterator[PagedGitHub]:
             data.requested.append(page)
             if page == data.hold_page:
                 data.held.set()
-                data.release.wait(20)
+                data.release.wait(HANG_GUARD)
             if page == data.fail_page:
                 self.send_response(data.fail_status)
                 for key, value in data.fail_headers.items():
@@ -257,7 +258,7 @@ async def walk_to(rig: Rig, paged: PagedGitHub, page: int) -> asyncio.Task[bool]
             return await rig.poller.poll(client)
 
     task = asyncio.create_task(poll())
-    assert await asyncio.to_thread(paged.held.wait, 10)
+    assert await asyncio.to_thread(paged.held.wait, HANG_GUARD)
     return task
 
 

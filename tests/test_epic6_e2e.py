@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from conftest import BRIEF_TICKET_BODY, BRIEF_TICKET_REF, make_brief_ticket, write_config
+from patience import hang_guard
 from plotroom.adapters.github import GitHubPoller
 from plotroom.adapters.work_items_bmad import BmadTicketTree
 from plotroom.app.config import load_config
@@ -52,7 +53,7 @@ async def test_brief_uses_mirrored_ticket_live_claims_and_rules(
     epic6: LocalPlotroom, transport: str
 ) -> None:
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         epic6.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
         tools(endpoint, transport, token=endpoint.worker) as worker,
@@ -104,7 +105,7 @@ async def test_merged_ready_checklist_guards_archive_and_proposes_it_when_empty(
         {"step": "Record evidence", "owner": "orchestrator", "ref": "ticket"},
     ]
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         epic6.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
         tools(endpoint, transport, token=endpoint.worker) as worker,

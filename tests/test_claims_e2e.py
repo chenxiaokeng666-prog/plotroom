@@ -15,6 +15,7 @@ from mcp.client.client import Client
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from patience import start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller
 from plotroom.app.config import Config, GitHubConfig
 from plotroom.app.serve import Daemon
@@ -161,9 +162,8 @@ async def running_daemon(
     orch = tokens.issue("demo", "orchestrator", local=False)
     worker = tokens.issue("demo", "worker:alice", local=False)
     daemon = Daemon(config, clock=FixedClock())
-    task = asyncio.create_task(daemon.run())
+    task, port = await start_daemon(daemon)
     try:
-        port = await asyncio.wait_for(daemon.wait_started(), 10)
         url = f"http://127.0.0.1:{port}/mcp"
         async with (
             authenticated_client(url, orch.bearer) as orchestrator,
@@ -171,8 +171,7 @@ async def running_daemon(
         ):
             yield daemon, orchestrator, alice
     finally:
-        daemon.stop()
-        await asyncio.wait_for(task, 10)
+        await stop_daemon(daemon, task)
 
 
 async def call(client: Client, name: str, **args: Any) -> dict[str, Any]:
