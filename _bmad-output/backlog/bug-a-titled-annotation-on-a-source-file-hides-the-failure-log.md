@@ -12,7 +12,7 @@ risk: medium
 severity: P3
 tracker_id: "332"
 remote: "https://github.com/mgd43b/plotroom/issues/332"
-tracker_status: open
+tracker_status: done
 ---
 
 # A titled annotation on a source file hides the failure log
@@ -62,3 +62,4 @@ Annotations carry no field that says they come from a test runner; the adapter t
 ## Notes
 
 - Decision: 2026-12-02, filed on mgd43b's go-ahead: "Yes, file it".
+- Done: 2026-12-03, verified live on 0.2.4 against a real red main on the trial repository: follower jobs' titled annotations were listed as notes with each job's own error line as the excerpt, none as failing tests, and a real pytest failure kept its test id and assertion excerpt. Built in https://github.com/mgd43b/plotroom/pull/333; issue #332 closed.

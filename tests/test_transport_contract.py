@@ -17,6 +17,7 @@ import pytest
 from conftest import BRIEF_TICKET_BODY, BRIEF_TICKET_REF, make_brief_ticket, write_config
 from drain_standin import DrainStandIn
 from fakes import FixedClock, commit_status_evidence
+from patience import hang_guard, start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller
 from plotroom.adapters.work_items_bmad import BmadTicketTree
 from plotroom.app.config import load_config
@@ -212,10 +213,8 @@ async def endpoint(
         await asyncio.Future[None]()
 
     monkeypatch.setattr(GitHubPoller, "run", pause_poller)
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     try:
-        async with asyncio.timeout(10):
-            port = await daemon.wait_started()
         projections = (
             ObservedPull(1, "demo", "a" * 40, FIXTURE_REPO, "open", FIXTURE_TIME, ""),
             ObservedPull(2, "merged", "b" * 40, FIXTURE_REPO, "merged", FIXTURE_TIME, ""),
@@ -349,9 +348,7 @@ async def endpoint(
             other_search_hit=other_search_hit.event.id,
         )
     finally:
-        daemon.stop()
-        async with asyncio.timeout(10):
-            await serving
+        await stop_daemon(daemon, serving)
 
 
 def message(era: str, number: int, method: str, **params: Any) -> Message:
@@ -441,7 +438,7 @@ async def connection(endpoint: Endpoint, transport: str, era: str) -> AsyncGener
 @pytest.mark.parametrize("transport", ["http", "stdio"])
 @pytest.mark.parametrize("era", ERAS)
 async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, era: str) -> None:
-    async with asyncio.timeout(15), connection(endpoint, transport, era) as send:
+    async with hang_guard(), connection(endpoint, transport, era) as send:
         if era == "modern":
             discovered = await send(message(era, 20, "server/discover"))
             assert "result" in discovered, discovered
@@ -756,7 +753,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert called | {"outbox_lease", "outbox_done"} == names
 
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         connection(replace(endpoint, token=endpoint.drain), transport, era) as send,
     ):
 
@@ -838,7 +835,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert payload["error"]["code"] == code
 
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         connection(replace(endpoint, token=endpoint.worker), transport, era) as send,
     ):
         for number, name in enumerate(("outbox_lease", "outbox_done"), start=1):
@@ -899,7 +896,7 @@ async def test_brief_reports_current_claims_exactly(endpoint: Endpoint, transpor
             },
         }
 
-    async with asyncio.timeout(15), connection(endpoint, transport, "modern") as send:
+    async with hang_guard(), connection(endpoint, transport, "modern") as send:
 
         async def start(lane: str, worker: str, path: str, reason: str) -> None:
             assert (
@@ -929,7 +926,7 @@ async def test_brief_reports_current_claims_exactly(endpoint: Endpoint, transpor
         ] == "not_found"
 
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         connection(replace(endpoint, token=endpoint.worker), transport, "modern") as send,
     ):
         assert (await call(send, "brief", **args))["error"]["code"] == "forbidden"
@@ -948,7 +945,7 @@ async def test_wait_progress_and_cancellation(endpoint: Endpoint, era: str, tran
         _meta={"progressToken": "watch"},
     )
     snapshot = message(era, 2, "tools/call", name="snapshot", arguments={})
-    async with asyncio.timeout(10):
+    async with hang_guard():
         if transport == "http":
             async with httpx.AsyncClient(
                 headers={"authorization": f"Bearer {endpoint.token.bearer}"}, trust_env=False
@@ -1004,7 +1001,7 @@ async def test_modern_listen_stays_open_while_tools_answer(
 ) -> None:
     listen = message("modern", 1, "subscriptions/listen", notifications={"toolsListChanged": True})
     listing = message("modern", 2, "tools/list")
-    async with asyncio.timeout(10):
+    async with hang_guard():
         if transport == "http":
             async with (
                 httpx.AsyncClient(
@@ -1053,7 +1050,7 @@ async def test_modern_listen_stays_open_while_tools_answer(
 
 async def test_snapshot_and_next_text_respect_the_budget(endpoint: Endpoint) -> None:
     branch = "x" * 7550
-    async with asyncio.timeout(10), connection(endpoint, "http", "legacy") as send:
+    async with hang_guard(), connection(endpoint, "http", "legacy") as send:
 
         async def call(number: int, name: str, **args: Any) -> str:
             result = await send(message("legacy", number, "tools/call", name=name, arguments=args))

@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters.github import GitHubPoller, PullRequestFetcher
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient, Row
@@ -137,7 +138,7 @@ async def test_decide_requires_verbatim_projected_human_words(
     citation = {"kind": "github_comment", "repository": REPO, "issue": 1, "comment_id": 101}
     arguments = {"who": HUMAN, "governs": [f"{REPO}#1"], "settles": []}
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         queue_plotroom.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
     ):
@@ -228,7 +229,7 @@ async def test_next_flags_each_ask_condition_in_isolation(
     comments = (*comments, comment(5, 501, answered_question, "fixture-orchestrator", RECENT))
     issues = [issue(number, comments=1) for number in (1, 2, 3, 4, 5)]
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         queue_plotroom.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
     ):
@@ -331,7 +332,7 @@ async def test_goal_reports_exact_remaining_issues_and_all_failed_clauses(
     ]
     blockers = {2: [blocker(1)], 3: [blocker(5)], 6: [blocker(2)]}
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         queue_plotroom.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
     ):
@@ -369,7 +370,7 @@ async def test_goal_survives_restart_and_reads_without_writing_with_uncertain_ev
     source = "  " + FIRST_GOAL.replace(" satisfies", "\r\n\tsatisfies") + "  "
     data_dir = load_config(queue_plotroom.config, {}).data_dir
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         queue_plotroom.serve() as (endpoint, _),
         tools(endpoint, transport, token=endpoint.worker) as worker,
         tools(endpoint, transport) as call,
@@ -385,7 +386,7 @@ async def test_goal_survives_restart_and_reads_without_writing_with_uncertain_ev
 
     backfill_complete.clear()
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         queue_plotroom.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
     ):

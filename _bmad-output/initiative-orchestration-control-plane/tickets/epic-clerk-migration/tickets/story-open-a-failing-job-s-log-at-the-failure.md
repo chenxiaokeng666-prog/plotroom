@@ -9,7 +9,7 @@ hitl: false
 risk: low
 tracker_id: "306"
 remote: "https://github.com/mgd43b/plotroom/issues/306"
-tracker_status: done
+tracker_status: in-progress
 ---
 
 # Open a failing job's log at the failure
@@ -29,3 +29,4 @@ Verify: On a fixture 1,200-line job log, ci_log returns the page holding the fir
 ## Notes
 
 - Built: https://github.com/mgd43b/plotroom/pull/309
+- Live check: 2026-12-03 on 0.2.4, same run as #305. `failure_offset` was right for pytest and a plain script job. For a node:test job it pointed at passing lines about 40 lines before the first failure line, and for a Playwright-reporter job the kept log held only the last 61 lines, so the failing-spec lines were not kept at all. Still open: recognize those reporters' failure lines, and keep the log around the first failure rather than only the tail.

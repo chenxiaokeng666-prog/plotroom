@@ -19,6 +19,7 @@ from mcp.client.client import Client
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from patience import HANG_GUARD, start_daemon, stop_daemon, while_progressing
 from plotroom.adapters.github import GitHubPoller, github_secret_name
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.pr_details import fetch_pull_text
@@ -380,8 +381,8 @@ class Repository:
     async def refresh(self, *, expect_commit: bool = True) -> None:
         finished = asyncio.get_running_loop().create_future()
         self.cycles.put_nowait((finished, expect_commit))
-        # The test clock owns evidence age. Allow a full 19-target local SQLite pass.
-        await asyncio.wait_for(finished, 30)
+        # The test clock owns evidence age; the wait is for the cycle to end, however slowly.
+        await while_progressing(finished, lambda: self.request_count)
 
 
 @pytest.fixture
@@ -464,9 +465,8 @@ async def running_daemon(
     clerk = tokens.issue("epic4", "clerk", local=False)
     worker = tokens.issue("epic4", "worker:worker", local=False)
     daemon = Daemon(config, clock=clock or FixedClock(datetime.fromisoformat(LATER)))
-    task = asyncio.create_task(daemon.run())
+    task, port = await start_daemon(daemon)
     try:
-        port = await asyncio.wait_for(daemon.wait_started(), 10)
         url = f"http://127.0.0.1:{port}/mcp"
         async with (
             authenticated_client(url, orch.bearer) as orchestrator,
@@ -475,8 +475,7 @@ async def running_daemon(
         ):
             yield daemon, orchestrator, reviewer, lane_worker
     finally:
-        daemon.stop()
-        await asyncio.wait_for(task, 10)
+        await stop_daemon(daemon, task)
 
 
 async def call(client: Client, name: str, **arguments: Any) -> Row:
@@ -745,7 +744,7 @@ def shell_gate(
         capture_output=True,
         text=True,
         check=False,
-        timeout=10,
+        timeout=HANG_GUARD,
     )
     calls = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
     assert all(call["matched"] for call in calls), calls
