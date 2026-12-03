@@ -13,6 +13,7 @@ import pytest
 
 from conftest import authenticated_client, child_env, write_config
 from fakes import FixedClock
+from patience import start_daemon, stop_daemon
 from plotroom.app.config import GitHubConfig, load_config
 from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry
@@ -105,9 +106,8 @@ async def test_local_import_watch_and_pinned_fixture_merge(
     orchestrator = tokens.issue("epic4", "orchestrator")
     clerk = tokens.issue("epic4", "clerk")
     daemon = Daemon(config, clock=FixedClock(datetime.fromisoformat(LATER)))
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     try:
-        port = await asyncio.wait_for(daemon.wait_started(), 10)
         url = f"http://127.0.0.1:{port}/mcp"
         async with (
             authenticated_client(url, orchestrator.bearer) as owner,
@@ -168,5 +168,4 @@ async def test_local_import_watch_and_pinned_fixture_merge(
             (fired,) = await events(daemon, TRIGGER_FIRED)
             assert fired.fields["trigger_id"] == trigger_id
     finally:
-        daemon.stop()
-        await asyncio.wait_for(serving, 10)
+        await stop_daemon(daemon, serving)

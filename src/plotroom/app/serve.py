@@ -252,6 +252,7 @@ class Daemon:
         self._started: asyncio.Future[int] | None = None
         self._server: _Server | None = None
         self._received_sigterm = False
+        self._stop_requested = False
 
     async def wait_started(self) -> int:
         """The port the server is listening on, once it is."""
@@ -260,6 +261,9 @@ class Daemon:
         return await self._started
 
     def stop(self) -> None:
+        self._stop_requested = (
+            True  # a stop asked for while projects open is honored before serving
+        )
         if self._server is not None:
             self._server.should_exit = True
 
@@ -362,7 +366,7 @@ class Daemon:
                 directory_fd,
                 on_shutdown=self._stop_waiting,
             )
-            if self._received_sigterm:  # opening finished after a stop request
+            if self._stop_requested:  # opening finished after a stop request
                 return
             serving = asyncio.ensure_future(self._announce())
             try:

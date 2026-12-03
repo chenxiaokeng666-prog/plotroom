@@ -17,6 +17,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from conftest import authenticated_client, child_env, start_plotroom, tool_json, write_config
 from fakes import FixedClock
+from patience import HANG_GUARD, start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import load_config
@@ -97,7 +98,7 @@ def github_fixture() -> Iterator[FixtureGitHub]:
             second = parse_qs(request.query).get("page") == ["2"]
             if second:
                 data.page_two_entered.set()
-                if (release := data.release_page_two) is not None and not release.wait(20):
+                if (release := data.release_page_two) is not None and not release.wait(HANG_GUARD):
                     return
             content = data.page_two if second else data.rows
             payload = json.dumps(
@@ -261,12 +262,10 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(GitHubPoller, "run", park_polling)
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     released = asyncio.Event()
     captured = asyncio.Event()
     try:
-        async with asyncio.timeout(10):
-            port = await daemon.wait_started()
         ledger = daemon.ledgers["demo"]
         current_rows = [] if first_empty else [pull()]
         status = 200
@@ -358,9 +357,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             assert recovered["open_prs"] == (1 if first_empty else 0)
     finally:
         released.set()
-        daemon.stop()
-        async with asyncio.timeout(10):
-            await serving
+        await stop_daemon(daemon, serving)
 
 
 async def test_snapshot_can_read_while_canceled_poll_is_queued(tmp_path: Path) -> None:
@@ -661,9 +658,9 @@ async def test_daemon_killed_mid_poll_replays_from_committed_cursor(
         github_fixture.rows = [pull(state="closed", seconds=1)]
         github_fixture.release_page_two = release = threading.Event()
         github_fixture.page_two = [pull(number=13, seconds=1)]
-        assert await asyncio.to_thread(github_fixture.page_two_entered.wait, 10)
+        assert await asyncio.to_thread(github_fixture.page_two_entered.wait, HANG_GUARD)
         first.process.kill()
-        await asyncio.to_thread(first.process.wait, 10)
+        await asyncio.to_thread(first.process.wait, HANG_GUARD)
         release.set()
         assert await store.fetch_cursor(REPO, PULL_REQUESTS) == baseline
         assert [event.kind for event in await store.events_after(0)] == [PR_OPENED]

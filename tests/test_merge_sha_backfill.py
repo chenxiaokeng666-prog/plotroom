@@ -156,6 +156,10 @@ def details(
             phases.append("normal detail reads")
 
     monkeypatch.setattr(GitHubDetailPoller, "_poll_resources", normal)
+    # The merge-commit reads share a fraction of the evidence window in real time (a quarter
+    # second of the two-second window these tests use). A busy machine can spend that before the
+    # first read, which would count as no try at all, so no real time passes unless a test says so.
+    monkeypatch.setattr(github_details, "monotonic", lambda: 100.0)
     return GitHubDetailPoller(
         ledger,
         clock,

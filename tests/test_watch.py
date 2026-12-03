@@ -10,6 +10,7 @@ import pytest
 
 from conftest import child_env, write_config
 from fakes import FixedClock
+from patience import HANG_GUARD, hang_guard, start_daemon, stop_daemon
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import load_config
 from plotroom.app.portfile import read_port
@@ -82,10 +83,8 @@ async def test_cli_watch_loops_caps_wakes_and_is_missing_on_next_tick(
             yield
 
     monkeypatch.setattr(Watchers, "waiting", observed)
-    serving = asyncio.create_task(daemon.run())
+    serving, _ = await start_daemon(daemon)
     try:
-        async with asyncio.timeout(10):
-            await daemon.wait_started()
         ledger = daemon.ledgers["demo"]
         watcher = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -101,7 +100,7 @@ async def test_cli_watch_loops_caps_wakes_and_is_missing_on_next_tick(
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            async with asyncio.timeout(12):
+            async with hang_guard():
                 for _ in range(3):
                     await arrivals.get()
                     assert watcher.returncode is None
@@ -121,7 +120,7 @@ async def test_cli_watch_loops_caps_wakes_and_is_missing_on_next_tick(
                 "waiting",
                 {"lane": "fixture", "waiting_on": "orchestrator"},
             )
-            async with asyncio.timeout(1):
+            async with hang_guard():
                 stdout, stderr = await watcher.communicate()
             assert watcher.returncode == 0, stderr.decode()
             result = json.loads(stdout)
@@ -138,9 +137,7 @@ async def test_cli_watch_loops_caps_wakes_and_is_missing_on_next_tick(
                     watcher.kill()
                 await watcher.wait()
     finally:
-        daemon.stop()
-        async with asyncio.timeout(10):
-            await serving
+        await stop_daemon(daemon, serving)
 
 
 async def test_existing_local_watch_requires_a_daemon_and_honors_cursor(
@@ -172,7 +169,7 @@ async def test_existing_local_watch_requires_a_daemon_and_honors_cursor(
             env=child_env(),
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=HANG_GUARD,
             check=False,
         )
 
@@ -186,10 +183,8 @@ async def test_existing_local_watch_requires_a_daemon_and_honors_cursor(
         await asyncio.to_thread(stop_owner, settings.data_dir)
 
     daemon = Daemon(settings, clock=FixedClock())
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     try:
-        async with asyncio.timeout(10):
-            port = await daemon.wait_started()
         ledger = daemon.ledgers["demo"]
         await ledger.execute(
             "orchestrator",
@@ -229,15 +224,13 @@ async def test_existing_local_watch_requires_a_daemon_and_honors_cursor(
             env={**child_env(), "PLOTROOM_TOKEN": token.bearer},
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=HANG_GUARD,
             check=False,
         )
         assert remote.returncode == 0, remote.stderr
         assert json.loads(remote.stdout) == result
     finally:
-        daemon.stop()
-        async with asyncio.timeout(10):
-            await serving
+        await stop_daemon(daemon, serving)
 
 
 def test_ordinary_watch_keeps_the_on_demand_connector(
