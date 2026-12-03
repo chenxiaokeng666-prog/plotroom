@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -305,14 +305,48 @@ async def test_turning_the_floor_off_frees_a_saved_hold(
         assert len(r.provider.paths) > asked
 
 
+def use_the_rig_client(monkeypatch: pytest.MonkeyPatch, r: Rig) -> None:
+    """Make the on-demand reads go through the rig's transport, not the network."""
+
+    @asynccontextmanager
+    async def client(*_: Any, **__: Any) -> AsyncGenerator[httpx.AsyncClient]:
+        yield r.client
+
+    monkeypatch.setattr(details_module, "repository_client", client)
+
+
 async def test_a_head_mismatch_note_does_not_spend_a_hold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with rig(tmp_path, FLOOR - 100) as r:
+        use_the_rig_client(monkeypatch, r)
         await run_cycles(monkeypatch, r, 2, nothing)
         asked = len(r.provider.paths)
         assert await r.details.read_pull_head(4, "2" * 40) is None
-        assert len(r.provider.paths) == asked
+        assert len(r.provider.paths) == asked  # waits under the floor, as the docs say
+        r.clock.advance(RESET_IN + 5)  # a fresh hour: the same lookup reads again
+        r.provider.remaining = 5000
+        assert await r.details.read_pull_head(4, "3" * 40) == "1" * 40
+        assert len(r.provider.paths) == asked + 1
+
+
+async def test_the_gate_confirm_reads_down_to_the_reserve_then_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, FLOOR - 100) as r:
+        use_the_rig_client(monkeypatch, r)
+        await r.poller.poll(r.client)
+        assert r.budget.holding()
+        r.details.ci_workflow = "ci"
+        snapshot = await r.ledger._store.read_merge_gate(REPO, 4)  # pyright: ignore[reportPrivateUsage]
+        asked = len(r.provider.paths)
+        with suppress(AssertionError):  # the detail fixture has no route for the CI workflow
+            await r.details.confirm_gate(snapshot)
+        assert len(r.provider.paths) > asked  # under the floor, over the reserve: it reads
+        asked = len(r.provider.paths)
+        r.budget.remaining = FLOOR // 4 - 1
+        assert await r.details.confirm_gate(snapshot) is None  # fails closed
+        assert len(r.provider.paths) == asked  # and spends nothing more
 
 
 async def test_the_hold_ends_at_the_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
