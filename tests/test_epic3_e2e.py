@@ -16,7 +16,7 @@ import pytest
 from conftest import write_config
 from drain_standin import DrainStandIn
 from fakes import FixedClock
-from patience import start_daemon, stop_daemon
+from patience import hang_guard, start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
@@ -173,7 +173,7 @@ async def trigger_rows(call: ToolCall) -> dict[str, dict[str, Any]]:
 async def test_all_of_sends_once_after_restart(
     local_plotroom: LocalPlotroom, transport: str
 ) -> None:
-    async with asyncio.timeout(15), local_plotroom.serve() as (endpoint, ledger):
+    async with hang_guard(), local_plotroom.serve() as (endpoint, ledger):
         await observe_pull(ledger, 1, "open")
         await observe_pull(ledger, 2, "open")
         async with tools(endpoint, transport) as call:
@@ -189,7 +189,7 @@ async def test_all_of_sends_once_after_restart(
             assert before_restart["state"] == "open"
             assert before_restart["action_key"] is None
 
-    async with asyncio.timeout(15), local_plotroom.serve() as (endpoint, ledger):
+    async with hang_guard(), local_plotroom.serve() as (endpoint, ledger):
         async with (
             tools(endpoint, transport) as call,
             tools(endpoint, transport, token=endpoint.drain) as drain,
@@ -222,7 +222,7 @@ async def test_all_of_sends_once_after_restart(
 async def test_sends_reach_relay_and_drain_with_keys(
     local_plotroom: LocalPlotroom, transport: str, tmp_path: Path
 ) -> None:
-    async with asyncio.timeout(15), local_plotroom.serve() as (endpoint, ledger):
+    async with hang_guard(), local_plotroom.serve() as (endpoint, ledger):
         async with (
             tools(endpoint, transport) as call,
             tools(endpoint, transport, token=endpoint.worker) as worker,
@@ -289,7 +289,7 @@ async def test_only_orchestrator_creates_triggers_and_free_text_is_refused(
 ) -> None:
     predicate = {"pr_merged": {"number": 1}}
     action = {"notify_orchestrator": {"text": "Fixture trigger"}}
-    async with asyncio.timeout(15), local_plotroom.serve() as (endpoint, _):
+    async with hang_guard(), local_plotroom.serve() as (endpoint, _):
         for token in (endpoint.worker, endpoint.drain, *local_plotroom.other_tokens):
             async with tools(endpoint, transport, token=token) as call:
                 await call(
@@ -369,7 +369,7 @@ async def test_worker_run_and_same_sha_main_image_readiness(
     local_plotroom: LocalPlotroom, transport: str
 ) -> None:
     async with (
-        asyncio.timeout(15),
+        hang_guard(),
         local_plotroom.serve() as (endpoint, ledger),
         tools(endpoint, transport) as call,
         tools(endpoint, transport, token=endpoint.worker) as worker,
