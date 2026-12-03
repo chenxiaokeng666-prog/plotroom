@@ -722,7 +722,7 @@ def test_every_commit_must_be_the_apps_own_signed_by_github(
 
 def test_two_commits_by_the_app_pass_and_a_merge_commit_by_a_person_does_not(gate: Any) -> None:
     assert judge(gate, dependabot_fake(commits=[bot_commit(A), bot_commit(B)])) == []
-    human = commit(B, [suite([])])  # `update-behind`'s merge of main: no Dependabot identity
+    human = commit(B, [suite([])])  # a merge of main by a person: no Dependabot identity
     refused(gate, dependabot_fake(commits=[bot_commit(A), human]))
 
 
