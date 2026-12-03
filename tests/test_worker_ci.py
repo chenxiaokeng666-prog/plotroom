@@ -640,3 +640,29 @@ async def test_an_ignored_check_has_no_job_to_read_and_at_most_ten_jobs_are_list
     finally:
         await ledger.stop()
         await store.close()
+
+
+async def test_another_lanes_pull_request_that_overlaps_a_claim_is_closed_for_state_and_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(
+            ledger,
+            lanes=(lane("l1", "w", "feature/w"), lane("l2", "v", "feature/v")),
+            claims=(Claim("l1", "src/**", "all of it"),),
+            pulls=(pull(8, "feature/v"),),
+            checks={HEAD: CHECKS_AT_HEAD},
+            changed={8: ("src/a.py",)},
+        )
+        seen: list[int] = []
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        assert seen == [12]  # lane v's own PR has its log kept, for v
+        assert await refused(ledger.read_pull_ci("worker:w", 8)) == "forbidden"
+        assert await refused(ledger.read_job_log("worker:w", 12)) == "forbidden"
+        assert (await ledger.read_pull_ci("worker:v", 8)).number == 8
+        assert (await ledger.read_job_log("worker:v", 12))["text"] == LOG
+    finally:
+        await ledger.stop()
+        await store.close()
