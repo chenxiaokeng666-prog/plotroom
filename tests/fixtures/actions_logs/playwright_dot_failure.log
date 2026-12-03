@@ -1,0 +1,87 @@
+﻿2026-12-03T14:02:00.0000000Z Current runner version: '2.338.2'
+2026-12-03T14:02:00.0070000Z ##[group]Run actions/checkout@v6
+2026-12-03T14:02:00.0140000Z with:
+2026-12-03T14:02:00.0210000Z   repository: example/demo
+2026-12-03T14:02:00.0280000Z ##[endgroup]
+2026-12-03T14:02:00.0350000Z Syncing repository: example/demo
+2026-12-03T14:02:00.0420000Z ##[group]Run npx playwright test --reporter=dot
+2026-12-03T14:02:00.0490000Z [36;1mnpx playwright test --reporter=dot[0m
+2026-12-03T14:02:00.0560000Z shell: /usr/bin/bash -e {0}
+2026-12-03T14:02:00.0630000Z env:
+2026-12-03T14:02:00.0700000Z   CI: true
+2026-12-03T14:02:00.0770000Z ##[endgroup]
+2026-12-03T14:02:00.0840000Z 
+2026-12-03T14:02:00.0910000Z Running 5 tests using 1 worker
+2026-12-03T14:02:00.0980000Z ···FF
+2026-12-03T14:02:00.1050000Z 
+2026-12-03T14:02:00.1120000Z   1) [chromium] › tests/shop.spec.js:16:3 › shop › opens the order history ─────────────────────────
+2026-12-03T14:02:00.1190000Z 
+2026-12-03T14:02:00.1260000Z     TimeoutError: locator.waitFor: Timeout 500ms exceeded.
+2026-12-03T14:02:00.1330000Z     Call log:
+2026-12-03T14:02:00.1400000Z       - waiting for locator('#history-link') to be visible
+2026-12-03T14:02:00.1470000Z 
+2026-12-03T14:02:00.1540000Z 
+2026-12-03T14:02:00.1610000Z       16 |   test('opens the order history', async ({ page }) => {
+2026-12-03T14:02:00.1680000Z       17 |     await page.setContent('<a href="#">History</a>');
+2026-12-03T14:02:00.1750000Z     > 18 |     await page.locator('#history-link').waitFor({ timeout: 500 });
+2026-12-03T14:02:00.1820000Z          |                                         ^
+2026-12-03T14:02:00.1890000Z       19 |   });
+2026-12-03T14:02:00.1960000Z       20 |   test('shows the total', async ({ page }) => {
+2026-12-03T14:02:00.2030000Z       21 |     await page.setContent('<span id="total">12</span>');
+2026-12-03T14:02:00.2100000Z         at /home/runner/work/demo/demo/tests/shop.spec.js:18:41
+2026-12-03T14:02:00.2170000Z 
+2026-12-03T14:02:00.2240000Z     Error Context: test-results/shop-shop-opens-the-order-history-chromium/error-context.md
+2026-12-03T14:02:00.2310000Z 
+2026-12-03T14:02:00.2380000Z     attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+2026-12-03T14:02:00.2450000Z     test-results/shop-shop-opens-the-order-history-chromium/trace.zip
+2026-12-03T14:02:00.2520000Z     Usage:
+2026-12-03T14:02:00.2590000Z 
+2026-12-03T14:02:00.2660000Z         npx playwright show-trace test-results/shop-shop-opens-the-order-history-chromium/trace.zip
+2026-12-03T14:02:00.2730000Z 
+2026-12-03T14:02:00.2800000Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+2026-12-03T14:02:00.2870000Z 
+2026-12-03T14:02:00.2940000Z   2) [chromium] › tests/shop.spec.js:20:3 › shop › shows the total ─────────────────────────────────
+2026-12-03T14:02:00.3010000Z 
+2026-12-03T14:02:00.3080000Z     Error: expect(locator).toHaveText(expected) failed
+2026-12-03T14:02:00.3150000Z 
+2026-12-03T14:02:00.3220000Z     Locator:  locator('#total')
+2026-12-03T14:02:00.3290000Z     Expected: "13"
+2026-12-03T14:02:00.3360000Z     Received: "12"
+2026-12-03T14:02:00.3430000Z     Timeout:  1000ms
+2026-12-03T14:02:00.3500000Z 
+2026-12-03T14:02:00.3570000Z     Call log:
+2026-12-03T14:02:00.3640000Z       - Expect "toHaveText" locator('#total') with timeout 1000ms
+2026-12-03T14:02:00.3710000Z       - waiting for locator('#total')
+2026-12-03T14:02:00.3780000Z         11 × locator resolved to <span id="total">12</span>
+2026-12-03T14:02:00.3850000Z            - unexpected value "12"
+2026-12-03T14:02:00.3920000Z 
+2026-12-03T14:02:00.3990000Z 
+2026-12-03T14:02:00.4060000Z       20 |   test('shows the total', async ({ page }) => {
+2026-12-03T14:02:00.4130000Z       21 |     await page.setContent('<span id="total">12</span>');
+2026-12-03T14:02:00.4200000Z     > 22 |     await expect(page.locator('#total')).toHaveText('13');
+2026-12-03T14:02:00.4270000Z          |                                          ^
+2026-12-03T14:02:00.4340000Z       23 |   });
+2026-12-03T14:02:00.4410000Z       24 | });
+2026-12-03T14:02:00.4480000Z       25 |
+2026-12-03T14:02:00.4550000Z         at /home/runner/work/demo/demo/tests/shop.spec.js:22:42
+2026-12-03T14:02:00.4620000Z 
+2026-12-03T14:02:00.4690000Z     Error Context: test-results/shop-shop-shows-the-total-chromium/error-context.md
+2026-12-03T14:02:00.4760000Z 
+2026-12-03T14:02:00.4830000Z     attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+2026-12-03T14:02:00.4900000Z     test-results/shop-shop-shows-the-total-chromium/trace.zip
+2026-12-03T14:02:00.4970000Z     Usage:
+2026-12-03T14:02:00.5040000Z 
+2026-12-03T14:02:00.5110000Z         npx playwright show-trace test-results/shop-shop-shows-the-total-chromium/trace.zip
+2026-12-03T14:02:00.5180000Z 
+2026-12-03T14:02:00.5250000Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+2026-12-03T14:02:00.5320000Z 
+2026-12-03T14:02:00.5390000Z   2 failed
+2026-12-03T14:02:00.5460000Z     [chromium] › tests/shop.spec.js:16:3 › shop › opens the order history ──────────────────────────
+2026-12-03T14:02:00.5530000Z     [chromium] › tests/shop.spec.js:20:3 › shop › shows the total ──────────────────────────────────
+2026-12-03T14:02:00.5600000Z   3 passed (2.4s)
+2026-12-03T14:02:00.5670000Z ##[error]Process completed with exit code 1.
+2026-12-03T14:02:00.5740000Z Post job cleanup.
+2026-12-03T14:02:00.5810000Z [command]/usr/bin/git version
+2026-12-03T14:02:00.5880000Z git version 2.56.1
+2026-12-03T14:02:00.5950000Z Cleaning up orphan processes
+2026-12-03T14:02:00.6020000Z ##[warning]Node.js 20 actions are deprecated.

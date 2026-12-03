@@ -1,0 +1,243 @@
+﻿2026-12-03T14:02:00.0000000Z Current runner version: '2.338.2'
+2026-12-03T14:02:00.0070000Z ##[group]Run actions/checkout@v6
+2026-12-03T14:02:00.0140000Z with:
+2026-12-03T14:02:00.0210000Z   repository: example/demo
+2026-12-03T14:02:00.0280000Z ##[endgroup]
+2026-12-03T14:02:00.0350000Z Syncing repository: example/demo
+2026-12-03T14:02:00.0420000Z ##[group]Run node --test --test-reporter=tap .
+2026-12-03T14:02:00.0490000Z [36;1mnode --test --test-reporter=tap .[0m
+2026-12-03T14:02:00.0560000Z shell: /usr/bin/bash -e {0}
+2026-12-03T14:02:00.0630000Z ##[endgroup]
+2026-12-03T14:02:00.0700000Z TAP version 13
+2026-12-03T14:02:00.0770000Z # Subtest: case 1 with error word
+2026-12-03T14:02:00.0840000Z ok 1 - case 1 with error word
+2026-12-03T14:02:00.0910000Z   ---
+2026-12-03T14:02:00.0980000Z   duration_ms: 1.077209
+2026-12-03T14:02:00.1050000Z   type: 'test'
+2026-12-03T14:02:00.1120000Z   ...
+2026-12-03T14:02:00.1190000Z # Subtest: case 2 with error word
+2026-12-03T14:02:00.1260000Z ok 2 - case 2 with error word
+2026-12-03T14:02:00.1330000Z   ---
+2026-12-03T14:02:00.1400000Z   duration_ms: 0.076792
+2026-12-03T14:02:00.1470000Z   type: 'test'
+2026-12-03T14:02:00.1540000Z   ...
+2026-12-03T14:02:00.1610000Z # Subtest: case 3 with error word
+2026-12-03T14:02:00.1680000Z ok 3 - case 3 with error word
+2026-12-03T14:02:00.1750000Z   ---
+2026-12-03T14:02:00.1820000Z   duration_ms: 0.057708
+2026-12-03T14:02:00.1890000Z   type: 'test'
+2026-12-03T14:02:00.1960000Z   ...
+2026-12-03T14:02:00.2030000Z # Subtest: case 4 with error word
+2026-12-03T14:02:00.2100000Z ok 4 - case 4 with error word
+2026-12-03T14:02:00.2170000Z   ---
+2026-12-03T14:02:00.2240000Z   duration_ms: 0.055083
+2026-12-03T14:02:00.2310000Z   type: 'test'
+2026-12-03T14:02:00.2380000Z   ...
+2026-12-03T14:02:00.2450000Z # Subtest: case 5 with error word
+2026-12-03T14:02:00.2520000Z ok 5 - case 5 with error word
+2026-12-03T14:02:00.2590000Z   ---
+2026-12-03T14:02:00.2660000Z   duration_ms: 0.0635
+2026-12-03T14:02:00.2730000Z   type: 'test'
+2026-12-03T14:02:00.2800000Z   ...
+2026-12-03T14:02:00.2870000Z # Subtest: case 6 with error word
+2026-12-03T14:02:00.2940000Z ok 6 - case 6 with error word
+2026-12-03T14:02:00.3010000Z   ---
+2026-12-03T14:02:00.3080000Z   duration_ms: 0.046375
+2026-12-03T14:02:00.3150000Z   type: 'test'
+2026-12-03T14:02:00.3220000Z   ...
+2026-12-03T14:02:00.3290000Z # Subtest: case 7 with error word
+2026-12-03T14:02:00.3360000Z ok 7 - case 7 with error word
+2026-12-03T14:02:00.3430000Z   ---
+2026-12-03T14:02:00.3500000Z   duration_ms: 0.044167
+2026-12-03T14:02:00.3570000Z   type: 'test'
+2026-12-03T14:02:00.3640000Z   ...
+2026-12-03T14:02:00.3710000Z # Subtest: case 8 with error word
+2026-12-03T14:02:00.3780000Z ok 8 - case 8 with error word
+2026-12-03T14:02:00.3850000Z   ---
+2026-12-03T14:02:00.3920000Z   duration_ms: 0.052959
+2026-12-03T14:02:00.3990000Z   type: 'test'
+2026-12-03T14:02:00.4060000Z   ...
+2026-12-03T14:02:00.4130000Z # Subtest: case 9 with error word
+2026-12-03T14:02:00.4200000Z ok 9 - case 9 with error word
+2026-12-03T14:02:00.4270000Z   ---
+2026-12-03T14:02:00.4340000Z   duration_ms: 0.062167
+2026-12-03T14:02:00.4410000Z   type: 'test'
+2026-12-03T14:02:00.4480000Z   ...
+2026-12-03T14:02:00.4550000Z # Subtest: case 10 with error word
+2026-12-03T14:02:00.4620000Z ok 10 - case 10 with error word
+2026-12-03T14:02:00.4690000Z   ---
+2026-12-03T14:02:00.4760000Z   duration_ms: 0.079958
+2026-12-03T14:02:00.4830000Z   type: 'test'
+2026-12-03T14:02:00.4900000Z   ...
+2026-12-03T14:02:00.4970000Z # Subtest: case 11 with error word
+2026-12-03T14:02:00.5040000Z ok 11 - case 11 with error word
+2026-12-03T14:02:00.5110000Z   ---
+2026-12-03T14:02:00.5180000Z   duration_ms: 0.045083
+2026-12-03T14:02:00.5250000Z   type: 'test'
+2026-12-03T14:02:00.5320000Z   ...
+2026-12-03T14:02:00.5390000Z # Subtest: case 12 with error word
+2026-12-03T14:02:00.5460000Z ok 12 - case 12 with error word
+2026-12-03T14:02:00.5530000Z   ---
+2026-12-03T14:02:00.5600000Z   duration_ms: 0.035541
+2026-12-03T14:02:00.5670000Z   type: 'test'
+2026-12-03T14:02:00.5740000Z   ...
+2026-12-03T14:02:00.5810000Z # Subtest: case 13 with error word
+2026-12-03T14:02:00.5880000Z ok 13 - case 13 with error word
+2026-12-03T14:02:00.5950000Z   ---
+2026-12-03T14:02:00.6020000Z   duration_ms: 0.032
+2026-12-03T14:02:00.6090000Z   type: 'test'
+2026-12-03T14:02:00.6160000Z   ...
+2026-12-03T14:02:00.6230000Z # Subtest: case 14 with error word
+2026-12-03T14:02:00.6300000Z ok 14 - case 14 with error word
+2026-12-03T14:02:00.6370000Z   ---
+2026-12-03T14:02:00.6440000Z   duration_ms: 0.025709
+2026-12-03T14:02:00.6510000Z   type: 'test'
+2026-12-03T14:02:00.6580000Z   ...
+2026-12-03T14:02:00.6650000Z # Subtest: case 15 with error word
+2026-12-03T14:02:00.6720000Z ok 15 - case 15 with error word
+2026-12-03T14:02:00.6790000Z   ---
+2026-12-03T14:02:00.6860000Z   duration_ms: 0.032125
+2026-12-03T14:02:00.6930000Z   type: 'test'
+2026-12-03T14:02:00.7000000Z   ...
+2026-12-03T14:02:00.7070000Z # Subtest: case 16 with error word
+2026-12-03T14:02:00.7140000Z ok 16 - case 16 with error word
+2026-12-03T14:02:00.7210000Z   ---
+2026-12-03T14:02:00.7280000Z   duration_ms: 0.024459
+2026-12-03T14:02:00.7350000Z   type: 'test'
+2026-12-03T14:02:00.7420000Z   ...
+2026-12-03T14:02:00.7490000Z # Subtest: case 17 with error word
+2026-12-03T14:02:00.7560000Z ok 17 - case 17 with error word
+2026-12-03T14:02:00.7630000Z   ---
+2026-12-03T14:02:00.7700000Z   duration_ms: 0.024333
+2026-12-03T14:02:00.7770000Z   type: 'test'
+2026-12-03T14:02:00.7840000Z   ...
+2026-12-03T14:02:00.7910000Z # Subtest: case 18 with error word
+2026-12-03T14:02:00.7980000Z ok 18 - case 18 with error word
+2026-12-03T14:02:00.8050000Z   ---
+2026-12-03T14:02:00.8120000Z   duration_ms: 0.03175
+2026-12-03T14:02:00.8190000Z   type: 'test'
+2026-12-03T14:02:00.8260000Z   ...
+2026-12-03T14:02:00.8330000Z # Subtest: case 19 with error word
+2026-12-03T14:02:00.8400000Z ok 19 - case 19 with error word
+2026-12-03T14:02:00.8470000Z   ---
+2026-12-03T14:02:00.8540000Z   duration_ms: 0.028708
+2026-12-03T14:02:00.8610000Z   type: 'test'
+2026-12-03T14:02:00.8680000Z   ...
+2026-12-03T14:02:00.8750000Z # Subtest: case 20 with error word
+2026-12-03T14:02:00.8820000Z ok 20 - case 20 with error word
+2026-12-03T14:02:00.8890000Z   ---
+2026-12-03T14:02:00.8960000Z   duration_ms: 0.028792
+2026-12-03T14:02:00.9030000Z   type: 'test'
+2026-12-03T14:02:00.9100000Z   ...
+2026-12-03T14:02:00.9170000Z # Subtest: case 21 with error word
+2026-12-03T14:02:00.9240000Z ok 21 - case 21 with error word
+2026-12-03T14:02:00.9310000Z   ---
+2026-12-03T14:02:00.9380000Z   duration_ms: 0.421416
+2026-12-03T14:02:00.9450000Z   type: 'test'
+2026-12-03T14:02:00.9520000Z   ...
+2026-12-03T14:02:00.9590000Z # Subtest: case 22 with error word
+2026-12-03T14:02:00.9660000Z ok 22 - case 22 with error word
+2026-12-03T14:02:00.9730000Z   ---
+2026-12-03T14:02:00.9800000Z   duration_ms: 0.05775
+2026-12-03T14:02:00.9870000Z   type: 'test'
+2026-12-03T14:02:00.9940000Z   ...
+2026-12-03T14:02:01.0010000Z # Subtest: case 23 with error word
+2026-12-03T14:02:01.0080000Z ok 23 - case 23 with error word
+2026-12-03T14:02:01.0150000Z   ---
+2026-12-03T14:02:01.0220000Z   duration_ms: 0.027708
+2026-12-03T14:02:01.0290000Z   type: 'test'
+2026-12-03T14:02:01.0360000Z   ...
+2026-12-03T14:02:01.0430000Z # Subtest: case 24 with error word
+2026-12-03T14:02:01.0500000Z ok 24 - case 24 with error word
+2026-12-03T14:02:01.0570000Z   ---
+2026-12-03T14:02:01.0640000Z   duration_ms: 0.027292
+2026-12-03T14:02:01.0710000Z   type: 'test'
+2026-12-03T14:02:01.0780000Z   ...
+2026-12-03T14:02:01.0850000Z # Subtest: case 25 with error word
+2026-12-03T14:02:01.0920000Z ok 25 - case 25 with error word
+2026-12-03T14:02:01.0990000Z   ---
+2026-12-03T14:02:01.1060000Z   duration_ms: 0.026042
+2026-12-03T14:02:01.1130000Z   type: 'test'
+2026-12-03T14:02:01.1200000Z   ...
+2026-12-03T14:02:01.1270000Z # Subtest: calculator
+2026-12-03T14:02:01.1340000Z     # Subtest: adds two numbers
+2026-12-03T14:02:01.1410000Z     ok 1 - adds two numbers
+2026-12-03T14:02:01.1480000Z       ---
+2026-12-03T14:02:01.1550000Z       duration_ms: 0.298625
+2026-12-03T14:02:01.1620000Z       type: 'test'
+2026-12-03T14:02:01.1690000Z       ...
+2026-12-03T14:02:01.1760000Z     # Subtest: reports an error for division by zero
+2026-12-03T14:02:01.1830000Z     ok 2 - reports an error for division by zero
+2026-12-03T14:02:01.1900000Z       ---
+2026-12-03T14:02:01.1970000Z       duration_ms: 0.165708
+2026-12-03T14:02:01.2040000Z       type: 'test'
+2026-12-03T14:02:01.2110000Z       ...
+2026-12-03T14:02:01.2180000Z     # Subtest: fails over to the backup when the primary is down
+2026-12-03T14:02:01.2250000Z     ok 3 - fails over to the backup when the primary is down
+2026-12-03T14:02:01.2320000Z       ---
+2026-12-03T14:02:01.2390000Z       duration_ms: 0.060667
+2026-12-03T14:02:01.2460000Z       type: 'test'
+2026-12-03T14:02:01.2530000Z       ...
+2026-12-03T14:02:01.2600000Z     # Subtest: handles a fatal exception path
+2026-12-03T14:02:01.2670000Z     ok 4 - handles a fatal exception path
+2026-12-03T14:02:01.2740000Z       ---
+2026-12-03T14:02:01.2810000Z       duration_ms: 0.037209
+2026-12-03T14:02:01.2880000Z       type: 'test'
+2026-12-03T14:02:01.2950000Z       ...
+2026-12-03T14:02:01.3020000Z     # Subtest: multiplies two numbers
+2026-12-03T14:02:01.3090000Z     not ok 5 - multiplies two numbers
+2026-12-03T14:02:01.3160000Z       ---
+2026-12-03T14:02:01.3230000Z       duration_ms: 0.715125
+2026-12-03T14:02:01.3300000Z       type: 'test'
+2026-12-03T14:02:01.3370000Z       location: '/home/runner/work/demo/demo/math.test.js:11:3'
+2026-12-03T14:02:01.3440000Z       failureType: 'testCodeFailure'
+2026-12-03T14:02:01.3510000Z       error: |-
+2026-12-03T14:02:01.3580000Z         Expected values to be strictly equal:
+2026-12-03T14:02:01.3650000Z         
+2026-12-03T14:02:01.3720000Z         6 !== 7
+2026-12-03T14:02:01.3790000Z         
+2026-12-03T14:02:01.3860000Z       code: 'ERR_ASSERTION'
+2026-12-03T14:02:01.3930000Z       name: 'AssertionError'
+2026-12-03T14:02:01.4000000Z       expected: 7
+2026-12-03T14:02:01.4070000Z       actual: 6
+2026-12-03T14:02:01.4140000Z       operator: 'strictEqual'
+2026-12-03T14:02:01.4210000Z       stack: |-
+2026-12-03T14:02:01.4280000Z         TestContext.<anonymous> (/home/runner/work/demo/demo/math.test.js:11:49)
+2026-12-03T14:02:01.4350000Z         Test.runInAsyncScope (node:async_hooks:226:14)
+2026-12-03T14:02:01.4420000Z         Test.run (node:internal/test_runner/test:1402:25)
+2026-12-03T14:02:01.4490000Z         Suite.processPendingSubtests (node:internal/test_runner/test:974:18)
+2026-12-03T14:02:01.4560000Z         Test.postRun (node:internal/test_runner/test:1542:19)
+2026-12-03T14:02:01.4630000Z         Test.run (node:internal/test_runner/test:1467:12)
+2026-12-03T14:02:01.4700000Z         async Suite.processPendingSubtests (node:internal/test_runner/test:974:7)
+2026-12-03T14:02:01.4770000Z       ...
+2026-12-03T14:02:01.4840000Z     # Subtest: skips a thing
+2026-12-03T14:02:01.4910000Z     ok 6 - skips a thing # SKIP
+2026-12-03T14:02:01.4980000Z       ---
+2026-12-03T14:02:01.5050000Z       duration_ms: 0.047167
+2026-12-03T14:02:01.5120000Z       type: 'test'
+2026-12-03T14:02:01.5190000Z       ...
+2026-12-03T14:02:01.5260000Z     1..6
+2026-12-03T14:02:01.5330000Z not ok 26 - calculator
+2026-12-03T14:02:01.5400000Z   ---
+2026-12-03T14:02:01.5470000Z   duration_ms: 1.847333
+2026-12-03T14:02:01.5540000Z   type: 'suite'
+2026-12-03T14:02:01.5610000Z   location: '/home/runner/work/demo/demo/math.test.js:4:6'
+2026-12-03T14:02:01.5680000Z   failureType: 'subtestsFailed'
+2026-12-03T14:02:01.5750000Z   error: '1 subtest failed'
+2026-12-03T14:02:01.5820000Z   code: 'ERR_TEST_FAILURE'
+2026-12-03T14:02:01.5890000Z   ...
+2026-12-03T14:02:01.5960000Z 1..26
+2026-12-03T14:02:01.6030000Z # tests 31
+2026-12-03T14:02:01.6100000Z # suites 1
+2026-12-03T14:02:01.6170000Z # pass 29
+2026-12-03T14:02:01.6240000Z # fail 1
+2026-12-03T14:02:01.6310000Z # cancelled 0
+2026-12-03T14:02:01.6380000Z # skipped 1
+2026-12-03T14:02:01.6450000Z # todo 0
+2026-12-03T14:02:01.6520000Z # duration_ms 65.053833
+2026-12-03T14:02:01.6590000Z ##[error]Process completed with exit code 1.
+2026-12-03T14:02:01.6660000Z Post job cleanup.
+2026-12-03T14:02:01.6730000Z [command]/usr/bin/git version
+2026-12-03T14:02:01.6800000Z git version 2.56.1
+2026-12-03T14:02:01.6870000Z Cleaning up orphan processes
+2026-12-03T14:02:01.6940000Z ##[warning]Node.js 20 actions are deprecated.
