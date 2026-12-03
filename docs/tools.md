@@ -60,6 +60,23 @@ lines that were kept, so a page that starts at `failure_offset` shows the first 
 lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was
 left out.
 
+*What a worker may read of CI:* a worker token fixes its own PR's CI without a clerk token's write
+tools. `pr_ci(pr)` gives a PR's check runs at its current head: each check's name, status and
+conclusion, how fresh that evidence is (`as_of`) and whether it is complete. A failed Actions job
+also gives its `job` id and `log_kept`, and `ci_log(job)` pages through that log as it does for
+red main. Checks the merge gate ignores (`ignore_checks`) are marked `ignored` and get no log, and
+commit statuses are not listed. A worker owns a PR when its lane does, by the rule the merge gate
+uses (the lane's branch or branch pattern, else the PR number the lane named), or when the PR is
+on a branch no lane has and one of its changed paths matches a glob the worker's lane claims. A
+PR another lane owns, a PR from a fork, a branch two lanes match, and a PR whose file list is not
+recorded for its current head and revision are not owned by claim. Only the first ten failed jobs of an open PR
+are listed and kept, and a job of one of main's own CI runs is never a worker's. Plotroom keeps a failed job's log for an
+open PR only when some worker owns it, within the same limits as red main's (at most 256 KiB from one download, the tail
+plus a window from the first failure, the same not-kept markers), so a PR no worker owns costs no
+GitHub request. Everything else is `forbidden` for a worker, with one message whether or not the
+PR exists: a PR or job it does not own, a red-main job, `prs` and `merge_gate`. The clerk and
+orchestrator read `pr_ci` for any PR and `ci_log` for any kept log.
+
 **Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
 head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
 fires once or every time a condition comes true, such as a PR merging, main going green with its
