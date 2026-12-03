@@ -380,3 +380,51 @@ def test_the_window_holds_the_log_from_the_first_failure_of_the_step_that_failed
     assert lines[failure.line] == "✘ the spec that fails first"
     assert len(kept) <= 3000
     assert "FAIL allowed to fail" not in kept
+
+
+def test_a_runners_mark_outranks_an_earlier_noise_line_when_the_window_starts() -> None:
+    # A web server prints "error" noise before the tests; more passing lines than the window holds
+    # follow it; then the first failed spec, then details long enough to push it out of the tail.
+    def stamp(i: int, text: str) -> str:
+        return f"2026-12-03T14:00:{i // 1000:02d}.{i % 1000:03d}0000Z {text}"
+
+    body = [
+        "##[group]Run npx playwright test",
+        "##[endgroup]",
+        "[WebServer] error: favicon.ico 404",
+        *(f"  ✓  {n} [chromium] › a.spec.ts:1:1 › case {n} (3ms)" for n in range(1, 301)),
+        "  ✘  301 [chromium] › a.spec.ts:2:1 › the spec that fails first (9ms)",
+        *(f"  ✓  {n} [chromium] › a.spec.ts:1:1 › case {n} (3ms)" for n in range(302, 400)),
+        *(f"      filler line {n}" for n in range(300)),
+        "  1) [chromium] › a.spec.ts:2:1 › the spec that fails first ───────",
+        "    Error: expected 1 to be 2",
+        *(f"      filler line {n}" for n in range(300)),
+        "##[error]Process completed with exit code 1.",
+        "Post job cleanup.",
+    ]
+    text = "\n".join(stamp(i, line) for i, line in enumerate(body)) + "\n"
+    keeper = LogKeeper(8000, window=2000)
+    keeper.feed(text.encode())
+    kept = keeper.result().decode().split("\n", 1)[1]
+    assert "##[plotroom]" in kept
+    lines, failure = failing(kept)
+    assert "the spec that fails first" in lines[failure.line]
+    assert "favicon" not in lines[failure.line]
+    assert failure.step == "Run npx playwright test"
+
+
+def test_a_plain_steps_progress_line_that_reports_an_error_is_still_found() -> None:
+    # "[3/9]" and "ok 3" are only passing lines in a test runner's own shape.
+    log = "\n".join(
+        [
+            "2026-12-03T14:00:00.0000000Z ##[group]Run ninja",
+            "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+            "2026-12-03T14:00:01.0000000Z [2/9] Building CXX object a.o",
+            "2026-12-03T14:00:02.0000000Z [3/9] error: unknown type name 'foo'",
+            "2026-12-03T14:00:03.0000000Z ok 4 files linted, 1 failed",
+            "2026-12-03T14:00:04.0000000Z ##[error]Process completed with exit code 1.",
+            "2026-12-03T14:00:05.0000000Z Post job cleanup.",
+        ]
+    )
+    lines, failure = failing(log)
+    assert lines[failure.line] == "[3/9] error: unknown type name 'foo'"

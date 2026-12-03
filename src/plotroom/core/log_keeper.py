@@ -36,6 +36,7 @@ from plotroom.core.job_failure import (
     is_error_mark,
     is_failure_line,
     is_group_end,
+    is_runner_marker,
     is_step_start,
     line_text,
 )
@@ -45,6 +46,9 @@ MARKER_RESERVE = 96  # room for each marker line; a marker is shorter
 _MARK = "##[plotroom]"
 _ANY_MARK = b"##["
 _CLEANUP = b"Post job cleanup."
+# What a test runner's failure mark holds, as bytes: the heavy and the ballot X, the single right
+# angle quote of Playwright's titles, and TAP's "not ok". Only a line with one is read for a mark.
+_MARKER_BYTES = (b"\xe2\x9c\x96", b"\xe2\x9c\x98", b"\xe2\x80\xba", b"not ok ")
 
 
 @dataclass
@@ -58,6 +62,12 @@ class _Step:
     lines: list[bytes] = field(default_factory=list[bytes])
     size: int = 0
     full: bool = False
+    marked: bool = False  # the window starts at a test runner's mark of a failed test
+
+    def restart(self) -> None:
+        self.lines = []
+        self.size = 0
+        self.full = False
 
     def add(self, no: int, raw: bytes, limit: int) -> None:
         if not self.lines:
@@ -160,7 +170,9 @@ class LogKeeper:
         text: str | None = None
         # Reading a line costs more than keeping it, so only the lines that can matter are read:
         # step marks, and the lines of a step's output until one looks like a failure.
-        if _ANY_MARK in raw or _CLEANUP in raw or (not step.lines and not step.in_header):
+        output = not step.in_header
+        marks = output and not step.marked and any(mark in raw for mark in _MARKER_BYTES)
+        if _ANY_MARK in raw or _CLEANUP in raw or (output and not step.lines) or marks:
             text = line_text(raw.decode("utf-8", errors="replace"))
         if text is not None:
             if is_cleanup(text):
@@ -178,6 +190,13 @@ class LogKeeper:
                 step.in_header = False
             if is_error_mark(text):
                 self._failing = step
+            if marks and is_runner_marker(text):
+                # A runner's own mark outranks what an earlier line merely looked like (a
+                # server's "error" noise before the tests), as it does when the log is read.
+                step.marked = True
+                step.restart()
+                step.add(no, raw, self.window)
+                return
             if not step.lines and not step.full and is_failure_line(text):
                 step.add(no, raw, self.window)
                 return

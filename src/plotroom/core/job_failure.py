@@ -42,7 +42,9 @@ _PASSING = re.compile(
     r"|^(?:\[gw\d+\]\s+)?(?:\[\s*\d+%\]\s+)?(?:PASSED|SKIPPED|XFAIL|XPASS)\s+\S+::"
     r"|^\S+\.py\s+[.sxX]+\s+\[\s*\d+%\]\s*$"
     r"|^--- (?:PASS|SKIP)\b|^=== RUN\b"
-    r"|^(?:[\u2714\u2713\ufe63\u25b6\u2139]|ok \d+\b|# Subtest:|\[\d+/\d+\] )"
+    r"|^(?:[\u2714\u2713\ufe63\u25b6]|ok \d+(?: - |$)|# Subtest:)"
+    r"|^\u2139 (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b"
+    r"|^\[\d+/\d+\] (?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a "
 )
 # What a test runner prints about a failure, read by structure as pytest's sections are. node:test's
 # spec reporter ends with a "failing tests:" section (marked with a heavy X, U+2716) that gives each
@@ -132,13 +134,20 @@ def is_group_end(text: str) -> bool:
     return text == _GROUP_END
 
 
+def is_runner_marker(text: str) -> bool:
+    """Whether a line is a test runner's own mark of a failed test (see ``_runner_failure``)."""
+    return bool(
+        _RUNNER_FAILED.match(text) or _TAP_FAILED.match(text) or _PLAYWRIGHT_BLOCK.match(text)
+    )
+
+
 def is_failure_line(text: str) -> bool:
     """Whether a line of a step's output could be where the step first shows it failed.
 
     The log keeper uses this to hold on to the log around a failure it cannot keep whole, so it
     must hold for every line ``locate_failure`` could pick as the first error line of a step.
     """
-    if _RUNNER_FAILED.match(text) or _TAP_FAILED.match(text) or _PLAYWRIGHT_BLOCK.match(text):
+    if is_runner_marker(text):
         return True
     return (
         bool(_ERROR_LINE.search(text))
