@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "305"
 remote: "https://github.com/mgd43b/plotroom/issues/305"
-tracker_status: done
+tracker_status: in-progress
 ---
 
 # Red-main excerpts show post-job cleanup instead of the failure
@@ -58,3 +58,4 @@ The excerpt is the last three lines of the job log (`excerpt(..., tail=True)` in
 
 - Decision: 2026-12-01, the 0.1.2 trial findings, filed for mgd43b's go-ahead.
 - Built: https://github.com/mgd43b/plotroom/pull/309
+- Live check: 2026-12-03 on 0.2.4, a real red main with four root-cause jobs. pytest and a plain script job got the right excerpt. A Playwright-reporter job's excerpt was the trailing `show-trace` usage text, not its earlier failing-spec lines, and a node:test job's excerpt was passing lines 15 to 40 lines before its first failure line. Still open: the picker does not recognize those two reporters' failure lines.
