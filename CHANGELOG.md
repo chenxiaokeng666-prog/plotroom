@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.5 (2026-12-03)
+
+## What's Changed
+* docs: record the 0.2.4 live check (#332 done; #305, #306 still open) by @mgd43b in https://github.com/mgd43b/plotroom/pull/336
+* docs: file the merge gate's Dependabot gap (#338) by @mgd43b in https://github.com/mgd43b/plotroom/pull/339
+* test: hold the daemon and timing tests steady on a loaded machine by @mgd43b in https://github.com/mgd43b/plotroom/pull/335
+* fix: find node:test and Playwright failures, and keep the log around the first one by @mgd43b in https://github.com/mgd43b/plotroom/pull/340
+* fix: let a Dependabot version bump pass the merge gate by @mgd43b in https://github.com/mgd43b/plotroom/pull/342
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.4...v0.2.5
+
 ## 0.2.4 (2026-12-02)
 
 ## What's Changed
