@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "326"
 remote: "https://github.com/mgd43b/plotroom/issues/326"
-tracker_status: open
+tracker_status: done
 ---
 
 # merge_gate flaps until the first polling cycle is measured
@@ -56,3 +56,4 @@ On a cold start (no stored `poll_cycle` measurement in the ledger), `cycle_perio
 ## Notes
 
 - Decision: 2026-12-02, from the 0.2.2 trial on a private repository; mgd43b's go-ahead: "Yes, fix them".
+- Done: 2026-12-02, verified live on 0.2.3 by the trial on a private repository (cold start, first cycle 178 s, steady answers after it; 2, 1 and 1 changes in 15 min); issue #326 closed.

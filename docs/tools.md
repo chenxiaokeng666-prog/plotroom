@@ -21,14 +21,24 @@ the owning worker, or to the orchestrator for a PR no lane owns. During a deploy
 advice: it does not stop anyone from merging outside the gate.
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
-failing jobs. A job with a kept log gives its failing step, and, when it has no test evidence of
-its own, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
+failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name
+tests, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
 it. For a pytest step that is the first `E` line of its failures or errors, or else the first
 failed test its summary lists; for any other step it is the first error-looking line that does not
 report a passing test, or the step's last lines when it names no error. GitHub's own annotation
 for a failed step, which says only "Process completed with exit code 1.", is not used as a
-test or an excerpt, and neither is any other annotation of the workflow itself. An annotation that
-names a reason but no test is given as `annotations` when the job's log is not kept. When every listed job's log shows when it failed, the item names a `root_cause`: the job that
+test or an excerpt, and neither is any other annotation of the workflow itself.
+
+*Which annotations are tests:* a failure annotation lists a test only when its title is a test id
+(it holds `::`, ` > ` or ` › `, as pytest and JUnit ids and vitest and jest full names do), or the
+job's log shows a failing test in the same file with that name. A title nothing confirms, such as a
+linter's `ruff (F401)` or a bare test name, is given as `annotations`, with its title, and never as
+a test. The log excerpt and the tests parsed from the log are then shown too; only a job whose
+annotations are all tests leaves them out. The shape rule is a heuristic: a lint rule whose name
+holds one of those separators (`clippy::needless_return`) reads as a test. The flake rules classify
+with the same function, and also accept a JUnit report or a passing-test notice that names the same
+path and title ([flake candidates](features.md#flake-candidates-and-ci-policy-jobs)).
+When every listed job's log shows when it failed, the item names a `root_cause`: the job that
 failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
 Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
 step; every page also gives `step_offset` and `failure_offset` to page from there.

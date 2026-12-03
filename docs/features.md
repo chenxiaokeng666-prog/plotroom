@@ -262,6 +262,18 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   passed on a later one and that the earlier change did not touch. An annotation under `.github/`
   is never a candidate here either; `ignore_checks` is not consulted.
 
+A candidate that comes from an annotation records `test_identity` when it opens, which says how sure
+Plotroom is that the annotation names a test; a later confirmation does not change a recorded
+candidate. `main_red` uses the same classifier:
+
+- `test`: the title is a test id (it holds `::`, ` > ` or ` › `), or a JUnit report or a passing-test
+  notice names the same path and title.
+- `unconfirmed`: a title nothing confirms, such as a bare test name or a linter's rule. The candidate
+  still opens, because losing a real flaky test costs more than reporting a lint rule that failed
+  and then passed. `main_red` lists such an annotation as a note, not as a failing test, and keeps the
+  failing step's log excerpt.
+- `not_a_test`: the workflow's own annotation (under `.github`), or one with no title or no usable path.
+
 To keep a policy job's failures on a PR, and its same-head retries, out of the candidates, name the
 job as GitHub lists it:
 
