@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from plotroom.core.merge_gate import GateSnapshot
     from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
     from plotroom.core.triggers import Trigger
+    from plotroom.core.worker_ci import OwnedJobLog, PullCi
 
 type Board = tuple[int, list[Item], dict[str, int], list[Lane]]
 
@@ -264,6 +265,18 @@ class Store(Protocol):
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
         """Read the worker's current lane and all active claims in one snapshot."""
+        ...
+
+    async def read_pull_ci(
+        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+    ) -> PullCi | None:
+        """The PR's checks at its head; None when it is missing or ``worker`` does not own it."""
+        ...
+
+    async def read_owned_job_log(
+        self, repository: str, worker: str, job: int, ignored: Collection[str]
+    ) -> OwnedJobLog:
+        """The kept log of a failed job of a PR ``worker`` owns, in one snapshot."""
         ...
 
     async def read_overlaps(
