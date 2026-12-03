@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-03)
+
+## What's Changed
+* chore(deps): bump python from 3.14-slim-trixie to 3.15-slim-trixie in the docker-base group across 1 directory by @dependabot[bot] in https://github.com/mgd43b/plotroom/pull/320
+* docs: file the update-behind gap for Dependabot PRs (#344) by @mgd43b in https://github.com/mgd43b/plotroom/pull/345
+* fix(update-behind): ask Dependabot to rebase instead of updating its branch by @mgd43b in https://github.com/mgd43b/plotroom/pull/346
+* docs: record #338 done, verified on #320 by @mgd43b in https://github.com/mgd43b/plotroom/pull/347
+* feat: a worker reads the CI state and failing-job logs of its own PRs by @mgd43b in https://github.com/mgd43b/plotroom/pull/351
+* docs: file two trial feature requests (#348, #349) by @mgd43b in https://github.com/mgd43b/plotroom/pull/350
+* feat(tokens): bind a token to one working directory by @mgd43b in https://github.com/mgd43b/plotroom/pull/352
+* docs: record #329 done by @mgd43b in https://github.com/mgd43b/plotroom/pull/341
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/mgd43b/plotroom/pull/320
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.2.5...v0.3.0
+
 ## 0.2.5 (2026-12-03)
 
 ## What's Changed
