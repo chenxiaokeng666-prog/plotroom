@@ -275,6 +275,42 @@ async def test_the_cycle_that_crosses_the_floor_is_already_reduced(tmp_path: Pat
         assert r.provider.asked("/issues") == before  # no verdict is open: nothing more is read
 
 
+async def test_a_restart_during_a_hold_serves_the_saved_state_not_an_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, FLOOR - 100) as r:
+        await run_cycles(monkeypatch, r, 2, nothing)
+        asked = len(r.provider.paths)
+        # A new process has the ledger's initial state: no poll has finished yet.
+        await r.ledger.set_github_error("waiting for the first GitHub poll")
+        assert not await r.poller.poll(r.client)
+        assert r.ledger.github_error is None  # stale, not unavailable
+        assert len(r.provider.paths) == asked
+
+
+async def test_turning_the_floor_off_frees_a_saved_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, FLOOR - 100) as r:
+        await run_cycles(monkeypatch, r, 2, nothing)
+        asked = len(r.provider.paths)
+        assert not await r.poller.poll(r.client)  # held
+        assert len(r.provider.paths) == asked
+        r.budget.floor = RateFloor(count=0)  # the owner set rate_floor = 0 and restarted
+        await r.poller.poll(r.client)
+        assert len(r.provider.paths) > asked
+
+
+async def test_a_head_mismatch_note_does_not_spend_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, FLOOR - 100) as r:
+        await run_cycles(monkeypatch, r, 2, nothing)
+        asked = len(r.provider.paths)
+        assert await r.details.read_pull_head(4, "2" * 40) is None
+        assert len(r.provider.paths) == asked
+
+
 async def test_the_hold_ends_at_the_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async with rig(tmp_path, FLOOR - 100) as r:
         marks: list[int] = []

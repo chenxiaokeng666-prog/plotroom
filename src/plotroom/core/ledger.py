@@ -763,6 +763,10 @@ class Ledger:
     def _refusal_cutoff(self) -> str:
         return format_time(self._clock.now() - REFUSAL_WINDOW)
 
+    def waiting_for_github(self) -> bool:
+        """Whether no poll has finished since this process started."""
+        return self.github_error == _WAITING_FOR_GITHUB
+
     def set_github_hold(self, until: str | None) -> None:
         """Say the poller is held under its rate-limit floor until ``until``, or no longer."""
         self._github_hold_until = until

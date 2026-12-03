@@ -410,6 +410,11 @@ class GitHubPoller:
         if held is not None and not await self._keeps_verdict_fresh():
             # Under the floor: the board and the gate go on serving the last state, which the gate
             # refuses once it is older than its window. Not an error: GitHub is not unavailable.
+            if self._ledger.waiting_for_github() and await self._ledger.fetch_cursor(
+                self._repo, PULL_REQUESTS
+            ):
+                # A restart during a hold: the saved state is what the board and gate serve.
+                await self._ledger.set_github_error(None)
             self._retry_at = held
             return False
         baseline = await self._ledger.fetch_cursor(self._repo, PULL_REQUESTS)
@@ -434,7 +439,7 @@ class GitHubPoller:
         return await self._walk(client, baseline, mark, retry)
 
     async def _held_until(self) -> datetime | None:
-        until = await hold_until(self._ledger, self._repo, self._clock.now())
+        until = await hold_until(self._ledger, self._repo, self._clock.now(), self._budget)
         self._ledger.set_github_hold(format_time(until) if until is not None else None)
         return until
 

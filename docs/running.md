@@ -104,7 +104,8 @@ the `X-RateLimit-*` headers of every response and, per project:
   without an open merge verdict, merge-commit backfill and kept job logs stop. Everything the merge
   gate reads continues.
 - **Under the floor, polling holds until the limit resets.** One warning says so and gives the
-  reset time. The hold is saved, so a restart does not spend what the hold is keeping. The floor is checked
+  reset time. The hold is saved, so a restart does not spend what the hold is keeping (and `rate_floor = 0`
+frees a saved hold). The floor is checked
 between reads of a cycle, not inside one, so a cycle that crosses it can finish, spending up to
 one cycle's reads below it. While a
   pull request has an open merge verdict, only the reads that keep its evidence fresh go on, at

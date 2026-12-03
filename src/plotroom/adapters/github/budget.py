@@ -34,6 +34,10 @@ class RateFloor:
     count: int | None = None
     share: float = 0.2
 
+    @property
+    def enabled(self) -> bool:
+        return self.count != 0 and (self.count is not None or self.share > 0)
+
     def resolve(self, limit: int | None) -> int:
         """The floor in requests; 0 (no floor) when it is a share and no limit has been seen."""
         if self.count is not None:
@@ -91,7 +95,12 @@ class RateBudget:
         return not self._below(1 / RESERVE_DIVISOR)
 
 
-async def hold_until(ledger: Ledger, repository: str, now: datetime) -> datetime | None:
+async def hold_until(
+    ledger: Ledger, repository: str, now: datetime, budget: RateBudget | None
+) -> datetime | None:
+    """The saved hold's end, when it still runs and the floor is still configured."""
+    if budget is None or not budget.floor.enabled:
+        return None  # a floor turned off since the hold was saved frees the poller
     row = await ledger.fetch_retry(repository, RATE_FLOOR)
     until = datetime.fromisoformat(row.until) if row else None
     return until if until is not None and until > now else None
@@ -101,7 +110,7 @@ async def enter_hold(ledger: Ledger, clock: Clock, repository: str, budget: Rate
     """Save the hold under the floor until the reset. True when it is new (and was logged)."""
     assert budget.reset is not None
     until = budget.reset + timedelta(seconds=1)
-    known = await hold_until(ledger, repository, clock.now())
+    known = await hold_until(ledger, repository, clock.now(), budget)
     if known is not None and known >= until:
         ledger.set_github_hold(format_time(known))
         return False

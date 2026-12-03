@@ -235,7 +235,7 @@ class GitHubDetailPoller:
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
                 repository_client(self.credential) as client,
             ):
-                if await self.cooling_down(essential=True):
+                if await self.cooling_down():  # a diagnostic note is not worth the reserve
                     return None
                 current = obj(
                     await self.api.get(client, await self.credential.token(), f"/pulls/{number}")
@@ -348,7 +348,8 @@ class GitHubDetailPoller:
         now = self.clock.now()
         if any(row and datetime.fromisoformat(row.until) > now for row in (retry, pr_retry)):
             return True
-        return not essential and await hold_until(self.ledger, repository, now) is not None
+        held = await hold_until(self.ledger, repository, now, self.api.budget)
+        return not essential and held is not None
 
     async def record_rate_limit(self, exc: GitHubRateLimited) -> None:
         await self.ledger.set_github_error("GitHub rate limit reached")
@@ -366,7 +367,7 @@ class GitHubDetailPoller:
         if await self.cooling_down(essential=True):
             return
         budget = self.api.budget
-        held = await hold_until(self.ledger, repository, self.clock.now()) is not None or (
+        held = await hold_until(self.ledger, repository, self.clock.now(), budget) is not None or (
             budget is not None and budget.holding()
         )
         optional = not held and (budget is None or budget.optional_ok())
@@ -389,6 +390,8 @@ class GitHubDetailPoller:
             else:
                 # A reduced pass skips reads, and the refusals they would have repeated stay known.
                 await self._poll_resources(client, token, live=live, gate_only=held)
+            # The pass moved the count: the optional phases go by the balance it left.
+            optional = optional and (budget is None or budget.optional_ok())
             if optional:
                 await self._backfill_merge_shas(client, token)
             if not held:
@@ -626,7 +629,12 @@ class GitHubDetailPoller:
             targets.setdefault(run.fields["head_sha"], [])
         pulls = await self.ledger.github_pull_targets(api.repository)
         if gate_only and live is not None:
-            pulls = tuple(pull for pull in pulls if str(pull.number) in live)
+            # Straight from the verdicts, so the rotation's open-PR limit cannot leave one out.
+            async def verdict_pulls(uow: UnitOfWork) -> tuple[PullRequest, ...]:
+                found = [await uow.pull_request(api.repository, int(number)) for number in live]
+                return tuple(pull for pull in found if pull is not None and pull.state == "open")
+
+            pulls = await self.ledger.run("system", verdict_pulls)
         for pull in pulls:
             targets.setdefault(pull.head_sha, []).append(pull)
         checks: dict[str, GitHubResource] = {}
