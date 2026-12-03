@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 (2026-12-03)
+
+## What's Changed
+* Keep a floor under the shared GitHub rate limit by @mgd43b in https://github.com/mgd43b/plotroom/pull/357
+* test: cover on-demand reads against the rate floor by @mgd43b in https://github.com/mgd43b/plotroom/pull/358
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.3.0...v0.3.1
+
 ## 0.3.0 (2026-12-03)
 
 ## What's Changed
