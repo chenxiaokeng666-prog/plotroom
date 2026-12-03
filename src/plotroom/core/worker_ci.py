@@ -55,10 +55,11 @@ def worker_slug(role: str) -> str:
 
 @dataclass(frozen=True)
 class FailingJob:
-    """A failed Actions job of a PR's current head: its job id, workflow run and check name."""
+    """A failed Actions job of a PR's current head: its check run, job id, run and check name."""
 
     pull: int
     head_sha: str
+    check: int
     job: int
     run: int
     name: str
@@ -130,24 +131,36 @@ class OwnerIndex:
     def __init__(self, lanes: list[Lane], claims: list[Claim]) -> None:
         self._lanes = lanes
         self._claims = claims
+        self._workers = {lane.id: lane.worker for lane in lanes}
 
     @classmethod
     async def load(cls, reader: Transaction | UnitOfWork) -> OwnerIndex:
         return cls(await reader.active_lanes(), await reader.lane_claims())
 
-    async def owners(self, reader: Transaction | UnitOfWork, pull: PullRequest) -> frozenset[str]:
-        if not self._lanes:
-            return frozenset()
-        paths = await confirmed_paths(reader, pull) if pull.state == "open" else None
-        return claim_owners(pull, paths, self._lanes, self._claims)
+    async def owners(
+        self, reader: Transaction | UnitOfWork, pull: PullRequest, only: str | None = None
+    ) -> frozenset[str]:
+        """Who owns ``pull``; with ``only``, whether that worker does (and no more is read)."""
+        claims = [
+            claim for claim in self._claims if only is None or self._workers.get(claim.lane) == only
+        ]
+        owners = claim_owners(pull, None, self._lanes, claims)  # by lane: no file list needed
+        if owners or not claims or pull.state != "open":
+            return owners
+        paths = await confirmed_paths(reader, pull)
+        return claim_owners(pull, paths, self._lanes, claims)
 
 
-def _job_of(check: GitHubRecord) -> tuple[int, int] | None:
-    """The (job, run) ids of an Actions check run, from the page URL its record keeps."""
+def _job_of(check: GitHubRecord, pull: PullRequest) -> tuple[int, int] | None:
+    """The (job, run) ids of an Actions check run of ``pull``, or None.
+
+    The ids come from the page URL the check's record keeps. The run must be positively the
+    PR's: the check names the PR among its pull requests, as a push to main's check does not.
+    """
     url = check.details.get("run_url")
     match = _JOB_URL.fullmatch(url) if isinstance(url, str) else None
-    if match is None or int(match.group(2)) != check.fields["id"]:
-        return None  # an Actions job has the id of its check run
+    if match is None or pull.number not in check.details.get("pull_numbers", ()):
+        return None
     return int(match.group(2)), int(match.group(1))
 
 
@@ -156,13 +169,36 @@ def _failed(check: GitHubRecord) -> bool:
     return fields.get("status") == "completed" and fields.get("conclusion") in FAILURES
 
 
+def _latest(resource: GitHubResource, head_sha: str) -> list[GitHubRecord] | None:
+    """The check runs at ``head_sha``, a rerun replacing the run it reruns but nothing else.
+
+    Unlike the gate's own pick (``checks_for_head``), two same-named jobs of different workflow
+    runs stay apart, so one cannot hide the other's failure. None when the evidence is unusable.
+    """
+    if checks_for_head(resource, head_sha) is None:
+        return None
+    latest: dict[tuple[str, int | None, int | None], GitHubRecord] = {}
+    for check in resource.records:
+        app = check.details.get("app_id")
+        url = check.details.get("run_url")
+        match = _JOB_URL.fullmatch(url) if isinstance(url, str) else None
+        if type(app) is int and app > 0:
+            key = (check.fields["name"], app, int(match.group(1)) if match else None)
+        else:
+            key = (check.fields["name"], None, check.fields["id"])
+        prior = latest.get(key)
+        if prior is None or check.fields["id"] > prior.fields["id"]:
+            latest[key] = check
+    return list(latest.values())
+
+
 async def _head_checks(
     reader: Transaction | UnitOfWork, pull: PullRequest
-) -> tuple[GitHubResource | None, tuple[GitHubRecord, ...] | None]:
+) -> tuple[GitHubResource | None, list[GitHubRecord] | None]:
     resource = await reader.github_resource(pull.repository, CHECKS, pull.head_sha)
     if resource is None or not resource.complete:
         return resource, None
-    return resource, checks_for_head(resource, pull.head_sha)
+    return resource, _latest(resource, pull.head_sha)
 
 
 async def read_pull_ci(
@@ -182,14 +218,14 @@ async def read_pull_ci(
     if pull is None:
         return None
     if worker is not None:
-        owners = await (await OwnerIndex.load(reader)).owners(reader, pull)
+        owners = await (await OwnerIndex.load(reader)).owners(reader, pull, worker)
         if worker not in owners:
             return None
     resource, latest = await _head_checks(reader, pull)
     rows: list[dict[str, Any]] | None = None
     if latest is not None:
         jobs = {
-            found.job: found
+            found.check: found
             for found in (
                 await failing_jobs_of(reader, pull, ignored) if pull.state == "open" else ()
             )
@@ -204,9 +240,9 @@ async def read_pull_ci(
             }
             if name in ignored:
                 row["ignored"] = True
-            elif check.fields["id"] in jobs:
-                kept = await reader.github_resource(repository, JOB_LOGS, str(check.fields["id"]))
-                row["job"] = check.fields["id"]
+            elif (found := jobs.get(check.fields["id"])) is not None:
+                kept = await reader.github_resource(repository, JOB_LOGS, str(found.job))
+                row["job"] = found.job
                 row["log_kept"] = kept is not None and kept.attributes.get(PULL_HEAD_SHA) == (
                     pull.head_sha
                 )
@@ -233,8 +269,9 @@ async def failing_jobs_of(
 ) -> list[FailingJob]:
     """The failed, required Actions jobs of the PR's current head, at most ``MAX_JOBS``.
 
-    A PR whose head is a commit main's CI ran on lists main's jobs among its checks; those belong
-    to the red-main report, and a worker never reads them.
+    Only a job whose check names this PR counts (``_job_of``), and never one of a run of main's
+    CI: a PR whose head is a commit main ran on lists main's jobs among its checks, and those
+    belong to the red-main report.
     """
     _, latest = await _head_checks(reader, pull)
     main_runs = await _main_runs(reader, pull.repository) if latest else frozenset[int]()
@@ -242,10 +279,17 @@ async def failing_jobs_of(
     for check in sorted(latest or (), key=lambda check: check.fields["id"]):
         if not _failed(check) or check.fields["name"] in ignored:
             continue
-        found = _job_of(check)
+        found = _job_of(check, pull)
         if found is not None and found[1] not in main_runs:
             jobs.append(
-                FailingJob(pull.number, pull.head_sha, found[0], found[1], check.fields["name"])
+                FailingJob(
+                    pull.number,
+                    pull.head_sha,
+                    check.fields["id"],
+                    found[0],
+                    found[1],
+                    check.fields["name"],
+                )
             )
     return jobs[:MAX_JOBS]
 
@@ -260,18 +304,20 @@ async def read_owned_job_log(
     """The kept log of ``job`` when it is a failed job of the current head of a PR ``worker`` owns.
 
     A log counts only when it was kept for a pull request (it carries that PR's head), so a
-    red-main job's log is never a worker's, whatever PR happens to sit at main's head.
+    red-main job's log is never a worker's. A kept log names the head to look at; a job with no
+    log yet is looked for among the open PRs the worker owns.
     """
+    kept = await reader.github_resource(repository, JOB_LOGS, str(job))
+    head = None if kept is None else kept.attributes.get(PULL_HEAD_SHA)
+    if kept is not None and not isinstance(head, str):
+        return OwnedJobLog(False, None)
     index = await OwnerIndex.load(reader)
     for pull in await reader.open_pulls(repository):
-        if worker not in await index.owners(reader, pull):
+        if head is not None and pull.head_sha != head:
             continue
-        for found in await failing_jobs_of(reader, pull, ignored):
-            if found.job != job:
-                continue
-            kept = await reader.github_resource(repository, JOB_LOGS, str(job))
-            if kept is not None and kept.attributes.get(PULL_HEAD_SHA) != pull.head_sha:
-                return OwnedJobLog(False, None)
+        if worker not in await index.owners(reader, pull, worker):
+            continue
+        if any(found.job == job for found in await failing_jobs_of(reader, pull, ignored)):
             return OwnedJobLog(True, kept)
     return OwnedJobLog(False, None)
 
@@ -279,17 +325,21 @@ async def read_owned_job_log(
 async def owned_failing_jobs(
     reader: Transaction | UnitOfWork, repository: str, ignored: Collection[str]
 ) -> list[FailingJob]:
-    """The failed jobs of every open PR some worker owns whose log is not kept yet.
+    """The failed jobs of every open PR some worker owns whose log is not kept yet, once each.
 
     This is what the poller downloads, so it is the whole of what Plotroom spends GitHub requests
-    on for pull request logs: a PR no worker owns gives nothing here.
+    on for pull request logs: a PR no worker owns gives nothing here. Two PRs on one head give a
+    job once.
     """
     index = await OwnerIndex.load(reader)
-    wanted: list[FailingJob] = []
+    wanted: dict[int, FailingJob] = {}
     for pull in await reader.open_pulls(repository):
         if not await index.owners(reader, pull):
             continue
         for found in await failing_jobs_of(reader, pull, ignored):
-            if await reader.github_resource(repository, JOB_LOGS, str(found.job)) is None:
-                wanted.append(found)
-    return wanted
+            if (
+                found.job not in wanted
+                and await reader.github_resource(repository, JOB_LOGS, str(found.job)) is None
+            ):
+                wanted[found.job] = found
+    return list(wanted.values())

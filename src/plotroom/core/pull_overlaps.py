@@ -34,13 +34,18 @@ class _PullFiles:
 
 
 async def confirmed_paths(reader: Transaction | UnitOfWork, pull: PullRequest) -> set[str] | None:
-    """The paths the PR changes at its current head, or None until that list is recorded.
+    """The paths the PR changes, or None until a list read for this very revision is recorded.
 
-    A list recorded for another head says nothing about this one. A renamed file counts at both
-    its names.
+    A list read for another head, or before the PR's last change (a retarget moves the diff and
+    leaves the head), says nothing about it. A renamed file counts at both its names.
     """
     resource = await reader.github_resource(pull.repository, FILES, str(pull.number))
-    if resource is None or resource.attributes.get("head_sha") != pull.head_sha:
+    if (
+        resource is None
+        or resource.attributes.get("head_sha") != pull.head_sha
+        or resource.attributes.get("pull_version") != pull.version
+        or resource.attributes.get("pull_updated_at") != pull.updated_at
+    ):
         return None
     paths: set[str] = set()
     for row in resource.records:

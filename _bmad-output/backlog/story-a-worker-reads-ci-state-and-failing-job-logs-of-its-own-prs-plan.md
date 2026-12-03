@@ -70,7 +70,7 @@ context: []
 
 ## Implementation Notes
 
-Tool surface decision: a new narrow tool `pr_ci(pr)` rather than a worker mode of `prs`, because `prs` lists and the ticket keeps it clerk and orchestrator only. `ci_log` stays one tool and gains the worker branch because its input is a job id. `pr_ci` is open to the clerk and orchestrator for any PR as well; that adds a read and changes no existing one. The job id and workflow run of a failed Actions check come from the `run_url` the poller already stores (`.../actions/runs/<run>/job/<job>`); a check with no such URL (Kodus and other apps) has no job and no log.
+Tool surface decision: a new narrow tool `pr_ci(pr)` rather than a worker mode of `prs`, because `prs` lists and the ticket keeps it clerk and orchestrator only. `ci_log` stays one tool and gains the worker branch because its input is a job id. `pr_ci` is open to the clerk and orchestrator for any PR as well; that adds a read and changes no existing one. The job id and workflow run of a failed Actions check come from the `run_url` the poller already stores (`.../actions/runs/<run>/job/<job>`); a check with no such URL (Kodus and other apps) has no job and no log. A job counts as a PR's only when its check names the PR among its pull requests and its run is not one of main's CI runs. A claim confers ownership only from a file list read for the PR's current head, version and update time (a retarget moves the diff and leaves the head). Same-named jobs of different workflow runs stay apart in `pr_ci`.
 
 Owned logs are kept in the existing `job_logs` resource with `pull_head_sha` in the attributes; a worker may read a log only when that head is the current head of a PR it owns. Red-main logs have no such attribute, so a worker never reads them.
 

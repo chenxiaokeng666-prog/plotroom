@@ -57,10 +57,12 @@ def check(
     head: str = HEAD,
     run: int = 500,
     url: bool = True,
+    job: int | None = None,
+    pulls: list[int] | None = None,
 ) -> GitHubRecord:
-    details: dict[str, Any] = {}
+    details: dict[str, Any] = {"pull_numbers": [5, 6, 8] if pulls is None else pulls}
     if url:
-        details["run_url"] = f"https://github.com/{REPO}/actions/runs/{run}/job/{check_id}"
+        details["run_url"] = f"https://github.com/{REPO}/actions/runs/{run}/job/{job or check_id}"
     return GitHubRecord(
         str(check_id),
         "check_run",
@@ -85,7 +87,7 @@ def files(number: int, head: str, *paths: str) -> GitHubResource:
             )
             for path in paths
         ),
-        attributes={"head_sha": head},
+        attributes={"head_sha": head, "pull_version": 1, "pull_updated_at": NOW},
     )
 
 
@@ -663,6 +665,112 @@ async def test_another_lanes_pull_request_that_overlaps_a_claim_is_closed_for_st
         assert await refused(ledger.read_job_log("worker:w", 12)) == "forbidden"
         assert (await ledger.read_pull_ci("worker:v", 8)).number == 8
         assert (await ledger.read_job_log("worker:v", 12))["text"] == LOG
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_the_job_id_comes_from_the_page_url_not_from_the_check_run_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(
+            ledger,
+            lanes=(lane("l1", "w", "feature/w"),),
+            pulls=(pull(5, "feature/w"),),
+            checks={HEAD: (check(31, "tests", "failure", job=9031),)},
+        )
+        seen: list[int] = []
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        assert seen == [9031]
+        [row] = (await ledger.read_pull_ci("worker:w", 5)).render()["checks"]
+        assert (row["job"], row["log_kept"]) == (9031, True)
+        assert (await ledger.read_job_log("worker:w", 9031))["job"] == 9031
+        assert await refused(ledger.read_job_log("worker:w", 31)) == "forbidden"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_check_that_does_not_name_the_pull_request_gets_no_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        # A check on this head from a push to main names no pull request: not positively the PR's.
+        await seed(
+            ledger,
+            lanes=(lane("l1", "w", "feature/w"),),
+            pulls=(pull(5, "feature/w"),),
+            checks={HEAD: (check(41, "tests", "failure", pulls=[]),)},
+        )
+        seen: list[int] = []
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        assert seen == []
+        [row] = (await ledger.read_pull_ci("worker:w", 5)).render()["checks"]
+        assert "job" not in row
+        assert await refused(ledger.read_job_log("worker:w", 41)) == "forbidden"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_file_list_read_before_the_pull_requests_last_change_confers_no_claim(
+    tmp_path: Path,
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(
+            ledger,
+            lanes=(lane("l1", "w", "feature/w"),),
+            claims=(Claim("l1", "src/api/**", "the api"),),
+            pulls=(pull(6, "codex/other"),),
+            checks={HEAD: CHECKS_AT_HEAD},
+            changed={6: ("src/api/x.py",)},
+        )
+        assert (await ledger.read_pull_ci("worker:w", 6)).number == 6
+        # The PR is retargeted: its version moves, the head does not, the list is old.
+        moved = PullRequest(
+            REPO, 6, "codex/other", HEAD, REPO, "open", "2026-12-03T13:00:00.000000Z", NOW, True, 2
+        )
+        await ledger.run("system", lambda uow: uow.save_pull_request(moved))
+        assert await refused(ledger.read_pull_ci("worker:w", 6)) == "forbidden"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_two_pull_requests_on_one_head_cost_one_download_and_same_named_jobs_stay_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        await seed(
+            ledger,
+            lanes=(lane("l1", "w", "feature/w"), lane("l2", "v", "feature/v")),
+            pulls=(pull(5, "feature/w"), pull(6, "feature/v")),
+            checks={
+                HEAD: (
+                    # The same job name in two workflows; the later one passed.
+                    check(51, "build", "failure", run=700),
+                    check(52, "build", "success", run=701),
+                    check(53, "tests", "failure", run=700),
+                )
+            },
+        )
+        seen: list[int] = []
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        assert sorted(seen) == [51, 53]
+        rows = (await ledger.read_pull_ci("worker:w", 5)).render()["checks"]
+        assert [(row["name"], row["conclusion"], row.get("job")) for row in rows] == [
+            ("build", "failure", 51),
+            ("build", "success", None),
+            ("tests", "failure", 53),
+        ]
     finally:
         await ledger.stop()
         await store.close()

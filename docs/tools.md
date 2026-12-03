@@ -69,7 +69,7 @@ commit statuses are not listed. A worker owns a PR when its lane does, by the ru
 uses (the lane's branch or branch pattern, else the PR number the lane named), or when the PR is
 on a branch no lane has and one of its changed paths matches a glob the worker's lane claims. A
 PR another lane owns, a PR from a fork, a branch two lanes match, and a PR whose file list is not
-recorded for its current head are not owned by claim. Only the first ten failed jobs of an open PR
+recorded for its current head and revision are not owned by claim. Only the first ten failed jobs of an open PR
 are listed and kept, and a job of one of main's own CI runs is never a worker's. Plotroom keeps a failed job's log for an
 open PR only when some worker owns it, within the same limits as red main's (at most 256 KiB from one download, the tail
 plus a window from the first failure, the same not-kept markers), so a PR no worker owns costs no
