@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "348"
 remote: "https://github.com/mgd43b/plotroom/issues/348"
-tracker_status: open
+tracker_status: in-progress
 ---
 
 # A worker reads the CI state and failing-job logs of its own PRs
@@ -21,13 +21,14 @@ A worker that owns a PR has to fix that PR's CI, but a worker token gets `forbid
 
 Opening the role check alone is not enough. `ci_log` serves only the logs Plotroom kept from the failing jobs of a red `main` run (`_report_red_main` in `src/plotroom/adapters/github/details.py`); it never fetches a PR's job logs. So this story also has Plotroom keep the failing-job logs of a PR, within the same keep and download limits the red-main logs use (256 KiB, one download, the tail plus a window around the first failure), and only for PRs a worker owns.
 
-A worker owns a PR when the PR matches one of the worker's claims or its lane's branch. `prs` and `merge_gate` stay clerk and orchestrator only.
+A worker owns a PR when the PR is on its lane's branch, or when the PR's branch belongs to no lane and its changed paths match one of the worker's claims. An overlap with another lane's PR never makes the worker its owner. `prs` and `merge_gate` stay clerk and orchestrator only.
 
 ## Requirements
 
 Verify:
 - A worker token reads, for a PR it owns, the PR's CI state (each required check's name and conclusion at the current head) and, through `ci_log`, the kept log of each failing job.
 - The same calls on a PR the worker does not own, or on a red-main job, still return `forbidden`, and `prs` and `merge_gate` still refuse every worker.
+- A PR of another lane whose changed paths overlap the worker's claims returns `forbidden` for both the CI state and `ci_log`.
 - A failing job of an owned PR has its log kept the same way a red-main job's is, with the same size limit, not-kept markers and failure offset, and without spending GitHub requests on PRs no worker owns.
 - Tests cover ownership by claim and by branch, the refusals, and the kept log.
 - `docs/tools.md` describes what a worker may read.

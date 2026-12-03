@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "349"
 remote: "https://github.com/mgd43b/plotroom/issues/349"
-tracker_status: open
+tracker_status: in-progress
 ---
 
 # Bind an orchestrator token to one working directory
@@ -19,7 +19,7 @@ tracker_status: open
 
 Claude Code applies a repository's local MCP entry in every worktree of that repository. So the orchestrator's Plotroom entry is visible to every lane session on the machine, and any lane can call the orchestrator's tools with it. Today only a written rule stops that. Every token for the project is in `~/.config/plotroom/tokens.json` on one machine, so a binding carried by the token itself is the only technical check.
 
-Let a token be bound to a working-directory prefix, with a session id as an alternative. The stdio proxy reports the directory it runs in when it connects, and the server refuses each call from a bound token whose reported directory is outside the binding. A bound token that reports no directory, a direct HTTP caller for example, is refused. Unbound tokens behave as today.
+Let a token be bound to a working-directory prefix. A session-id binding is out of scope: nothing reports a session id to the proxy today, and a later story can add one. The stdio proxy reports the directory it runs in when it connects, and the server refuses each call from a bound token whose reported directory is outside the binding. A bound token that reports no directory, a direct HTTP caller for example, is refused. Unbound tokens behave as today.
 
 This is a guard against mistakes, not a security boundary. The client reports its own directory, and every lane runs as the same OS user, which can read the token file. It stops a lane from calling the orchestrator's tools by accident; it does not stop a lane set on doing it. The docs must say so.
 
