@@ -12,7 +12,7 @@ risk: medium
 severity: P3
 tracker_id: "338"
 remote: "https://github.com/mgd43b/plotroom/issues/338"
-tracker_status: open
+tracker_status: done
 ---
 
 # The merge gate never passes a Dependabot PR
@@ -60,3 +60,4 @@ The gate's only exemption from the Kody rule is the Release Please one. A Depend
 ## Notes
 
 - Decision: 2026-12-03, filed on mgd43b's go-ahead: "File and fix it".
+- Done: 2026-12-03, verified live: Dependabot PR #320 passed the Merge gate with `ok (accepted as a Dependabot version bump)` and merged as ee91e1b. Built in https://github.com/mgd43b/plotroom/pull/342; issue #338 closed.
