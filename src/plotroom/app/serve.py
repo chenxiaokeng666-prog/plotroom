@@ -32,6 +32,7 @@ from plotroom.adapters.github import (
     github_secret_name,
 )
 from plotroom.adapters.github.app_credential import GitHubAppCredential
+from plotroom.adapters.github.budget import RateBudget
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
@@ -585,14 +586,16 @@ class Daemon:
                 credential = LocalGitHubCredential(
                     github_secret_name(project_id), os.environ, github.token_file
                 )
-            api = GitHubReadClient(github.api_url, github.repository)
+            budget = RateBudget(self._clock, github.rate_floor)
+            api = GitHubReadClient(github.api_url, github.repository, budget)
             poller = GitHubPoller(
                 project.ledger,
                 self._clock,
                 github.repository,
                 credential,
-                PullRequestFetcher(github.api_url, github.repository),
+                PullRequestFetcher(github.api_url, github.repository, budget),
                 github.poll_seconds,
+                budget,
             )
             issue_source = self._config.github_issue_sources.get(project_id)
             details = GitHubDetailPoller(
@@ -615,7 +618,8 @@ class Daemon:
                     tree,
                     partial(read_ticket_tree, installation),
                     read_body=partial(read_ticket_body, installation),
-                    cooling_down=details.cooling_down,
+                    # Briefs need the tree, and a tree read is a few requests: the hold spares it.
+                    cooling_down=partial(details.cooling_down, essential=True),
                     report_rate_limit=details.record_rate_limit,
                 )
             if issue_source is not None:

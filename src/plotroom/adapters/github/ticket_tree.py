@@ -5,7 +5,8 @@ import base64
 import re
 import tempfile
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -253,6 +254,14 @@ class GitHubTicketTree:
 
         return await self._fetch(read)
 
+    @asynccontextmanager
+    async def _counted(self) -> AsyncGenerator[None]:
+        if self._api.budget is None:
+            yield
+            return
+        with self._api.budget.calling("ticket_tree"):
+            yield
+
     async def _fetch[T](self, read: Callable[[_GitObjects], Awaitable[T]]) -> T:
         if self._cooling_down is not None and await self._cooling_down():
             raise GitHubTicketTreeError("GitHub rate limit reached")
@@ -263,6 +272,7 @@ class GitHubTicketTree:
             async with (
                 repository_client(self._credential, transport=self._transport) as client,
                 asyncio.timeout(_FETCH_TIMEOUT),
+                self._counted(),
             ):
                 return await read(_GitObjects(self._api, client, token))
         except GitHubRateLimited as exc:

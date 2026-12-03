@@ -29,6 +29,7 @@ PULL_BACKFILL = "pull_backfill"
 GITHUB_AS_OF_IS = "the last completed pull request list poll"
 SNAPSHOT_HEALTH = "snapshot_health"
 DETAILS = "details"
+RATE_FLOOR = "rate_floor"  # a hold until the limit resets, kept so a restart does not spend it
 PULL_DETAIL_ATTEMPT_PREFIX = "pull_details/"
 ACTIVE_PULL_DETAIL_BUDGET = 17
 TERMINAL_PULL_DETAIL_BUDGET = 2
@@ -154,6 +155,8 @@ class GitHubSummary:
     as_of: str | None
     unreadable: tuple[dict[str, Any], ...] = ()
     backfill: PullBackfill | None = None
+    age_seconds: int | None = None  # how old ``as_of`` is when the board is read
+    holding_until: str | None = None  # the poller is held under its rate-limit floor until then
 
 
 def valid_git_sha(value: object) -> bool:
