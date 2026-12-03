@@ -10,7 +10,7 @@ the pull request as soon as the checks are green and its threads are resolved.
 |---|---|---|
 | `check (python 3.14)` | `ci.yml`, job `check` | lint, format, types, tests on Python 3.14 |
 | `check (python 3.15)` | `ci.yml`, job `check` | the same on Python 3.15 |
-| `Merge gate` | `ci.yml`, job `merge-gate` | a Kody review exists for the pull request (below) |
+| `Merge gate` | `ci.yml`, job `merge-gate` | a Kody review exists for the pull request, or it is a Release Please or Dependabot version bump (below) |
 
 The ruleset pins each to the GitHub Actions app (`integration_id` 15368), so a same-named status
 from another app does not count. `Kody Code Review` is **not** required; the gate replaces it.
@@ -31,7 +31,7 @@ posted by the time it runs) turns that one review into a check every head gets.
 ### The rule
 
 `scripts/merge_gate.py` (standard library only; `GITHUB_TOKEN` with `contents`, `pull-requests`,
-and `checks` read) passes when rules 1 and 2, or rule 3 instead of both, hold:
+and `checks` read) passes when rules 1 and 2, or rule 3 or rule 4 instead of both, hold:
 
 1. Some commit of the pull request has a `Kody Code Review` check run that is `COMPLETED` with conclusion `success` or `neutral`. A later head with no Kody run, or a skipped
    one, is fine. A failed, cancelled or unfinished Kody run does not count. A same-named run from a different
@@ -56,11 +56,44 @@ and `checks` read) passes when rules 1 and 2, or rule 3 instead of both, hold:
    any other line falls back to needing Kody. There is no author check, so changing the token that
    opens the release PR does not break this rule. Nothing holds other merges while a release
    publishes: the release is built from the merge commit Release Please tags, not from main's tip.
+4. **Dependabot version bumps.** Kody never reviews Dependabot's pull requests, so one with no Kody
+   review still passes when it is provably nothing but a version change. Every check below reads
+   identity, not a branch name (a person can push to a `dependabot/` branch):
+   - The pull request's author is the Dependabot app (GraphQL names it `dependabot`, REST
+     `dependabot[bot]`; both are accepted), the head is in this repository and the base is `main`.
+   - Every commit is Dependabot's own. A commit's author is only what the pusher typed, so the
+     gate also needs the commit to have exactly one author, `dependabot[bot]`, GitHub as the
+     committer (`noreply@github.com`, no user of its own) and a valid signature made by GitHub
+     (`web-flow`). An unsigned push, a co-author, a commit through the contents API (its committer
+     is the person) or any commit by anyone else ends the exemption.
+   - The whole diff is version changes in the two kinds of manifest the repository's Dependabot
+     config updates and the gate can check strictly, each file modified in place with a patch:
+     the `Dockerfile`, where each change replaces one `FROM image:tag` line with the same image,
+     platform and stage and a different tag that starts with a digit (or `v` and a digit); and a
+     workflow file under `.github/workflows/`, where each change replaces one `uses:
+     owner/repo[/path]@ref` line with the same action, indent and list dash and a different ref,
+     both a version tag or both a full commit SHA, with a trailing `# vX` comment on both lines or
+     on neither. An extra line, another image or action, a `RUN` or `env` edit, a digest, a
+     registry port, a local action or `docker://` reference, or a rename, addition or removal
+     falls back to needing Kody. Each change must be a run of removed lines directly followed by
+     the same number of added lines, the i-th added line replacing the i-th removed one, so a
+     grouped bump of two neighboring `uses:` lines (the `actions/checkout` and `astral-sh/setup-uv`
+     steps in `ci.yml`) passes, and a run with a different number of removals and additions, or
+     with a line between them, needs Kody.
+   - Left out on purpose: `uv.lock` and `pyproject.toml`. The uv ecosystem is disabled in
+     `.github/dependabot.yml`, and a lock or specifier change cannot be proved version-only from a
+     patch. Digest-pinned images and anything that is not a version are left out too.
 
-It reads the pull request's live state with one GraphQL query (commits and their Kody runs), the
+   A commit by anyone else ends rule 4, including the merge of `main` that `update-behind.yml` (or
+   the Update branch button) adds: to bring a Dependabot pull request up to date, comment
+   `@dependabot rebase` so Dependabot makes the new commit itself. The judge is `main`'s copy of
+   the script, so a Dependabot pull request that was blocked before this rule landed needs its
+   `Merge gate` job re-run to be judged again.
+
+It reads the pull request's live state with one GraphQL query (the author, the commits, their authorship and signatures, and their Kody runs), the
 file lists and the compare endpoint, and **fails closed**: an API error, a list longer than one
 page, a comparison that reached GitHub's 300-file limit with no code in it, or an unexpected answer
-refuses the pull request, as does a run started for an older head than the pull request now has, or a head or base that moved while the evidence was read. It prints one `::error title=Merge gate::` line per refusal, or `ok`.
+refuses the pull request, as does a run started for an older head than the pull request now has, or a head or base that moved while the evidence was read. It prints one `::error title=Merge gate::` line per refusal, or `ok`; a pull request passed by rule 4 prints `ok (accepted as a Dependabot version bump)`.
 
 The judge is the default branch's copy of the script; the pull request's own tree is never run.
 Only until the script first exists on `main` (the pull request that adds it) does the pull request's
