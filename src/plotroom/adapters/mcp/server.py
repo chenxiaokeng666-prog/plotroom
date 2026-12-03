@@ -420,10 +420,31 @@ def build_app(
             return err(exc.code, exc.message)
 
     @server.tool()
+    async def pr_ci(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request], pr: int
+    ) -> dict[str, Any]:
+        """Read a PR's CI state: each check's name, status and conclusion at its current head.
+
+        A worker may read the PRs it owns (its lane's branch, or a branch no lane has whose changed
+        paths it claims). A failed Actions job also gives its `job` id and whether its log is kept;
+        read it with ci_log(job=...). Checks the merge gate ignores are marked `ignored`.
+        """
+        try:
+            caller = board_access(ctx)
+            if caller.ledger is None:
+                raise LedgerError("unavailable", "the project ledger is unavailable")
+            ci = await caller.ledger.read_pull_ci(caller.identity.role, pr)
+            return ok(ci.render())
+        except LedgerError as exc:
+            return err(exc.code, exc.message)
+
+    @server.tool()
     async def ci_log(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request], job: int, offset: int = 0, at: str = "start"
     ) -> dict[str, Any]:
-        """Read a failing main CI job's kept log, as the red-main item names it.
+        """Read a failing CI job's kept log: a red main job's, or a failed job of a pull request.
+
+        A worker reads only a failed job of its own PR, as pr_ci names it.
 
         Pages start at the log's first line or at `offset`. With at="failure" the page starts at
         the failing step's first error line, and at="step" at the failing step. Every page also

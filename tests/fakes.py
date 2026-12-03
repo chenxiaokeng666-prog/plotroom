@@ -7,7 +7,7 @@ import copy
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -63,6 +63,7 @@ from plotroom.core.pulls import PullListing
 from plotroom.core.roles import WriterRule
 from plotroom.core.triggers import Trigger
 from plotroom.core.unit_of_work import UnitOfWork
+from plotroom.core.worker_ci import OwnedJobLog, PullCi, read_owned_job_log, read_pull_ci
 from plotroom.ports.store import Board
 from plotroom.ports.work_items import WorkItem
 
@@ -930,6 +931,24 @@ class MemoryStore:
 
     async def list_triggers(self, lane: str | None) -> list[Trigger]:
         return [copy.deepcopy(t) for t in self._triggers.values() if lane is None or t.lane == lane]
+
+    def _reader(self) -> _MemoryTransaction:
+        reader = _MemoryTransaction(self._events, self._seq)
+        reader.lanes = self._lanes
+        reader.claims = self._claims
+        reader.pulls = self._pulls
+        reader.github_resources = self._github_resources
+        return reader
+
+    async def read_pull_ci(
+        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+    ) -> PullCi | None:
+        return await read_pull_ci(self._reader(), repository, worker, pr, ignored)
+
+    async def read_owned_job_log(
+        self, repository: str, worker: str, job: int, ignored: Collection[str]
+    ) -> OwnedJobLog:
+        return await read_owned_job_log(self._reader(), repository, worker, job, ignored)
 
     async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot:
         reader = _MemoryTransaction(self._events, self._seq)
