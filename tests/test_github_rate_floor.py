@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,7 +47,10 @@ class Provider:
     paths: list[str] = field(default_factory=lambda: list[str]())
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        response = self.fixture.handle(request)
+        try:
+            response = self.fixture.handle(request)
+        except AssertionError:  # a route the detail fixture does not serve
+            response = httpx.Response(404)
         self.remaining -= self.drop
         self.paths.append(request.url.path.removeprefix(f"/repos/{REPO}"))
         graphql = request.url.path == "/graphql"
@@ -320,13 +323,17 @@ async def test_a_head_mismatch_note_does_not_spend_a_hold(
 ) -> None:
     async with rig(tmp_path, FLOOR - 100) as r:
         use_the_rig_client(monkeypatch, r)
+        elapsed = [1000.0]  # the lookup's own cache clock
+        monkeypatch.setattr(details_module, "monotonic", lambda: elapsed[0])
         await run_cycles(monkeypatch, r, 2, nothing)
         asked = len(r.provider.paths)
         assert await r.details.read_pull_head(4, "2" * 40) is None
         assert len(r.provider.paths) == asked  # waits under the floor, as the docs say
-        r.clock.advance(RESET_IN + 5)  # a fresh hour: the same lookup reads again
+        r.clock.advance(RESET_IN + 5)  # a fresh hour, and the cache entry has aged out:
+        elapsed[0] += details_module.PULL_HEAD_CACHE_SECONDS + 1
         r.provider.remaining = 5000
-        assert await r.details.read_pull_head(4, "3" * 40) == "1" * 40
+        # the very lookup that waited reads now
+        assert await r.details.read_pull_head(4, "2" * 40) == "1" * 40
         assert len(r.provider.paths) == asked + 1
 
 
@@ -339,14 +346,17 @@ async def test_the_gate_confirm_reads_down_to_the_reserve_then_fails_closed(
         assert r.budget.holding()
         r.details.ci_workflow = "ci"
         snapshot = await r.ledger._store.read_merge_gate(REPO, 4)  # pyright: ignore[reportPrivateUsage]
+        # Exactly the reserve is still allowed: it gets past the gate to the evidence reads
+        # (the detail fixture serves no CI workflow, so the confirmation itself comes back empty).
+        r.provider.remaining = r.budget.remaining = FLOOR // 4
         asked = len(r.provider.paths)
-        with suppress(AssertionError):  # the detail fixture has no route for the CI workflow
-            await r.details.confirm_gate(snapshot)
-        assert len(r.provider.paths) > asked  # under the floor, over the reserve: it reads
+        await r.details.confirm_gate(snapshot)
+        assert "/actions/workflows/ci/runs" in r.provider.paths[asked:]
+        # One request below it, the gate fails closed and nothing more is spent.
+        r.provider.remaining = r.budget.remaining = FLOOR // 4 - 1
         asked = len(r.provider.paths)
-        r.budget.remaining = FLOOR // 4 - 1
-        assert await r.details.confirm_gate(snapshot) is None  # fails closed
-        assert len(r.provider.paths) == asked  # and spends nothing more
+        assert await r.details.confirm_gate(snapshot) is None
+        assert len(r.provider.paths) == asked
 
 
 async def test_the_hold_ends_at_the_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
