@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 
@@ -51,6 +52,13 @@ async def while_progressing[T](waited: Awaitable[T], progress: Callable[[], obje
             task.cancel()
 
 
+async def _ended(*tasks: asyncio.Task[Any]) -> None:
+    """Cancel ``tasks`` and wait, for at most one guard, for them to finish."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks, timeout=HANG_GUARD)
+
+
 async def start_daemon(daemon: Daemon) -> tuple[asyncio.Task[None], int]:
     """Run ``daemon`` and return its task and port once it listens.
 
@@ -69,19 +77,23 @@ async def start_daemon(daemon: Daemon) -> tuple[asyncio.Task[None], int]:
             pytest.fail(f"the daemon was not listening within {HANG_GUARD:g} s")
         return task, started.result()
     except BaseException:
-        task.cancel()
-        started.cancel()
-        await asyncio.gather(task, started, return_exceptions=True)
+        await _ended(task, started)
         raise
 
 
 async def stop_daemon(daemon: Daemon, task: asyncio.Task[None]) -> None:
-    """Ask ``daemon`` to stop and wait for its run to end; a run that raised raises here."""
+    """Ask ``daemon`` to stop and wait for its run to end; a run that raised raises here.
+
+    The run's own exception, a ``TimeoutError`` included, reaches the test unchanged; only a
+    run that is still going after a whole guard is reported as a hang.
+    """
     daemon.stop()
     try:
-        async with hang_guard():
-            await asyncio.shield(task)
-    except TimeoutError:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        done, _ = await asyncio.wait({task}, timeout=HANG_GUARD)
+    except asyncio.CancelledError:  # the test was canceled: end the run before leaving
+        await _ended(task)
+        raise
+    if not done:
+        await _ended(task)
         pytest.fail(f"the daemon did not stop within {HANG_GUARD:g} s")
+    task.result()

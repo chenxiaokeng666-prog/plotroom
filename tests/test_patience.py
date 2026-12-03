@@ -83,3 +83,33 @@ async def test_a_wait_that_stops_progressing_fails_after_one_guard() -> None:
     waiting = asyncio.create_task(while_progressing(asyncio.Event().wait(), lambda: 0))
     with pytest.raises(pytest.fail.Exception, match="no progress"):
         await waiting
+
+
+async def test_a_timeout_the_daemon_raises_is_not_reported_as_a_hang(tmp_path: Path) -> None:
+    async def fail() -> None:
+        raise TimeoutError("the daemon's own deadline")
+
+    task = asyncio.create_task(fail())
+    with pytest.raises(TimeoutError, match="own deadline"):
+        await stop_daemon(Daemon(make_config(tmp_path)), task)
+
+
+async def test_a_test_canceled_during_shutdown_ends_the_run_before_leaving(
+    tmp_path: Path,
+) -> None:
+    ended = asyncio.Event()
+
+    async def run() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    task = asyncio.create_task(run())
+    stopping = asyncio.create_task(stop_daemon(Daemon(make_config(tmp_path)), task))
+    await asyncio.sleep(0)  # let it start waiting
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert ended.is_set()
+    assert task.cancelled()

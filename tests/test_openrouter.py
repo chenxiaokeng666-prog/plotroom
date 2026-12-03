@@ -424,7 +424,11 @@ async def test_a_key_read_that_never_answers_is_abandoned_at_the_timeout(tmp_pat
     async def registered() -> list[tuple[str, float, str]]:
         return [("trial", 5, binding.reservation)]
 
+    entered = False
+
     async def never(_: httpx.Request) -> httpx.Response:
+        nonlocal entered
+        entered = True
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
 
@@ -439,6 +443,7 @@ async def test_a_key_read_that_never_answers_is_abandoned_at_the_timeout(tmp_pat
     )
     async with hang_guard():
         assert await meter.observations() == ()
+    assert entered, "the key read was never made"
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
