@@ -33,8 +33,9 @@ check of that name leaves every later head BLOCKED. The rule here:
          every line GitHub counts for the file and leaves the final newline alone. `uv.lock` and
          `pyproject.toml` are deliberately left out (the uv ecosystem is disabled here, and a lock
          or specifier change cannot be proved version-only from a patch), so they, digest-pinned
-         images, and any commit by anyone else (an `update-behind` merge of `main` included) fall
-         back to needing Kody. The pass prints `ok (accepted as a Dependabot version bump)`.
+         images, and any commit by anyone else (a merge of `main` included; `update-behind` asks
+         Dependabot to rebase instead) fall back to needing Kody. The pass prints
+         `ok (accepted as a Dependabot version bump)`.
 
 One GraphQL query reads the PR, its commits and their Kody runs. The changed files come from the
 REST file lists, and the diff at a reviewed commit from the compare endpoint. It uses only the
