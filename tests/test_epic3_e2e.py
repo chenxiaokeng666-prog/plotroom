@@ -16,6 +16,7 @@ import pytest
 from conftest import write_config
 from drain_standin import DrainStandIn
 from fakes import FixedClock
+from patience import start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
@@ -47,10 +48,8 @@ class LocalPlotroom:
     @asynccontextmanager
     async def serve(self) -> AsyncGenerator[tuple[Endpoint, Ledger]]:
         daemon = Daemon(load_config(self.config, {}), clock=FixedClock())
-        serving = asyncio.create_task(daemon.run())
+        serving, port = await start_daemon(daemon)
         try:
-            async with asyncio.timeout(10):
-                port = await daemon.wait_started()
             yield (
                 Endpoint(
                     f"http://127.0.0.1:{port}/mcp",
@@ -63,9 +62,7 @@ class LocalPlotroom:
                 daemon.ledgers["demo"],
             )
         finally:
-            daemon.stop()
-            async with asyncio.timeout(10):
-                await serving
+            await stop_daemon(daemon, serving)
 
 
 @pytest.fixture

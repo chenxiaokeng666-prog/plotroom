@@ -17,6 +17,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from conftest import authenticated_client, child_env, start_plotroom, tool_json, write_config
 from fakes import FixedClock
+from patience import start_daemon, stop_daemon
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import load_config
@@ -261,12 +262,10 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(GitHubPoller, "run", park_polling)
-    serving = asyncio.create_task(daemon.run())
+    serving, port = await start_daemon(daemon)
     released = asyncio.Event()
     captured = asyncio.Event()
     try:
-        async with asyncio.timeout(10):
-            port = await daemon.wait_started()
         ledger = daemon.ledgers["demo"]
         current_rows = [] if first_empty else [pull()]
         status = 200
@@ -358,9 +357,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
             assert recovered["open_prs"] == (1 if first_empty else 0)
     finally:
         released.set()
-        daemon.stop()
-        async with asyncio.timeout(10):
-            await serving
+        await stop_daemon(daemon, serving)
 
 
 async def test_snapshot_can_read_while_canceled_poll_is_queued(tmp_path: Path) -> None:
