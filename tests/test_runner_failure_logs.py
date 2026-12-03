@@ -256,11 +256,11 @@ async def test_the_kept_log_says_which_lines_are_missing(monkeypatch: pytest.Mon
     full = LONG.splitlines()
     kept = log["text"].splitlines()
     marks = [i for i, line in enumerate(kept) if "##[plotroom]lines " in line]
-    assert len(marks) == 2
+    assert len(marks) == 3  # before the step, between its opening line and the window, the tail
     for mark in marks:
         first, last = kept[mark].split("lines ")[1].split(" of ")[0].split("-")
         # What comes right before and after the gap are the full log's lines on either side of it.
-        assert kept[mark - 1] == full[int(first) - 2]
+        assert mark == 0 or kept[mark - 1] == full[int(first) - 2]
         assert kept[mark + 1] == full[int(last)]
     # Everything outside the gaps is the full log, line for line.
     held = [line for line in kept if "##[plotroom]lines " not in line]
@@ -289,7 +289,7 @@ async def test_ci_log_pages_the_windowed_log_at_the_failure(
     everything = [line for one in pages for line in one["lines"]]
     assert "receipt 3 fails when the totals differ" in everything[start["failure_offset"]]
     assert "Run npx playwright test" in everything[start["step_offset"]]
-    assert sum("##[plotroom]lines " in line for line in everything) == 2
+    assert sum("##[plotroom]lines " in line for line in everything) == 3
 
 
 async def test_a_failure_inside_the_tail_is_kept_as_it_always_was(
@@ -366,7 +366,7 @@ def test_the_window_holds_the_log_from_the_first_failure_of_the_step_that_failed
         "echo mentions an error but is the script",
         "##[endgroup]",
         *(f"passing {i}" for i in range(300)),
-        "✘ the spec that fails first",
+        "\u2718  9 [chromium] \u203a a.spec.ts:2:1 \u203a the spec that fails first (9ms)",
         *(f"detail {i}" for i in range(300)),
         "##[error]Process completed with exit code 1.",
         "Post job cleanup.",
@@ -377,7 +377,7 @@ def test_the_window_holds_the_log_from_the_first_failure_of_the_step_that_failed
     kept = keeper.result().decode().split("\n", 1)[1]
     lines, failure = failing(kept)
     assert failure.step == "Run second"
-    assert lines[failure.line] == "✘ the spec that fails first"
+    assert "the spec that fails first" in lines[failure.line]
     assert len(kept) <= 3000
     assert "FAIL allowed to fail" not in kept
 
@@ -428,3 +428,78 @@ def test_a_plain_steps_progress_line_that_reports_an_error_is_still_found() -> N
     )
     lines, failure = failing(log)
     assert lines[failure.line] == "[3/9] error: unknown type name 'foo'"
+
+
+def test_a_plain_steps_check_mark_summary_does_not_outrank_its_own_error_line() -> None:
+    # eslint ends with a heavy-X summary; the first error line is the lint error above it.
+    log = "\n".join(
+        [
+            "2026-12-03T14:00:00.0000000Z ##[group]Run npx eslint .",
+            "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+            "2026-12-03T14:00:01.0000000Z /src/a.js",
+            "2026-12-03T14:00:01.0000001Z   1:5  error  'x' is defined but never used  no-unused-vars",
+            "2026-12-03T14:00:02.0000000Z ✖ 1 problem (1 error, 0 warnings)",
+            "2026-12-03T14:00:03.0000000Z ##[error]Process completed with exit code 1.",
+            "2026-12-03T14:00:04.0000000Z Post job cleanup.",
+        ]
+    )
+    lines, failure = failing(log)
+    assert lines[failure.line].startswith("1:5  error")
+    assert log_excerpt(log).splitlines()[0].startswith("1:5  error")
+
+
+def test_tap_todo_and_skip_directives_and_skipped_specs_are_not_failures() -> None:
+    log = "\n".join(
+        [
+            "2026-12-03T14:00:00.0000000Z ##[group]Run node --test",
+            "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+            "2026-12-03T14:00:01.0000000Z not ok 2 - retries after an error # TODO not built yet",
+            "2026-12-03T14:00:01.0000001Z ok 3 - fails over # SKIP",
+            "2026-12-03T14:00:01.0000002Z -  4 [chromium] \u203a a.spec.ts:3:1 \u203a error pages",
+            "2026-12-03T14:00:01.0000003Z \u2139 fail 0",
+            "2026-12-03T14:00:02.0000000Z fatal: disk full",
+            "2026-12-03T14:00:03.0000000Z ##[error]Process completed with exit code 1.",
+            "2026-12-03T14:00:04.0000000Z Post job cleanup.",
+        ]
+    )
+    lines, failure = failing(log)
+    assert lines[failure.line] == "fatal: disk full"
+    assert failure.tests == ()
+
+
+def test_a_node_info_count_of_failures_is_not_a_passing_line() -> None:
+    log = "\n".join(
+        [
+            "2026-12-03T14:00:00.0000000Z ##[group]Run node --test",
+            "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+            "2026-12-03T14:00:01.0000000Z \u2139 tests 9",
+            "2026-12-03T14:00:01.0000001Z \u2139 fail 2",
+            "2026-12-03T14:00:03.0000000Z ##[error]Process completed with exit code 1.",
+            "2026-12-03T14:00:04.0000000Z Post job cleanup.",
+        ]
+    )
+    lines, failure = failing(log)
+    assert lines[failure.line] == "\u2139 fail 2"
+
+
+def test_a_huge_step_header_and_a_wide_first_failure_line_stay_within_the_budget() -> None:
+    def stamp(i: int, text: str) -> str:
+        return f"2026-12-03T14:00:{i // 1000:02d}.{i % 1000:03d}0000Z {text}"
+
+    body = [
+        "##[group]Run " + "echo long; " * 400,
+        "##[endgroup]",
+        "error: " + "{" * 5000,  # wider than the window: anchors nothing
+        *(f"passing {n}" for n in range(300)),
+        "\u2718  9 [chromium] \u203a a.spec.ts:2:1 \u203a the spec that fails first (9ms)",
+        *(f"detail {n}" for n in range(600)),
+        "##[error]Process completed with exit code 1.",
+        "Post job cleanup.",
+    ]
+    text = "\n".join(stamp(i, line) for i, line in enumerate(body)) + "\n"
+    keeper = LogKeeper(6000, window=1000)
+    keeper.feed(text.encode())
+    kept = keeper.result()
+    assert len(kept) <= 6001
+    lines, failure = failing(kept.decode().split("\n", 1)[1])
+    assert "the spec that fails first" in lines[failure.line]

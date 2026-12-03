@@ -50,11 +50,12 @@ Pass `at="failure"` to start the page at the first error line, or `at="step"` at
 step; every page also gives `step_offset` and `failure_offset` to page from there.
 
 *How much of a job log is kept:* at most 256 KiB, read from one download. A log that fits is kept
-whole. A longer one keeps its last lines and, when the failing step's first error line is further
-back than that, also the step's opening line and about 64 KiB of the log from that first error
-line, with the tail shortened to fit. Where lines were left out, the log itself says so with a
-line such as `##[plotroom]lines 9-118 of the job log are not kept`, which gives the full log's own
-line numbers. `total_lines`, `step_offset`, `failure_offset` and every other offset count the
+whole. A longer one keeps its last lines and, when the failing step's first failure-looking line
+(a test runner's own mark of a failed test, else the first line with an error word that does not
+report a passing test) is further back than that, also the step's opening line and about 64 KiB of
+the log from that line, with the tail shortened to fit. Where lines were left out, the log itself
+says so with a line such as `##[plotroom]lines 9-118 of the job log are not kept`, which gives the
+full log's own line numbers (counting lines that end in a newline). `total_lines`, `step_offset`, `failure_offset` and every other offset count the
 lines that were kept, so a page that starts at `failure_offset` shows the first failure and the
 lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was
 left out.

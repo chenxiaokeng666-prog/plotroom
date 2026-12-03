@@ -28,7 +28,7 @@ _ERROR_LINE = re.compile(
     r"|^E {2,}\S)"
 )
 _NO_ERROR = re.compile(
-    r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b|\b(?:fail|failures?) 0\b"
+    r"(?i)\b0 (errors?|failed|failures?)\b|\bno (errors?|failures?)\b|\b(?:fail|failures?) 0\s*$"
 )
 # A line that reports a test passing says nothing of a failure, whatever its test id spells:
 # pytest -v ("tests/errors/test_x.py::test_y[error-case] PASSED  [ 25%]", or xdist's
@@ -43,7 +43,9 @@ _PASSING = re.compile(
     r"|^\S+\.py\s+[.sxX]+\s+\[\s*\d+%\]\s*$"
     r"|^--- (?:PASS|SKIP)\b|^=== RUN\b"
     r"|^(?:[\u2714\u2713\ufe63\u25b6]|ok \d+(?: - |$)|# Subtest:)"
-    r"|^\u2139 (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b"
+    r"|^\u2139 (?:tests|suites|pass|skipped|todo|duration_ms)\b"
+    r"|^not ok \d+ - .*# (?:SKIP|TODO)\b"
+    r"|^- +\d+ (?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a "
     r"|^\[\d+/\d+\] (?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a "
 )
 # What a test runner prints about a failure, read by structure as pytest's sections are. node:test's
@@ -55,14 +57,20 @@ _PASSING = re.compile(
 _NODE_DETAILS = re.compile(r"^\u2716 failing tests:$")
 _NODE_FAILED = re.compile(r"^\u2716 (\S.*?)(?: \(\d[\d.]*m?s\))?$")
 _NODE_AT = re.compile(r"^test at (\S+)$")
-_TAP_FAILED = re.compile(r"^not ok \d+ - (.+?)(?: # .*)?$")
+_TAP_FAILED = re.compile(r"^not ok \d+ - (?!.*# (?:SKIP|TODO)\b)(.+?)(?: # .*)?$")
 _TAP_ERROR = re.compile(r"^error: ")
 _TAP_END = re.compile(r"^(?:ok|not ok) \d+\b|^# Subtest:|^\.\.\.$")
 _TAP_TYPE = re.compile(r"^type: '(\w+)'")
 _PLAYWRIGHT_BLOCK = re.compile(
     r"^\d+\) ((?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a .+?)(?: \u2500+)?$"
 )
-_RUNNER_FAILED = re.compile(r"^(?:\u2716|\u2718)\s+\S")
+# A failed test as a runner marks it while it runs: node:test's "✖ name (1.2ms)" and the list
+# reporter's "✘  4 [project] > file:line:col > title". Another tool's "✖ 1 problem (1 error)"
+# summary is not one.
+_RUNNER_FAILED = re.compile(
+    r"^(?:\u2716 .+ \(\d[\d.]*m?s\)$"
+    r"|\u2718\s+\d+\s+(?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a )"
+)
 _EXIT_STATUS = re.compile(r"^(?:##\[error\])?Process completed with exit code -?\d+\.?$")
 _PYTEST_SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
 _PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")

@@ -28,6 +28,7 @@ lines of the full log went missing.
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -48,7 +49,14 @@ _ANY_MARK = b"##["
 _CLEANUP = b"Post job cleanup."
 # What a test runner's failure mark holds, as bytes: the heavy and the ballot X, the single right
 # angle quote of Playwright's titles, and TAP's "not ok". Only a line with one is read for a mark.
-_MARKER_BYTES = (b"\xe2\x9c\x96", b"\xe2\x9c\x98", b"\xe2\x80\xba", b"not ok ")
+_MARKER_BYTES = re.compile(rb"\xe2\x9c[\x96\x98]|\xe2\x80\xba|not ok ")
+# What a line must hold to be read as a failure at all (a superset of ``is_failure_line``): a
+# failure word, a pytest "E" line or a runner's mark. Most lines hold none, and are not decoded.
+_LOOKS_FAILED = re.compile(
+    rb"(?i)error|fail|fatal|exception|traceback|panic|(?-i:E {2})|\xe2\x9c[\x96\x98]|\xe2\x80\xba"
+    rb"|not ok "
+)
+HEADER_WIDTH = 512  # the opening line of a step is kept to this many bytes
 
 
 @dataclass
@@ -70,11 +78,11 @@ class _Step:
         self.full = False
 
     def add(self, no: int, raw: bytes, limit: int) -> None:
+        if self.size + len(raw) > limit:
+            self.full = bool(self.lines)  # a first line wider than the window anchors nothing
+            return
         if not self.lines:
             self.first_no = no
-        if self.size + len(raw) > limit:
-            self.full = True
-            return
         self.lines.append(raw)
         self.size += len(raw)
 
@@ -124,7 +132,7 @@ class LogKeeper:
         step = self._failing_before_tail()
         if step is None:
             return b"\n" + b"".join(raw for _, raw in self._tail)
-        budget = self.keep - step.size - len(step.header or b"") - 2 * MARKER_RESERVE
+        budget = self.keep - step.size - len(step.header or b"") - 3 * MARKER_RESERVE
         tail = list(self._tail)
         size = sum(len(raw) for _, raw in tail)
         while tail and size > budget:
@@ -133,6 +141,7 @@ class LogKeeper:
         kept = step.lines[: max(0, min(len(step.lines), first_tail - step.first_no))]
         out = [b"\n"]
         if step.header is not None:
+            out.extend(self._gap(1, step.header_no - 1))
             out.append(step.header)
         out.extend(self._gap(step.header_no + 1, step.first_no - 1))
         out.extend(kept)
@@ -171,15 +180,16 @@ class LogKeeper:
         # Reading a line costs more than keeping it, so only the lines that can matter are read:
         # step marks, and the lines of a step's output until one looks like a failure.
         output = not step.in_header
-        marks = output and not step.marked and any(mark in raw for mark in _MARKER_BYTES)
-        if _ANY_MARK in raw or _CLEANUP in raw or (output and not step.lines) or marks:
+        marks = output and not step.marked and _MARKER_BYTES.search(raw) is not None
+        looks = output and not step.lines and _LOOKS_FAILED.search(raw) is not None
+        if _ANY_MARK in raw or _CLEANUP in raw or looks or marks:
             text = line_text(raw.decode("utf-8", errors="replace"))
         if text is not None:
             if is_cleanup(text):
                 self._cleanup = True
                 return
             if is_step_start(text):
-                self._step = _Step(raw, no)
+                self._step = _Step(raw[:HEADER_WIDTH].rstrip(b"\r\n") + b"\n", no)
                 return
             if step.in_header:
                 if is_group_end(text):
