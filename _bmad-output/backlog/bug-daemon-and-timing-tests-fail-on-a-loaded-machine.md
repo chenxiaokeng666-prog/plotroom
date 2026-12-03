@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "329"
 remote: "https://github.com/mgd43b/plotroom/issues/329"
-tracker_status: open
+tracker_status: done
 ---
 
 # Daemon and timing tests fail on a loaded machine
@@ -71,3 +71,4 @@ Wall-clock deadlines and sleeps sized for an idle machine: daemon start-up and s
 ## Notes
 
 - Decision: 2026-12-02, filed on mgd43b's go-ahead: "Yes, file it".
+- Done: 2026-12-03, built in https://github.com/mgd43b/plotroom/pull/335. Verified under a controlled load (the test process frozen for most of every 160 ms): the affected files (185 tests) passed in three concurrent runs at about 8x and at about 16x slowdown, where the old code failed 2 and 5; the whole suite (2,309 tests) passed in two concurrent runs at about 8x on the final commit. Remaining fixed budgets that never failed are listed in the PR. Issue #329 closed.
