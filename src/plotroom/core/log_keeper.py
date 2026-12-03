@@ -40,6 +40,7 @@ from plotroom.core.job_failure import (
     is_runner_marker,
     is_step_start,
     line_text,
+    tap_excused,
 )
 
 WINDOW_CHARS = 64 * 1024
@@ -56,6 +57,7 @@ _LOOKS_FAILED = re.compile(
     rb"(?i)error|fail|fatal|exception|traceback|panic|(?-i:E {2})|\xe2\x9c[\x96\x98]|\xe2\x80\xba"
     rb"|not ok "
 )
+_DIRECTIVE = re.compile(rb"# (?:SKIP|TODO)\b")
 HEADER_WIDTH = 512  # the opening line of a step is kept to this many bytes
 
 
@@ -71,6 +73,7 @@ class _Step:
     size: int = 0
     full: bool = False
     marked: bool = False  # the window starts at a test runner's mark of a failed test
+    tap: int = 0  # where the step is in a TAP result a SKIP or TODO directive excuses
 
     def restart(self) -> None:
         self.lines = []
@@ -101,6 +104,7 @@ class LogKeeper:
         self._dropped = False  # a line has gone from the front of the tail
         self._step = _Step(None, 0, in_header=False)
         self._failing: _Step | None = None  # the step that holds the last error before cleanup
+        self._failing_error: tuple[int, bytes] | None = None  # that error's line number and text
         self._cleanup = False
 
     def feed(self, chunk: bytes) -> None:
@@ -129,23 +133,38 @@ class LogKeeper:
             self._pending.clear()
         if not self._dropped:
             return b"".join(raw for _, raw in self._tail)
+        # What is returned is always shorter than the log, so a reader can tell it was cut.
+        room = min(self.keep, self.total - 2)
         step = self._failing_before_tail()
         if step is None:
-            return b"\n" + b"".join(raw for _, raw in self._tail)
-        budget = self.keep - step.size - len(step.header or b"") - 3 * MARKER_RESERVE
+            tail = list(self._tail)
+            size = sum(len(raw) for _, raw in tail)
+            while tail and size > room:
+                size -= len(tail.pop(0)[1])
+            return b"\n" + b"".join(raw for _, raw in tail)
+        pinned = self._failing_error
+        reserve = 4 * MARKER_RESERVE + HEADER_WIDTH
+        budget = room - step.size - len(step.header or b"") - reserve
         tail = list(self._tail)
         size = sum(len(raw) for _, raw in tail)
         while tail and size > budget:
             size -= len(tail.pop(0)[1])
         first_tail = tail[0][0] if tail else self._line_no + 1
         kept = step.lines[: max(0, min(len(step.lines), first_tail - step.first_no))]
+        window_end = step.first_no + len(kept)
         out = [b"\n"]
         if step.header is not None:
             out.extend(self._gap(1, step.header_no - 1))
             out.append(step.header)
         out.extend(self._gap(step.header_no + 1, step.first_no - 1))
         out.extend(kept)
-        out.extend(self._gap(step.first_no + len(kept), first_tail - 1))
+        if pinned is not None and window_end <= pinned[0] < first_tail:
+            # The step's own error line fell in the gap; the reader needs it to find the step.
+            out.extend(self._gap(window_end, pinned[0] - 1))
+            out.append(pinned[1])
+            out.extend(self._gap(pinned[0] + 1, first_tail - 1))
+        else:
+            out.extend(self._gap(window_end, first_tail - 1))
         out.extend(raw for _, raw in tail)
         return b"".join(out)
 
@@ -182,6 +201,7 @@ class LogKeeper:
         output = not step.in_header
         marks = output and not step.marked and _MARKER_BYTES.search(raw) is not None
         looks = output and not step.lines and _LOOKS_FAILED.search(raw) is not None
+        looks = looks or step.tap > 0 or _DIRECTIVE.search(raw) is not None
         if _ANY_MARK in raw or _CLEANUP in raw or looks or marks:
             text = line_text(raw.decode("utf-8", errors="replace"))
         if text is not None:
@@ -200,14 +220,16 @@ class LogKeeper:
                 step.in_header = False
             if is_error_mark(text):
                 self._failing = step
-            if marks and is_runner_marker(text):
+                self._failing_error = (no, raw[:HEADER_WIDTH].rstrip(b"\r\n") + b"\n")
+            step.tap, excused = tap_excused(step.tap, text)
+            if marks and not excused and is_runner_marker(text):
                 # A runner's own mark outranks what an earlier line merely looked like (a
                 # server's "error" noise before the tests), as it does when the log is read.
                 step.marked = True
                 step.restart()
                 step.add(no, raw, self.window)
                 return
-            if not step.lines and not step.full and is_failure_line(text):
+            if not excused and not step.lines and not step.full and is_failure_line(text):
                 step.add(no, raw, self.window)
                 return
         if step.lines and not step.full:

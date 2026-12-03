@@ -503,3 +503,104 @@ def test_a_huge_step_header_and_a_wide_first_failure_line_stay_within_the_budget
     assert len(kept) <= 6001
     lines, failure = failing(kept.decode().split("\n", 1)[1])
     assert "the spec that fails first" in lines[failure.line]
+
+
+def test_a_log_cut_before_its_blocks_lists_every_spec_the_list_reporter_marked() -> None:
+    lines = PLAYWRIGHT["list"].splitlines()
+    first_block = next(i for i, line in enumerate(lines) if FIRST_FAILURE in line)
+    second_block = next(i for i, line in enumerate(lines) if " 2) [chromium]" in line)
+    cut = "\n".join(lines[:first_block] + lines[second_block:])
+    found_lines, failure = failing(cut)
+    assert "opens the order history" in found_lines[failure.line]
+    # In log order, without the reporter's duration, each once even where a block repeats it.
+    assert failure.tests == (
+        "[chromium] › tests/shop.spec.js:16:3 › shop › opens the order history",
+        "[chromium] › tests/shop.spec.js:20:3 › shop › shows the total",
+    )
+
+
+def test_failing_test_ids_are_capped_without_reading_every_line_for_them() -> None:
+    lines = [
+        "2026-12-03T14:00:00.0000000Z ##[group]Run pytest",
+        "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+    ]
+    lines += [
+        f"2026-12-03T14:00:01.0000000Z FAILED tests/test_x.py::test_{i} - boom" for i in range(5000)
+    ]
+    lines += ["2026-12-03T14:00:02.0000000Z ##[error]Process completed with exit code 1."]
+    failure = locate_failure("\n".join(lines))
+    assert failure is not None
+    assert len(failure.tests) == 20
+    assert failure.tests[0] == "tests/test_x.py::test_0"
+
+
+def test_the_yaml_block_of_a_todo_test_is_not_a_failure() -> None:
+    log = "\n".join(
+        [
+            "2026-12-03T14:00:00.0000000Z ##[group]Run node --test",
+            "2026-12-03T14:00:00.0000001Z ##[endgroup]",
+            "2026-12-03T14:00:01.0000000Z not ok 2 - not built yet # TODO",
+            "2026-12-03T14:00:01.0000001Z   ---",
+            "2026-12-03T14:00:01.0000002Z   error: 'expected 1 to equal 2'",
+            "2026-12-03T14:00:01.0000003Z   ...",
+            "2026-12-03T14:00:02.0000000Z fatal: disk full",
+            "2026-12-03T14:00:03.0000000Z ##[error]Process completed with exit code 1.",
+            "2026-12-03T14:00:04.0000000Z Post job cleanup.",
+        ]
+    )
+    lines, failure = failing(log)
+    assert lines[failure.line] == "fatal: disk full"
+    # A long log is kept from that line, not from the excused block.
+    long_log = log.replace(
+        "fatal: disk full",
+        "\n".join(f"padding {i}" for i in range(400))
+        + "\n"
+        + "2026-12-03T14:00:02.0000000Z fatal: disk full",
+    )
+    keeper = LogKeeper(3000, window=800)
+    keeper.feed((long_log + "\n").encode())
+    kept = keeper.result().decode().split("\n", 1)[1]
+    kept_lines, kept_failure = failing(kept)
+    assert kept_lines[kept_failure.line] == "fatal: disk full"
+
+
+def test_the_failing_steps_error_line_is_kept_when_the_cleanup_that_follows_is_long() -> None:
+    def stamp(i: int, text: str) -> str:
+        return f"2026-12-03T14:00:{i // 1000:02d}.{i % 1000:03d}0000Z {text}"
+
+    body = [
+        "##[group]Run npx playwright test",
+        "##[endgroup]",
+        "✘  1 [chromium] › a.spec.ts:2:1 › the spec that fails first (9ms)",
+        *(f"detail {n}" for n in range(200)),
+        "##[error]Process completed with exit code 1.",
+        "##[group]Run actions/upload-artifact@v4",
+        "##[endgroup]",
+        *(f"uploading {n}" for n in range(800)),
+        "Post job cleanup.",
+        "cleaning up",
+    ]
+    text = "\n".join(stamp(i, line) for i, line in enumerate(body)) + "\n"
+    keeper = LogKeeper(6000, window=1500)
+    keeper.feed(text.encode())
+    kept = keeper.result().decode().split("\n", 1)[1]
+    assert kept.count("##[error]Process completed") == 1
+    lines, failure = failing(kept)
+    assert failure.step == "Run npx playwright test"
+    assert failure.at is not None
+    assert "the spec that fails first" in lines[failure.line]
+
+
+@pytest.mark.parametrize("extra", [b"\n", b"x\n", b"xx\n"])
+def test_a_log_cut_by_one_short_line_is_still_reported_as_cut(extra: bytes) -> None:
+    # The stand-in line for the cut adds a byte; the result must still be shorter than the log.
+    keep = 100
+    body = extra + (b"y" * 49 + b"\n") * 2
+    keeper = LogKeeper(keep)
+    for start in range(0, len(body), 7):
+        keeper.feed(body[start : start + 7])
+    kept = keeper.result()
+    if len(body) > keep:
+        assert len(kept) < len(body)
+    else:
+        assert kept == body

@@ -58,6 +58,8 @@ _NODE_DETAILS = re.compile(r"^\u2716 failing tests:$")
 _NODE_FAILED = re.compile(r"^\u2716 (\S.*?)(?: \(\d[\d.]*m?s\))?$")
 _NODE_AT = re.compile(r"^test at (\S+)$")
 _TAP_FAILED = re.compile(r"^not ok \d+ - (?!.*# (?:SKIP|TODO)\b)(.+?)(?: # .*)?$")
+# "not ok 2 - x # TODO" and "# SKIP" are not failures, and neither is the YAML block that follows
+_TAP_DIRECTED = re.compile(r"^(?:not )?ok \d+ - .*# (?:SKIP|TODO)\b")
 _TAP_ERROR = re.compile(r"^error: ")
 _TAP_END = re.compile(r"^(?:ok|not ok) \d+\b|^# Subtest:|^\.\.\.$")
 _TAP_TYPE = re.compile(r"^type: '(\w+)'")
@@ -67,6 +69,9 @@ _PLAYWRIGHT_BLOCK = re.compile(
 # A failed test as a runner marks it while it runs: node:test's "✖ name (1.2ms)" and the list
 # reporter's "✘  4 [project] > file:line:col > title". Another tool's "✖ 1 problem (1 error)"
 # summary is not one.
+_PLAYWRIGHT_MARK = re.compile(
+    r"^\u2718\s+\d+\s+((?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a .+?)(?: \(\d[\d.]*m?s\))?$"
+)
 _RUNNER_FAILED = re.compile(
     r"^(?:\u2716 .+ \(\d[\d.]*m?s\)$"
     r"|\u2718\s+\d+\s+(?:\[[^\]]+\] \u203a )?\S+:\d+:\d+ \u203a )"
@@ -149,6 +154,24 @@ def is_runner_marker(text: str) -> bool:
     )
 
 
+def tap_excused(state: int, text: str) -> tuple[int, bool]:
+    """Walk a log's TAP results: whether a line belongs to a SKIP or TODO result and its YAML block.
+
+    ``state`` is 0 outside such a result, 1 right after its line (a YAML block may follow) and 2
+    inside the block. Returns the new state and whether this line is excused.
+    """
+    if state == 2:
+        if text == "...":
+            return 0, True
+        if not _TAP_END.match(text):
+            return 2, True
+    elif state == 1 and text == "---":
+        return 2, True
+    if _TAP_DIRECTED.match(text):
+        return 1, True
+    return 0, False
+
+
 def is_failure_line(text: str) -> bool:
     """Whether a line of a step's output could be where the step first shows it failed.
 
@@ -193,10 +216,12 @@ def _runner_failure(texts: list[str], first: int, stop: int) -> int | None:
     return next((i for i in range(first, stop + 1) if _RUNNER_FAILED.match(texts[i])), None)
 
 
-def _runner_tests(texts: list[str], first: int, stop: int) -> list[str]:
-    """The failed tests a runner's report names: its file and title, as it prints them."""
+def _runner_tests(texts: list[str], first: int, stop: int, limit: int) -> list[str]:
+    """Up to ``limit`` failed tests a runner's report names: file and title, as it prints them."""
     found: list[str] = []
     for i in range(first, stop + 1):
+        if len(found) >= limit:
+            break
         text = texts[i]
         if _NODE_DETAILS.match(text):
             where = ""
@@ -208,6 +233,8 @@ def _runner_tests(texts: list[str], first: int, stop: int) -> list[str]:
                     where = ""
         elif (block := _PLAYWRIGHT_BLOCK.match(text)) is not None:
             found.append(block.group(1))
+        elif (marked := _PLAYWRIGHT_MARK.match(text)) is not None:
+            found.append(marked.group(1))  # a log cut before its blocks still has these
         elif (tap := _TAP_FAILED.match(text)) is not None:
             for j in range(i + 1, min(i + TAP_BLOCK_LINES, stop + 1)):
                 if (kind := _TAP_TYPE.match(texts[j])) is not None:
@@ -216,7 +243,8 @@ def _runner_tests(texts: list[str], first: int, stop: int) -> list[str]:
                     break
                 if _TAP_END.match(texts[j]):
                     break
-    return found
+    unique = list(dict.fromkeys(found))
+    return unique[:limit]
 
 
 def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | None) -> int | None:
@@ -244,8 +272,10 @@ def _first_failure_line(texts: list[str], first: int, stop: int, marker: int | N
                     return i
     if (reported := _runner_failure(texts, first, stop)) is not None:
         return reported
+    tap = 0
     for i in range(first, stop + 1):
-        if is_failure_line(texts[i]):
+        tap, excused = tap_excused(tap, texts[i])
+        if not excused and is_failure_line(texts[i]):
             return i
     if marker is None:
         return None
@@ -316,10 +346,14 @@ def locate_failure(text: str) -> Failure | None:
         step = texts[step_line].removeprefix("##[group]")[:STEP_WIDTH]
     tests: list[str] = []
     for i in range(first, stop + 1):
+        if len(tests) >= MAX_TEST_IDS:
+            break
         for pattern in _TEST_ID:
             if (found := pattern.match(texts[i])) and found.group(1) not in tests:
                 tests.append(found.group(1))
-    tests.extend(name for name in _runner_tests(texts, first, stop) if name not in tests)
+    if len(tests) < MAX_TEST_IDS:
+        named = _runner_tests(texts, first, stop, MAX_TEST_IDS - len(tests))
+        tests.extend(name for name in named if name not in tests)
     # Only the failure mark's own time ranks jobs; a stray error-looking line proves nothing.
     at = cleaned[marker][1] if marker is not None else None
     return Failure(line, end, step, step_line, tuple(tests[:MAX_TEST_IDS]), at)
