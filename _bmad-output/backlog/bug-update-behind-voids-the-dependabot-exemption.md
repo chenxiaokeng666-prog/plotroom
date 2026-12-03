@@ -12,7 +12,7 @@ risk: medium
 severity: P3
 tracker_id: "344"
 remote: "https://github.com/mgd43b/plotroom/issues/344"
-tracker_status: open
+tracker_status: in-progress
 ---
 
 # Updating a behind Dependabot PR voids its merge-gate exemption
