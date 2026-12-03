@@ -330,6 +330,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
                 "available": True,
                 "as_of": format_time(clock.now()),
                 "as_of_is": GITHUB_AS_OF_IS,
+                "age_seconds": 0,
             }
             assert synced["open_prs"] == (0 if first_empty else 1)
 
@@ -340,6 +341,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
                 "available": False,
                 "as_of": synced["github"]["as_of"],
                 "as_of_is": GITHUB_AS_OF_IS,
+                "age_seconds": 0,
                 "error": "GitHub denied access to the configured repository",
             }
             assert failed["open_prs"] == synced["open_prs"]
@@ -353,6 +355,7 @@ async def test_mcp_snapshot_captures_github_health_with_projection(
                 "available": True,
                 "as_of": format_time(clock.now()),
                 "as_of_is": GITHUB_AS_OF_IS,
+                "age_seconds": 0,
             }
             assert recovered["open_prs"] == (1 if first_empty else 0)
     finally:
