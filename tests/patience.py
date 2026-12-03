@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 
 import pytest
 
@@ -25,6 +26,29 @@ HANG_GUARD = 60.0 * float(os.environ.get("PLOTROOM_TEST_PATIENCE", "1"))
 def hang_guard() -> asyncio.Timeout:
     """``async with hang_guard():`` bounds a wait for an event that must come."""
     return asyncio.timeout(HANG_GUARD)
+
+
+async def while_progressing[T](waited: Awaitable[T], progress: Callable[[], object]) -> T:
+    """Wait for ``waited``, failing only when ``progress()`` stands still for a whole guard.
+
+    For a wait that is work, not an event: a poll cycle or a run of judgments through a real
+    ledger takes as much CPU as the machine gives it, so any one budget is wrong for some
+    machine. A hang is the same value of ``progress()`` for ``HANG_GUARD`` seconds; a slow run
+    keeps changing it.
+    """
+    task = asyncio.ensure_future(waited)
+    mark = progress()
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=HANG_GUARD)
+            if done:
+                return task.result()
+            if progress() == mark:
+                pytest.fail(f"no progress for {HANG_GUARD:g} s")
+            mark = progress()
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 async def start_daemon(daemon: Daemon) -> tuple[asyncio.Task[None], int]:

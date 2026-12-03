@@ -18,7 +18,7 @@ import pytest
 
 import test_merge_controller_e2e as e2e
 from fakes import FixedClock
-from patience import hang_guard
+from patience import while_progressing
 from plotroom.adapters import github as github_module
 from plotroom.adapters.github import github_secret_name, repository_client
 from plotroom.adapters.github.details import GitHubDetailPoller
@@ -102,9 +102,14 @@ class Observer:
 
 
 async def finished_in_time(observer: Observer) -> None:
-    """Wait for the cycles asked for; the test clock owns the time, so the wait is only a hang guard."""
-    async with hang_guard():
-        await observer.finished.wait()
+    """Wait for the cycles asked for. The test clock owns the time; the wait is CPU work.
+
+    Each judgment and each request is progress, so only a loop that stops doing either fails.
+    """
+    await while_progressing(
+        observer.finished.wait(),
+        lambda: (len(observer.codes), observer.repository.request_count),
+    )
 
 
 def slow_github(

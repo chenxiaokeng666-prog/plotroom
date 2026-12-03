@@ -19,7 +19,7 @@ from mcp.client.client import Client
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
-from patience import HANG_GUARD, hang_guard, start_daemon, stop_daemon
+from patience import HANG_GUARD, start_daemon, stop_daemon, while_progressing
 from plotroom.adapters.github import GitHubPoller, github_secret_name
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.pr_details import fetch_pull_text
@@ -382,8 +382,7 @@ class Repository:
         finished = asyncio.get_running_loop().create_future()
         self.cycles.put_nowait((finished, expect_commit))
         # The test clock owns evidence age; the wait is for the cycle to end, however slowly.
-        async with hang_guard():
-            await finished
+        await while_progressing(finished, lambda: self.request_count)
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import patience
-from patience import start_daemon, stop_daemon
+from patience import start_daemon, stop_daemon, while_progressing
 from plotroom.app.serve import Daemon
 from test_daemon import make_config
 
@@ -56,3 +56,30 @@ async def test_a_daemon_that_does_not_stop_fails_the_test_and_is_cleaned_up(
     with pytest.raises(pytest.fail.Exception, match="did not stop"):
         await stop_daemon(Daemon(make_config(tmp_path)), task)
     assert task.cancelled()
+
+
+@pytest.mark.usefixtures("short_guard")
+async def test_a_wait_that_keeps_progressing_outlasts_the_guard() -> None:
+    done = asyncio.Event()
+    steps = 0
+
+    async def work() -> None:
+        nonlocal steps
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 5 * patience.HANG_GUARD
+        while loop.time() < end:  # several guards long, and every turn is progress
+            steps += 1
+            await asyncio.sleep(0)
+        done.set()
+
+    worker = asyncio.create_task(work())
+    await while_progressing(done.wait(), lambda: steps)
+    await worker
+    assert done.is_set()
+
+
+@pytest.mark.usefixtures("short_guard")
+async def test_a_wait_that_stops_progressing_fails_after_one_guard() -> None:
+    waiting = asyncio.create_task(while_progressing(asyncio.Event().wait(), lambda: 0))
+    with pytest.raises(pytest.fail.Exception, match="no progress"):
+        await waiting
