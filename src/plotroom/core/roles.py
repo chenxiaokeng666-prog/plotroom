@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -24,6 +25,26 @@ _WORKER = re.compile(r"worker:([a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)")
 class Identity:
     project_id: str
     role: str
+    binding: str | None = None  # a working-directory prefix the token is limited to, when bound
+
+
+def within_binding(binding: str, reported: str | None) -> bool:
+    """Whether the directory a client reported lies inside the token's binding.
+
+    The two are compared by path components after resolving symlinks, so ``/a/b`` admits
+    ``/a/b/c`` and not ``/a/bc``. No report, a relative path or one that cannot be resolved is
+    outside every binding. The client reports its own directory: this guards against mistakes.
+    """
+    if not reported:
+        return False
+    try:
+        directory = Path(reported)
+        if not directory.is_absolute():
+            return False
+        root = Path(binding).resolve().parts
+        return directory.resolve().parts[: len(root)] == root
+    except OSError, ValueError, RuntimeError:
+        return False
 
 
 def role_family(role: str) -> str:

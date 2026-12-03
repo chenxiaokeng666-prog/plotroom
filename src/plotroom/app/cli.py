@@ -100,12 +100,27 @@ def _parser() -> argparse.ArgumentParser:
     issue.add_argument(
         "--role", required=True, help="orchestrator, clerk, worker:<name>, drain, bridge"
     )
+    issue.add_argument(
+        "--bind-dir",
+        type=Path,
+        help="limit the token to calls from a stdio proxy running inside this directory",
+    )
     revoke = token_commands.add_parser("revoke", help="revoke a token by its public ID")
     revoke.add_argument("token_id", help="the public ID returned at issue")
-    for action in (issue, revoke):
+    bind = token_commands.add_parser(
+        "bind", help="limit a token to calls from a stdio proxy running inside a directory"
+    )
+    bind.add_argument("token_id", help="the public ID returned at issue")
+    bind.add_argument("directory", type=Path, help="the directory (symlinks are resolved)")
+    unbind = token_commands.add_parser("unbind", help="remove a token's directory binding")
+    unbind.add_argument("token_id", help="the public ID returned at issue")
+    show = token_commands.add_parser("show", help="list tokens and their bindings as JSON")
+    show.add_argument("token_id", nargs="?", help="show only this token")
+    for action in (issue, revoke, bind, unbind, show):
         action.add_argument(
             "--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)"
         )
+    for action in (issue, revoke):
         action.add_argument(
             "--no-local", action="store_true", help="skip the local credentials file"
         )
@@ -143,12 +158,33 @@ def _token(args: argparse.Namespace) -> int:
             if args.project not in config.projects:
                 raise TokenError("the selected project is not configured")
             try:
-                issued = registry.issue(args.project, args.role, local=not args.no_local)
+                issued = registry.issue(
+                    args.project, args.role, local=not args.no_local, binding=args.bind_dir
+                )
             except ValueError:
                 raise TokenError(
                     "token role must be orchestrator, clerk, worker:<name>, drain or bridge"
                 ) from None
             print(json.dumps({"token_id": issued.token_id, "token": issued.bearer}))
+        elif args.action == "bind":
+            registry.bind(args.token_id, args.directory)
+        elif args.action == "unbind":
+            registry.unbind(args.token_id)
+        elif args.action == "show":
+            shown = registry.show(args.token_id)
+            print(
+                json.dumps(
+                    [
+                        {
+                            "token_id": t.token_id,
+                            "project": t.project,
+                            "role": t.role,
+                            "bound_to": t.binding,
+                        }
+                        for t in shown
+                    ]
+                )
+            )
         else:
             registry.revoke(args.token_id, local=not args.no_local)
     except LocalCleanupError as exc:
