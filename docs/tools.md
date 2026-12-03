@@ -23,9 +23,15 @@ advice: it does not stop anyone from merging outside the gate.
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name
 tests, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
-it. For a pytest step that is the first `E` line of its failures or errors, or else the first
-failed test its summary lists; for any other step it is the first error-looking line that does not
-report a passing test, or the step's last lines when it names no error. GitHub's own annotation
+it. A test runner is read by what it prints about a failure, not by its words: for a pytest step
+that is the first `E` line of its failures or errors, or else the first failed test its summary
+lists; for node:test (spec or TAP reporter) the first failed test in its "failing tests" section,
+or its first `not ok` block's error; for Playwright (list, line or dot reporter) the first numbered
+failure block (`1) [project] › file:line:col › title`), or, when the log starts part way through
+the blocks, the first spec the list reporter marked `✘`. For any other step it is the first
+error-looking line that does not report a passing test, or the step's last lines when it names no
+error. A passing test's line (pytest `PASSED`, go `--- PASS`, node:test `✔` or `ok N`, Playwright
+`✓` or `[n/m]`) is never an error line, whatever its test name says. GitHub's own annotation
 for a failed step, which says only "Process completed with exit code 1.", is not used as a
 test or an excerpt, and neither is any other annotation of the workflow itself.
 
@@ -42,6 +48,17 @@ When every listed job's log shows when it failed, the item names a `root_cause`:
 failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
 Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
 step; every page also gives `step_offset` and `failure_offset` to page from there.
+
+*How much of a job log is kept:* at most 256 KiB, read from one download. A log that fits is kept
+whole. A longer one keeps its last lines and, when the failing step's first failure-looking line
+(a test runner's own mark of a failed test, else the first line with an error word that does not
+report a passing test) is further back than that, also the step's opening line and about 64 KiB of
+the log from that line, with the tail shortened to fit. Where lines were left out, the log itself
+says so with a line such as `##[plotroom]lines 9-118 of the job log are not kept`, which gives the
+full log's own line numbers (counting lines that end in a newline). The failing step's own `##[error]` line is kept with it, so the step is still named. `total_lines`, `step_offset`, `failure_offset` and every other offset count the
+lines that were kept, so a page that starts at `failure_offset` shows the first failure and the
+lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was
+left out.
 
 **Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
 head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
