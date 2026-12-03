@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "349"
 remote: "https://github.com/mgd43b/plotroom/issues/349"
-tracker_status: in-progress
+tracker_status: done
 ---
 
 # Bind an orchestrator token to one working directory
@@ -40,3 +40,4 @@ Verify:
 ## Notes
 
 - Decision: 2026-12-03, filed on mgd43b's go-ahead: "Yes, file both". Requested by the trial's lead. Framed as a guard against mistakes, since a client-reported directory cannot prove where a call came from.
+- Done: 2026-12-03, verified live on 0.3.1 in the trial: a worker token bound to a scratch directory worked from inside it through `plotroom connect --stdio` (launched with `uv --project`). From a lane worktree it was refused with an error naming the binding, not the token. It worked again after `token unbind`, and `token show` reported `bound_to: null`. The orchestrator token was not bound, because its checkout contains the lane worktrees. Built in https://github.com/mgd43b/plotroom/pull/352; issue #349 closed.
