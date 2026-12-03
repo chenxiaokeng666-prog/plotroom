@@ -1,0 +1,295 @@
+"""A worker's read of the CI of the pull requests it owns.
+
+A worker has to fix its own PR's CI, so it may read that PR's check runs and the failing jobs'
+kept logs, and nothing else of the merge side. This module decides what "owns" means and reads
+what the worker may see; the poller (``adapters/github/details.py``) keeps the logs it is
+allowed to serve, and only for the PRs this module says some worker owns.
+
+A worker owns a PR when its lane does, by the merge gate's rule (``owning_lane``: the lane's
+branch or branch pattern, else the PR number the lane named). A PR on a branch no lane matches
+is also the worker's when one of its changed paths (the confirmed file list at the current head)
+matches a glob the worker's lane claims. A PR another lane owns, or a branch that two lanes
+match, is nobody's by claim: a claim names the paths a lane plans to change, not the PR of a
+lane that happens to touch them. ``claim_owners`` is the one place that rule lives.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from plotroom.core.claims import Claim, PathGlob, compile_glob
+from plotroom.core.github import PullRequest
+from plotroom.core.github_projection import (
+    CHECKS,
+    MAIN_CI,
+    GitHubRecord,
+    GitHubResource,
+    checks_for_head,
+)
+from plotroom.core.main_red import JOB_LOGS, MAX_JOBS
+from plotroom.core.merge_flakes import FAILURES
+from plotroom.core.merge_lane import lane_matches_branch, owning_lane
+from plotroom.core.pull_overlaps import confirmed_paths
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable
+
+    from plotroom.core.lanes import Lane
+    from plotroom.core.unit_of_work import UnitOfWork
+    from plotroom.ports.store import Transaction
+
+WORKER_CI_REFUSAL = "a worker may read the CI of its own pull requests only"
+PULL_HEAD_SHA = "pull_head_sha"  # the attribute that marks a kept log as a pull request's
+# An Actions job's page: its check run's URL, which also names the workflow run.
+_JOB_URL = re.compile(
+    r"https://[^/?#]+/[^/?#]+/[^/?#]+/actions/runs/([0-9]{1,18})/job/([0-9]{1,18})"
+)
+
+
+def worker_slug(role: str) -> str:
+    return role.removeprefix("worker:")
+
+
+@dataclass(frozen=True)
+class FailingJob:
+    """A failed Actions job of a PR's current head: its job id, workflow run and check name."""
+
+    pull: int
+    head_sha: str
+    job: int
+    run: int
+    name: str
+
+
+@dataclass(frozen=True)
+class PullCi:
+    """What ``pr_ci`` shows: the PR's head and the check runs recorded at it."""
+
+    number: int
+    head_sha: str
+    state: str
+    as_of: str | None
+    complete: bool
+    checks: tuple[dict[str, Any], ...] | None  # None when no usable check evidence is recorded
+
+    def render(self) -> dict[str, Any]:
+        return {
+            "pr": self.number,
+            "head_sha": self.head_sha,
+            "state": self.state,
+            "as_of": self.as_of,
+            "complete": self.complete,
+            "checks": None if self.checks is None else list(self.checks),
+        }
+
+
+@dataclass(frozen=True)
+class OwnedJobLog:
+    """A worker's read of one job log: whether it owns the job, and the log kept for it."""
+
+    owned: bool
+    kept: GitHubResource | None
+
+
+def claim_owners(
+    pull: PullRequest,
+    paths: Collection[str] | None,
+    lanes: Iterable[Lane],
+    claims: Iterable[Claim],
+) -> frozenset[str]:
+    """The workers that own ``pull``, by its lane or else by their claims."""
+    lanes = list(lanes)
+    owner = owning_lane(pull, lanes)
+    if owner is not None:
+        return frozenset({owner.worker})
+    same_repository = pull.head_repository == pull.repository and bool(pull.branch)
+    if (
+        not same_repository
+        or paths is None
+        or any(lane_matches_branch(lane, pull.branch) or lane.pr == pull.number for lane in lanes)
+    ):
+        return frozenset()
+    workers = {lane.id: lane.worker for lane in lanes}
+    matchers: dict[str, list[PathGlob]] = defaultdict(list)
+    for claim in claims:
+        if claim.lane in workers:
+            matchers[claim.lane].append(compile_glob(claim.glob))
+    return frozenset(
+        workers[lane]
+        for lane, globs in matchers.items()
+        if any(glob.matches(path) for glob in globs for path in paths)
+    )
+
+
+class OwnerIndex:
+    """The active lanes and their claims, read once, to ask who owns each of many PRs."""
+
+    def __init__(self, lanes: list[Lane], claims: list[Claim]) -> None:
+        self._lanes = lanes
+        self._claims = claims
+
+    @classmethod
+    async def load(cls, reader: Transaction | UnitOfWork) -> OwnerIndex:
+        return cls(await reader.active_lanes(), await reader.lane_claims())
+
+    async def owners(self, reader: Transaction | UnitOfWork, pull: PullRequest) -> frozenset[str]:
+        if not self._lanes:
+            return frozenset()
+        paths = await confirmed_paths(reader, pull) if pull.state == "open" else None
+        return claim_owners(pull, paths, self._lanes, self._claims)
+
+
+def _job_of(check: GitHubRecord) -> tuple[int, int] | None:
+    """The (job, run) ids of an Actions check run, from the page URL its record keeps."""
+    url = check.details.get("run_url")
+    match = _JOB_URL.fullmatch(url) if isinstance(url, str) else None
+    if match is None or int(match.group(2)) != check.fields["id"]:
+        return None  # an Actions job has the id of its check run
+    return int(match.group(2)), int(match.group(1))
+
+
+def _failed(check: GitHubRecord) -> bool:
+    fields = check.fields
+    return fields.get("status") == "completed" and fields.get("conclusion") in FAILURES
+
+
+async def _head_checks(
+    reader: Transaction | UnitOfWork, pull: PullRequest
+) -> tuple[GitHubResource | None, tuple[GitHubRecord, ...] | None]:
+    resource = await reader.github_resource(pull.repository, CHECKS, pull.head_sha)
+    if resource is None or not resource.complete:
+        return resource, None
+    return resource, checks_for_head(resource, pull.head_sha)
+
+
+async def read_pull_ci(
+    reader: Transaction | UnitOfWork,
+    repository: str,
+    worker: str | None,
+    number: int,
+    ignored: Collection[str],
+) -> PullCi | None:
+    """The PR's checks at its head, or None when it is missing or ``worker`` does not own it.
+
+    ``worker`` None reads any PR (the clerk and orchestrator). Each check is its name, status and
+    conclusion; a failed Actions job also has its ``job`` id, to read with ``ci_log``, and whether
+    its log is ``log_kept``. A check the merge gate ignores is marked ``ignored``.
+    """
+    pull = await reader.pull_request(repository, number)
+    if pull is None:
+        return None
+    if worker is not None:
+        owners = await (await OwnerIndex.load(reader)).owners(reader, pull)
+        if worker not in owners:
+            return None
+    resource, latest = await _head_checks(reader, pull)
+    rows: list[dict[str, Any]] | None = None
+    if latest is not None:
+        jobs = {
+            found.job: found
+            for found in (
+                await failing_jobs_of(reader, pull, ignored) if pull.state == "open" else ()
+            )
+        }
+        rows = []
+        for check in sorted(latest, key=lambda check: (check.fields["name"], check.fields["id"])):
+            name = check.fields["name"]
+            row: dict[str, Any] = {
+                "name": name,
+                "status": check.fields.get("status"),
+                "conclusion": check.fields.get("conclusion"),
+            }
+            if name in ignored:
+                row["ignored"] = True
+            elif check.fields["id"] in jobs:
+                kept = await reader.github_resource(repository, JOB_LOGS, str(check.fields["id"]))
+                row["job"] = check.fields["id"]
+                row["log_kept"] = kept is not None and kept.attributes.get(PULL_HEAD_SHA) == (
+                    pull.head_sha
+                )
+            rows.append(row)
+    return PullCi(
+        number,
+        pull.head_sha,
+        pull.state,
+        None if resource is None else resource.as_of,
+        resource is not None and resource.complete,
+        None if rows is None else tuple(rows),
+    )
+
+
+async def _main_runs(reader: Transaction | UnitOfWork, repository: str) -> frozenset[int]:
+    """The workflow runs of main's CI, whose jobs belong to the red-main report."""
+    main = await reader.github_resource(repository, MAIN_CI, "")
+    ids = (run.fields.get("id") for run in (main.records if main is not None else ()))
+    return frozenset(identifier for identifier in ids if type(identifier) is int)
+
+
+async def failing_jobs_of(
+    reader: Transaction | UnitOfWork, pull: PullRequest, ignored: Collection[str]
+) -> list[FailingJob]:
+    """The failed, required Actions jobs of the PR's current head, at most ``MAX_JOBS``.
+
+    A PR whose head is a commit main's CI ran on lists main's jobs among its checks; those belong
+    to the red-main report, and a worker never reads them.
+    """
+    _, latest = await _head_checks(reader, pull)
+    main_runs = await _main_runs(reader, pull.repository) if latest else frozenset[int]()
+    jobs: list[FailingJob] = []
+    for check in sorted(latest or (), key=lambda check: check.fields["id"]):
+        if not _failed(check) or check.fields["name"] in ignored:
+            continue
+        found = _job_of(check)
+        if found is not None and found[1] not in main_runs:
+            jobs.append(
+                FailingJob(pull.number, pull.head_sha, found[0], found[1], check.fields["name"])
+            )
+    return jobs[:MAX_JOBS]
+
+
+async def read_owned_job_log(
+    reader: Transaction | UnitOfWork,
+    repository: str,
+    worker: str,
+    job: int,
+    ignored: Collection[str],
+) -> OwnedJobLog:
+    """The kept log of ``job`` when it is a failed job of the current head of a PR ``worker`` owns.
+
+    A log counts only when it was kept for a pull request (it carries that PR's head), so a
+    red-main job's log is never a worker's, whatever PR happens to sit at main's head.
+    """
+    index = await OwnerIndex.load(reader)
+    for pull in await reader.open_pulls(repository):
+        if worker not in await index.owners(reader, pull):
+            continue
+        for found in await failing_jobs_of(reader, pull, ignored):
+            if found.job != job:
+                continue
+            kept = await reader.github_resource(repository, JOB_LOGS, str(job))
+            if kept is not None and kept.attributes.get(PULL_HEAD_SHA) != pull.head_sha:
+                return OwnedJobLog(False, None)
+            return OwnedJobLog(True, kept)
+    return OwnedJobLog(False, None)
+
+
+async def owned_failing_jobs(
+    reader: Transaction | UnitOfWork, repository: str, ignored: Collection[str]
+) -> list[FailingJob]:
+    """The failed jobs of every open PR some worker owns whose log is not kept yet.
+
+    This is what the poller downloads, so it is the whole of what Plotroom spends GitHub requests
+    on for pull request logs: a PR no worker owns gives nothing here.
+    """
+    index = await OwnerIndex.load(reader)
+    wanted: list[FailingJob] = []
+    for pull in await reader.open_pulls(repository):
+        if not await index.owners(reader, pull):
+            continue
+        for found in await failing_jobs_of(reader, pull, ignored):
+            if await reader.github_resource(repository, JOB_LOGS, str(found.job)) is None:
+                wanted.append(found)
+    return wanted

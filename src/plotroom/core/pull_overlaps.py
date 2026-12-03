@@ -19,7 +19,9 @@ from plotroom.core.claims import (
 from plotroom.core.github_projection import FILES
 
 if TYPE_CHECKING:
+    from plotroom.core.github import PullRequest
     from plotroom.core.unit_of_work import UnitOfWork
+    from plotroom.ports.store import Transaction
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,25 @@ class _PullFiles:
     paths: set[str]
     moves: set[str]
     edits: set[str]
+
+
+async def confirmed_paths(reader: Transaction | UnitOfWork, pull: PullRequest) -> set[str] | None:
+    """The paths the PR changes at its current head, or None until that list is recorded.
+
+    A list recorded for another head says nothing about this one. A renamed file counts at both
+    its names.
+    """
+    resource = await reader.github_resource(pull.repository, FILES, str(pull.number))
+    if resource is None or resource.attributes.get("head_sha") != pull.head_sha:
+        return None
+    paths: set[str] = set()
+    for row in resource.records:
+        if row.fields["head_sha"] != pull.head_sha:
+            continue
+        paths.add(row.fields["path"])
+        if row.fields["status"] == "renamed" and row.fields.get("previous_path") is not None:
+            paths.add(row.fields["previous_path"])
+    return paths
 
 
 async def _confirmed_files(

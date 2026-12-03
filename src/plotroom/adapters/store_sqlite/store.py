@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sqlite3
-from collections.abc import AsyncGenerator, Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,6 +82,7 @@ from plotroom.core.outbox import OutboxReadiness
 from plotroom.core.pulls import PullListing
 from plotroom.core.search import pack_vector
 from plotroom.core.search_sources import EVENT_KINDS
+from plotroom.core.worker_ci import OwnedJobLog, PullCi, read_owned_job_log, read_pull_ci
 from plotroom.ports.search import (
     MAX_SEARCH_LIMIT,
     BackfillPage,
@@ -491,6 +492,22 @@ class SqliteStore:
     async def read_budgets(self, run: str | None) -> list[Budget]:
         async with self._engine.connect() as connection:
             return await budgets_sql.read_budgets(connection, run)
+
+    async def read_pull_ci(
+        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+    ) -> PullCi | None:
+        async with self._engine.connect() as connection, connection.begin():
+            return await read_pull_ci(
+                SqliteTransaction(connection), repository, worker, pr, ignored
+            )
+
+    async def read_owned_job_log(
+        self, repository: str, worker: str, job: int, ignored: Collection[str]
+    ) -> OwnedJobLog:
+        async with self._engine.connect() as connection, connection.begin():
+            return await read_owned_job_log(
+                SqliteTransaction(connection), repository, worker, job, ignored
+            )
 
     async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot:
         async with self._engine.connect() as connection, connection.begin():

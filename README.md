@@ -52,7 +52,7 @@ system asks for reduced motion.
 | Job | Tools | What it does for you |
 |---|---|---|
 | **Coordinate the work** | `lane_start`, `claim`, `next`, `wait`, `snapshot` | Gives each worker a lane, flags overlapping file claims before any PR exists, ranks what needs attention for each role, and lets a fresh chat pick up where the last one stopped. |
-| **Merge safely** | `merge_gate`, `freeze`, `prs`, `ci_log` | Returns `MERGE` or `REFUSE` for the exact PR head, from its checks, review threads, main's CI, base freshness and overlaps. Lists every PR with who merged it, and reports a red main with its failing jobs. |
+| **Merge safely** | `merge_gate`, `freeze`, `prs`, `ci_log`, `pr_ci` | Returns `MERGE` or `REFUSE` for the exact PR head, from its checks, review threads, main's CI, base freshness and overlaps. Lists every PR with who merged it, and reports a red main with its failing jobs. |
 | **Keep promises** | `lane_ready`, `checklist_done`, `trigger` | Keeps a lane open after its PR merges until every post-merge step is recorded. Fires an action when a condition comes true, and tells a worker its PR merged. |
 | **Keep your word** | `decide`, `ask`, `goal_set`, `goal` | Records your decisions word for word with where you said them, tracks questions tied to an issue comment and flags the stale ones, and checks goals like "every open issue in milestone 1 has an owner". |
 | **And the rest** | `brief`, `search`, `budget_open`, `token_ref` | Drafts handoffs from the ticket, searches messages, decisions, asks, issue comments and PR bodies, tracks a run's spend against its cap and queues a stop request when it gets there, and reads the GitHub token from 1Password. |
