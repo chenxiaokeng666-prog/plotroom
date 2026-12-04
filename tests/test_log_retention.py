@@ -1,6 +1,6 @@
 """A kept job log is deleted once nothing can reach it, after a grace period."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -64,8 +64,16 @@ class Turned(Exception):
     """Ends the poll loop where it would sleep."""
 
 
-async def daemon_cycle(ledger: Ledger, clock: FixedClock, monkeypatch: pytest.MonkeyPatch) -> None:
-    """One turn of the daemon's own poll loop, in a cooldown, where any request fails the test."""
+async def daemon_cycle(
+    ledger: Ledger,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+    after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None,
+) -> None:
+    """One turn of the daemon's own poll loop, in a cooldown, where any request fails the test.
+
+    With ``after_pull``, the list poll is taken to have committed, and that is the detail pass.
+    """
     until = format_time(clock.now() + timedelta(hours=1))
     await ledger.run(
         "system", lambda uow: uow.save_fetch_retry(REPO, PULL_REQUESTS, FetchRetry(until, 60))
@@ -90,11 +98,17 @@ async def daemon_cycle(ledger: Ledger, clock: FixedClock, monkeypatch: pytest.Mo
         PullRequestFetcher(API, REPO),
         60,
     )
+
+    async def committed(_self: GitHubPoller, _client: httpx.AsyncClient) -> bool:
+        return True
+
     with monkeypatch.context() as patched:
+        if after_pull is not None:
+            patched.setattr(GitHubPoller, "poll", committed)
         patched.setattr(github_module, "repository_client", client)
         patched.setattr(github_module, "_sleep", turned)
         with pytest.raises(Turned):
-            await poller_.run()
+            await poller_.run(after_pull)
     await ledger.run("system", lambda uow: uow.save_fetch_retry(REPO, PULL_REQUESTS, None))
 
 
@@ -144,7 +158,7 @@ async def sweep(ledger: Ledger) -> None:
 
 
 async def kept(ledger: Ledger) -> dict[str, KeptLog]:
-    logs = await ledger.run("system", lambda uow: uow.kept_job_logs(REPO, "", 10_000))
+    logs = await ledger.run("system", lambda uow: uow.kept_job_logs(REPO, "", "~", 10_000))
     return {log.scope: log for log in logs}
 
 
@@ -274,6 +288,80 @@ async def test_each_sweep_looks_at_one_batch_and_reaches_every_log(tmp_path: Pat
         clock.advance(PAST_GRACE)
         await sweep(ledger)
         assert await kept(ledger) == {}
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_new_logs_arriving_during_a_round_do_not_keep_the_sweep_from_old_ones(
+    tmp_path: Path,
+) -> None:
+    ledger, store, clock = await build(tmp_path)
+    try:
+        newest = 1000
+
+        async def arrive(count: int) -> None:
+            nonlocal newest
+            for _ in range(count):
+                newest += 1
+                await keep(ledger, str(newest), run="501", pull_head_sha=OTHER_HEAD)
+
+        await arrive(SWEEP_BATCH + 5)
+        first = "1001"
+        await sweep(ledger)
+        clock.advance(PAST_GRACE)
+        # As many new logs as a sweep looks at arrive before each one, for good.
+        for _ in range(4):
+            await arrive(SWEEP_BATCH)
+            await sweep(ledger)
+        assert first not in await kept(ledger)
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_pull_request_reopened_and_closed_between_two_looks_starts_the_grace_again(
+    tmp_path: Path,
+) -> None:
+    ledger, store, clock = await build(tmp_path)
+    try:
+        await seed(ledger, pulls=(closed(5, "feature/w"),))
+        await keep(ledger, "12", run="501", pull_head_sha=HEAD)
+        await sweep(ledger)
+        # 23 hours on it is reopened and closed again, and no sweep sees it open.
+        clock.advance(timedelta(hours=23).total_seconds())
+        again = replace(closed(5, "feature/w"), updated_at=format_time(clock.now()))
+        await seed(ledger, pulls=(again,))
+        clock.advance(timedelta(hours=2).total_seconds())
+        await sweep(ledger)
+        assert "12" in await kept(ledger)
+        clock.advance(LOG_GRACE.total_seconds())
+        await sweep(ledger)
+        assert await kept(ledger) == {}
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_the_sweep_sees_the_red_main_item_the_same_cycles_detail_pass_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store, clock = await build(tmp_path)
+    try:
+        await keep(ledger, "7", run="100/1")
+        await sweep(ledger)
+        clock.advance(PAST_GRACE)
+
+        # The run decides main again: the detail pass finds its log kept and raises its item.
+        async def detail_pass(_: httpx.AsyncClient) -> None:
+            assert "7" in await kept(ledger)
+            await ledger.run(
+                "system",
+                lambda uow: uow.raise_item(MAIN_RED, "100/1", "orchestrator", {"jobs": []}),
+            )
+
+        await daemon_cycle(ledger, clock, monkeypatch, detail_pass)
+        assert (await kept(ledger))["7"].unreachable_since == ""
     finally:
         await ledger.stop()
         await store.close()

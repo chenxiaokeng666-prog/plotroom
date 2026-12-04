@@ -199,8 +199,21 @@ class Transaction(Protocol):
         self, repository: str, resource: str, scope: str = ""
     ) -> GitHubResource | None: ...
 
-    async def kept_job_logs(self, repository: str, after: str, limit: int) -> tuple[KeptLog, ...]:
-        """The kept job logs whose scope sorts after ``after``, in scope order, without text."""
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        """The pull requests, of any state, whose head is one of ``heads``."""
+        ...
+
+    async def last_job_log(self, repository: str) -> str:
+        """The scope that sorts last among the kept job logs, or empty when there is none."""
+        ...
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        """The kept job logs with a scope after ``after`` and up to ``until``, in scope order,
+        without their text."""
         ...
 
     async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None: ...

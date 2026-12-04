@@ -3,19 +3,21 @@
 A log is reachable while its job is on the current head of an open pull request (the head the
 log carries), or in a red-main item that has not cleared, acknowledged or not: a job the item
 lists, or any job of the item's run. A log that has been unreachable for ``LOG_GRACE`` is
-deleted. The reachable set covers everything the poller downloads, so the sweep never deletes a
-log that the poller would then fetch again.
+deleted. The sweep follows the detail pass, so what that pass downloads for is reachable by the
+time its logs are judged.
 
 The sweep reads only what the store holds, never a log's text, and looks at no more than
-``SWEEP_BATCH`` logs at a time, going through all of them in turn. A kept log's resource
+``SWEEP_BATCH`` logs at a time. A round goes through the logs there were when it began, so logs
+kept during it wait for the next one and cannot keep it from ending. A kept log's resource
 ``as_of`` is empty while it is reachable; once a sweep finds it unreachable it holds that
-moment, and the grace period is counted from there.
+moment, and the grace period is counted from there, or from a later change of a pull request at
+the log's head, which may have been reopened and closed again between two looks.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from plotroom.core.events import format_time
@@ -44,31 +46,43 @@ class KeptLog:
 async def sweep_job_logs(uow: UnitOfWork, repository: str) -> None:
     """Look at the next batch of kept logs: mark, unmark or delete each."""
     cursor = await uow.fetch_cursor(repository, LOG_SWEEP)
-    after = cursor.watermark if cursor is not None else ""
-    logs = await uow.kept_job_logs(repository, after, SWEEP_BATCH)
-    if not logs and after:
-        logs = await uow.kept_job_logs(repository, "", SWEEP_BATCH)
-    now = uow.now()
+    place = cursor.watermark if cursor is not None else ""
+    after, _, until = place.partition(" ")  # the round's last log seen, and its last log
+    if not until:
+        after, until = "", await uow.last_job_log(repository)
+    logs = await uow.kept_job_logs(repository, after, until, SWEEP_BATCH)
     if logs:
-        heads = {pull.head_sha for pull in await uow.open_pulls(repository)}
-        runs = await uow.active_item_subjects(MAIN_RED)
-        listed: set[str] = set()
-        for run in runs:
-            item = await uow.active_item(MAIN_RED, run)
-            if item is not None:
-                listed.update(str(job["id"]) for job in item.context["jobs"])
-        for log in logs:
-            since = observation_time(log.unreachable_since)
-            if log.pull_head in heads or log.run in runs or log.scope in listed:
-                if log.unreachable_since:
-                    await uow.mark_job_log(repository, log.scope, "")
-            elif since is None:
-                await uow.mark_job_log(repository, log.scope, format_time(now))
-            elif now - since >= LOG_GRACE:
-                await uow.delete_job_log(repository, log.scope)
-    # A full batch may have more behind it; anything less ends the round.
-    position = logs[-1].scope if len(logs) == SWEEP_BATCH else ""
-    if position != after:
+        await _judge(uow, repository, logs)
+    more = len(logs) == SWEEP_BATCH and logs[-1].scope != until
+    position = f"{logs[-1].scope} {until}" if more else ""
+    if position != place:
         await uow.save_fetch_cursor(
-            repository, LOG_SWEEP, FetchCursor(position, format_time(now), 1)
+            repository, LOG_SWEEP, FetchCursor(position, format_time(uow.now()), 1)
         )
+
+
+async def _judge(uow: UnitOfWork, repository: str, logs: tuple[KeptLog, ...]) -> None:
+    open_heads: set[str] = set()
+    changed: dict[str, datetime] = {}  # head -> the latest change of a pull request at it
+    heads = {log.pull_head for log in logs if log.pull_head is not None}
+    for pull in await uow.pulls_at_heads(repository, heads):
+        if pull.state == "open":
+            open_heads.add(pull.head_sha)
+        if (updated := observation_time(pull.updated_at)) is not None:
+            changed[pull.head_sha] = max(updated, changed.get(pull.head_sha, updated))
+    runs = await uow.active_item_subjects(MAIN_RED)
+    listed: set[str] = set()
+    for run in runs:
+        item = await uow.active_item(MAIN_RED, run)
+        if item is not None:
+            listed.update(str(job["id"]) for job in item.context["jobs"])
+    now = uow.now()
+    for log in logs:
+        since = observation_time(log.unreachable_since)
+        if log.pull_head in open_heads or log.run in runs or log.scope in listed:
+            if log.unreachable_since:
+                await uow.mark_job_log(repository, log.scope, "")
+        elif since is None:
+            await uow.mark_job_log(repository, log.scope, format_time(now))
+        elif now - max(since, changed.get(log.pull_head or "", since)) >= LOG_GRACE:
+            await uow.delete_job_log(repository, log.scope)

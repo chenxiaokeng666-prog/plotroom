@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
@@ -405,8 +405,18 @@ class SqliteTransaction:
     ) -> None:
         await github_sql.save_github_resource(self._live(), repository, resource, scope, result)
 
-    async def kept_job_logs(self, repository: str, after: str, limit: int) -> tuple[KeptLog, ...]:
-        return await github_sql.kept_job_logs(self._live(), repository, after, limit)
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        return await github_sql.pulls_at_heads(self._live(), repository, heads)
+
+    async def last_job_log(self, repository: str) -> str:
+        return await github_sql.last_job_log(self._live(), repository)
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        return await github_sql.kept_job_logs(self._live(), repository, after, until, limit)
 
     async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None:
         await github_sql.mark_job_log(self._live(), repository, scope, unreachable_since)

@@ -75,9 +75,19 @@ After review, `test_the_daemon_deletes_the_log_of_a_closed_pull_request_after_th
 
 ## Plan Change Log
 
+- Review pass 2 (pull request threads): rounds are bounded, a later pull request change restarts the grace, and the sweep follows the detail pass in `GitHubPoller.run`. The frozen rules stand; these meet them more closely.
 - Review pass 1: the Code Map missed that the daemon calls the detail poll only after a committed list poll, so a sweep inside it never ran under a cooldown, against the matrix. Amended the Code Map and the task: the sweep runs in `GitHubPoller.run`. Avoids a sweep that stops for as long as GitHub reads do. Amended in place rather than reverted and re-derived: the change is the one call's location. KEEP the reachability rules, the rotation and the mark on `as_of`.
 
 ## Review Triage Log
+
+Pass 2, the pull request's review threads, each checked with a test first where fixed.
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| New logs arriving during a round can keep the cursor from wrapping | medium | patch | A full batch every sweep never wrapped; a test with arrivals failed. A round now ends at the last log there was when it began. |
+| A PR reopened and closed between two looks keeps the old mark | low | patch | Rejected in pass 1 as needing a hook on every reopening; the pull request row's `updated_at` covers it without one. Test failed first. |
+| The sweep can delete a log the same cycle's detail pass then downloads | low | patch | The sweep ran before the detail pass raised a red main's item. It now follows it. Test failed first. A pass held under the rate floor raises no item, so a run that turns red again after a whole grace can still cost one read of its logs. |
+| Each batch loads every open pull request | low | patch | Fixed with the second row: only pull requests at the batch's heads are read. |
 
 Pass 1, quick lens, both plans in one review. This ticket's rows: high 0, medium 1, low 2, false 0, maybe-false 0.
 
@@ -89,7 +99,7 @@ Pass 1, quick lens, both plans in one review. This ticket's rows: high 0, medium
 
 ## Design Notes
 
-The mark is the log row's own `as_of`, empty on every kept log today, so it needs no migration, never shows in `ci_log` (which returns `attributes`) and dies with the row. Existing logs start their grace at their first sweep after the upgrade. The scope cursor is a fetch cursor. A reachable-again spell shorter than one rotation can go unseen, so the guarantee is the grace less one rotation.
+The mark is the log row's own `as_of`, empty on every kept log today, so it needs no migration, never shows in `ci_log` (which returns `attributes`) and dies with the row. Existing logs start their grace at their first sweep after the upgrade. The scope cursor is a fetch cursor holding the round's place and its last log. A later change of a pull request at the log's head restarts the count, which covers a reopening no sweep saw; a head pushed away and back between two looks can still go unseen.
 
 Grace: 24 hours. Batch: 50 logs a cycle.
 

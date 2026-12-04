@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -297,8 +297,18 @@ class UnitOfWork:
     ) -> GitHubResource | None:
         return await self._tx.github_resource(repository, resource, scope)
 
-    async def kept_job_logs(self, repository: str, after: str, limit: int) -> tuple[KeptLog, ...]:
-        return await self._tx.kept_job_logs(repository, after, limit)
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        return await self._tx.pulls_at_heads(repository, heads)
+
+    async def last_job_log(self, repository: str) -> str:
+        return await self._tx.last_job_log(repository)
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        return await self._tx.kept_job_logs(repository, after, until, limit)
 
     async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None:
         await self._tx.mark_job_log(repository, scope, unreachable_since)

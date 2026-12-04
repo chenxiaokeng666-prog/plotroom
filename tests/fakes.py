@@ -315,6 +315,16 @@ class _MemoryTransaction:
             if entry.lane != lane or (globs is not None and entry.glob not in globs)
         }
 
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        self._live()
+        return tuple(
+            pull
+            for _, pull in sorted(self.pulls.items())
+            if pull.repository == repository and pull.head_sha in heads
+        )
+
     async def open_pulls(self, repository: str) -> tuple[PullRequest, ...]:
         self._live()
         return tuple(
@@ -366,11 +376,21 @@ class _MemoryTransaction:
         self._live()
         return copy.deepcopy(self.github_resources.get((repository, resource, scope)))
 
-    async def kept_job_logs(self, repository: str, after: str, limit: int) -> tuple[KeptLog, ...]:
+    async def last_job_log(self, repository: str) -> str:
+        scopes = (
+            scope
+            for repo, kind, scope in self.github_resources
+            if (repo, kind) == (repository, JOB_LOGS)
+        )
+        return max(scopes, default="")
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
         logs = sorted(
             (scope, kept)
             for (repo, kind, scope), kept in self.github_resources.items()
-            if (repo, kind) == (repository, JOB_LOGS) and scope > after
+            if (repo, kind) == (repository, JOB_LOGS) and after < scope <= until
         )
         return tuple(
             KeptLog(

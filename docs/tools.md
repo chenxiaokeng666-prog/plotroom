@@ -96,9 +96,12 @@ of 24 hours; if it becomes reachable again first, the 24 hours start over the ne
 is deleted, `ci_log` still returns it to the callers its access rules allow: the clerk and
 orchestrator, and no longer a worker whose PR has moved on. The sweep that deletes logs runs once
 in every polling cycle, one cut short by a rate-limit cooldown or a failed read included. It costs
-no GitHub request and looks at 50 logs at a time, in turn, so with many kept logs one is deleted
-some cycles after its 24 hours are over, and a reopening shorter than one turn can pass unseen. The 24 hours are counted from the first sweep that finds the log unreachable,
-including for logs kept before this rule. The store reuses the space a deleted log frees, so it and
+no GitHub request and looks at 50 logs at a time. A round goes through the logs there were when it
+began, so with many kept logs one is deleted some cycles after its 24 hours are over. The 24 hours
+are counted from the first sweep that finds the log unreachable, including for logs kept before
+this rule, or from GitHub's latest change to a pull request still at the log's head, so that one
+reopened and closed again between two looks starts them over. A head pushed away and back again
+between two looks can pass unseen. The store reuses the space a deleted log frees, so it and
 its backups stop growing with old logs; the files do not shrink.
 
 *What a worker may read of CI:* a worker token fixes its own PR's CI without a clerk token's write
