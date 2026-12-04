@@ -42,7 +42,7 @@ from plotroom.adapters.store_sqlite.items_sql import (
     open_items,
     open_overlaps,
 )
-from plotroom.adapters.store_sqlite.lanes_sql import board_lanes, lane_counts, worker_lane
+from plotroom.adapters.store_sqlite.lanes_sql import board_lanes, lane_counts, worker_lanes
 from plotroom.adapters.store_sqlite.ledger_sql import (
     EVENTS_AFTER,
     HEAD_SEQ,
@@ -102,6 +102,7 @@ from plotroom.ports.work_items import WorkItem
 if TYPE_CHECKING:
     from plotroom.core.budgets import Budget
     from plotroom.core.human_queue import Decision
+    from plotroom.core.lane_binding import SessionCheckout
     from plotroom.core.triggers import Trigger
 
 BEGIN_OPTION = "plotroom_begin"
@@ -466,8 +467,9 @@ class SqliteStore:
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
         async with self._engine.connect() as connection:
-            lane = await worker_lane(connection, worker)
-            return lane.id if lane else None, await read_claims(connection, "orchestrator")
+            lanes = await worker_lanes(connection, worker)
+            lane = lanes[0].id if len(lanes) == 1 else None
+            return lane, await read_claims(connection, "orchestrator")
 
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int
@@ -494,19 +496,45 @@ class SqliteStore:
             return await budgets_sql.read_budgets(connection, run)
 
     async def read_pull_ci(
-        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str | None,
+        pr: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> PullCi | None:
         async with self._engine.connect() as connection, connection.begin():
             return await read_pull_ci(
-                SqliteTransaction(connection), repository, worker, pr, ignored
+                SqliteTransaction(connection),
+                repository,
+                worker,
+                pr,
+                ignored,
+                checkout=checkout,
+                shared=shared,
             )
 
     async def read_owned_job_log(
-        self, repository: str, worker: str, job: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str,
+        job: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> OwnedJobLog:
         async with self._engine.connect() as connection, connection.begin():
             return await read_owned_job_log(
-                SqliteTransaction(connection), repository, worker, job, ignored
+                SqliteTransaction(connection),
+                repository,
+                worker,
+                job,
+                ignored,
+                checkout=checkout,
+                shared=shared,
             )
 
     async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot:

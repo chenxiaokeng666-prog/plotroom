@@ -178,19 +178,29 @@ default_tools_approval_mode = "approve"
   approval_mode = "approve"
   [mcp_servers.plotroom.tools.run_report]
   approval_mode = "approve"
+  [mcp_servers.plotroom.tools.deploy_report]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.ingest]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.pr_ci]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.ci_log]
+  approval_mode = "approve"
   ```
 
 - **A second Codex worker** with its own token: override the arguments when you launch it,
   `codex -c 'mcp_servers.plotroom.args=["connect", "--stdio", "--existing-local", "--token-id", "TOKEN_ID"]'`.
 - **One directory per Claude session.** A second Claude session started in the same directory
   would connect with the first one's role.
-- **One lane per worker.** The orchestrator starts a lane for a worker with `lane_start`, and a
-  worker has at most one at a time (a second start is refused with `worker already has a lane`).
+- **One lane per worker, or several told apart by branch.** The orchestrator starts a lane for a
+  worker with `lane_start`. A worker may hold more than one only when no branch could match two of
+  them (otherwise the start is refused with `worker already has a lane`). Lane sessions that share
+  one worker token are then bound to a lane by the git worktree and branch they work in
+  ([share one worker token](docs/running.md#share-one-worker-token-between-lane-sessions)).
   `lane_ready` is refused unless the lane's PR is open at exactly that head, as Plotroom's GitHub
   projection shows it or a fresh read of GitHub confirms in the same call; a refusal says what the
   projection holds. A lane whose PR merged stays open
-  until its post-merge steps are recorded. `lane_archive` then ends it and frees the worker for the
-  next lane.
+  until its post-merge steps are recorded, and `lane_archive` then ends it.
 - **Every role sees every tool.** Each call is checked against the caller's role, and anything
   not allowed is refused with `forbidden`.
 - **`--existing-local`** connects only to a daemon that is already running on this machine, with a

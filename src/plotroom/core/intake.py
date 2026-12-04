@@ -7,9 +7,11 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import AppendResult, FieldSpec, LedgerError, NewEvent
+from plotroom.core.lane_binding import NO_REPORT
 from plotroom.core.lanes import infer_lane
 
 if TYPE_CHECKING:
+    from plotroom.core.lane_binding import SessionScope
     from plotroom.core.unit_of_work import UnitOfWork
     from plotroom.ports.session_reader import SessionEvent
 
@@ -42,12 +44,39 @@ async def append_inbound(uow: UnitOfWork, event: NewEvent) -> AppendResult:
     return result
 
 
+async def _worker_report_lane(
+    uow: UnitOfWork, worker: str, named: str | None, scope: SessionScope | None
+) -> str:
+    """The lane a worker's own report is recorded on. ``named`` is the lane the caller gave: an
+    unscoped worker's is not read, and a scoped session's must be the one it is bound to."""
+    if scope is not None:
+        if scope.lane is None:
+            raise LedgerError("forbidden", scope.reason)
+        if named is not None and named != scope.lane:
+            raise LedgerError("forbidden", f"{scope.reason}, so it may record on that lane only")
+        return scope.lane
+    lanes = await uow.worker_lanes(worker)
+    if not lanes:
+        raise LedgerError("forbidden", "a worker must have a current lane")
+    if len(lanes) > 1:
+        raise LedgerError("forbidden", NO_REPORT.reason)
+    [lane] = lanes
+    return lane.id
+
+
+def _on_another_lane(recorded: str | None, lane: str | None, scope: SessionScope | None) -> bool:
+    """Whether a worker's report is already recorded somewhere it may not claim. One recorded on
+    no lane, as the Desktop reader does while the worker holds several, is on no other lane."""
+    return recorded != lane and not (scope is not None and recorded is None)
+
+
 async def record_claude(
     uow: UnitOfWork,
     report: SessionEvent,
     *,
     lane: str | None = None,
     session_worker: str | None = None,
+    scope: SessionScope | None = None,
 ) -> AppendResult:
     role, _, caller = uow.role.partition(":")
     if role not in CLAUDE_APPENDERS or report.kind not in (TURN_REPORT, SESSION_MESSAGE):
@@ -61,9 +90,7 @@ async def record_claude(
     if role == "worker":
         if session_worker is not None and session_worker != caller:
             raise LedgerError("forbidden", "the Claude session is bound to another worker")
-        lane = await infer_lane(uow, worker=caller)
-        if lane is None:
-            raise LedgerError("forbidden", "a worker must have a current lane")
+        lane = await _worker_report_lane(uow, caller, lane, scope)
     elif lane is None and session_worker is not None:
         lane = await infer_lane(uow, worker=session_worker)
     elif lane is not None and await uow.find_lane(lane) is None:
@@ -79,7 +106,7 @@ async def record_claude(
         result = await append_inbound(
             uow, NewEvent("claude", SESSION_MESSAGE, uid, fields, report.body, lane)
         )
-        if role == "worker" and result.event.lane_id != lane:
+        if role == "worker" and _on_another_lane(result.event.lane_id, lane, scope):
             raise LedgerError("forbidden", "the message is already recorded on another lane")
         return result
     if report.upstream_id is not None:
@@ -100,7 +127,7 @@ async def record_claude(
         result = await append_inbound(
             uow, NewEvent("claude", TURN_REPORT, uid, fields, report.body, lane)
         )
-    if role == "worker" and result.event.lane_id != lane:
+    if role == "worker" and _on_another_lane(result.event.lane_id, lane, scope):
         raise LedgerError("forbidden", "the turn is already recorded on another lane")
     await uow.bind_claude_turn(report.session_id, tuple(aliases), result.event.id)
     return result

@@ -3,8 +3,11 @@
 The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
-with `lane_start`. A worker has one lane at a time, and `lane_archive` ends it and frees the
-worker for the next. Workers `claim` the paths they plan to change, with a reason. Overlapping
+with `lane_start`. A worker may hold several lanes when no branch could match two of them, and
+`lane_archive` ends one. When its worker is shared or holds several lanes, a session acts only on
+the lane its git branch binds it to
+([one worker token for many lane sessions](running.md#share-one-worker-token-between-lane-sessions)).
+Workers `claim` the paths they plan to change, with a reason. Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
 work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
 waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
@@ -119,7 +122,8 @@ commit statuses are not listed. A worker owns a PR when its lane does, by the ru
 uses (the lane's branch or branch pattern, else the PR number the lane named), or when the PR is
 on a branch no lane has and one of its changed paths matches a glob the worker's lane claims. A
 PR another lane owns, a PR from a fork, a branch two lanes match, and a PR whose file list is not
-recorded for its current head and revision are not owned by claim. Only the first ten failed jobs of an open PR
+recorded for its current head and revision are not owned by claim. A session bound to a lane by its
+git branch owns a PR only when that lane does; one scoped to no lane reads none. Only the first ten failed jobs of an open PR
 are listed and kept, and a job of one of main's own CI runs is never a worker's. Plotroom keeps a failed job's log for an
 open PR only when some worker owns it, within the same limits as red main's (at most 256 KiB from one download, the tail
 plus a window from the first failure, the same not-kept markers), so a PR no worker owns costs no

@@ -210,8 +210,8 @@ class UnitOfWork:
     async def save_route(self, action_kind: str, lane: str) -> None:
         await self._tx.save_route(action_kind, lane)
 
-    async def worker_lane(self, worker: str) -> Lane | None:
-        return await self._tx.worker_lane(worker)
+    async def worker_lanes(self, worker: str) -> list[Lane]:
+        return await self._tx.worker_lanes(worker)
 
     async def branch_lane(self, branch: str) -> Lane | None:
         return await self._tx.branch_lane(branch)

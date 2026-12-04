@@ -42,8 +42,27 @@ def visible(item: Item, role: str) -> bool:
 
 
 async def owns_ack(view: OwnershipView, args: dict[str, Any]) -> bool:
+    """Whether the role sees the item. A scoped session bound to no lane acknowledges nothing,
+    and a bound one nothing about a sibling lane of its worker.
+
+    A worker's item names its lane as ``lane`` in its context (a merge refusal, a branch update
+    conflict). One that names no open lane is the whole worker's.
+    """
+    scope = view.scope
+    if scope is not None and scope.lane is None:
+        raise LedgerError("forbidden", scope.reason)
     item = await view.find_item(args["item"])
-    return item is not None and visible(item, view.role)
+    if item is None or not visible(item, view.role):
+        return False
+    if scope is not None:
+        named = item.context.get("lane")
+        if isinstance(named, str) and named != scope.lane:
+            lane = await view.find_lane(named)
+            if lane is not None and lane.state != "archived":
+                raise LedgerError(
+                    "forbidden", f"{scope.reason}, and the item is about another lane"
+                )
+    return True
 
 
 async def ack(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:

@@ -10,7 +10,9 @@ branch or branch pattern, else the PR number the lane named). A PR on a branch n
 is also the worker's when one of its changed paths (the confirmed file list at the current head)
 matches a glob the worker's lane claims. A PR another lane owns, or a branch that two lanes
 match, is nobody's by claim: a claim names the paths a lane plans to change, not the PR of a
-lane that happens to touch them. ``claim_owners`` is the one place that rule lives.
+lane that happens to touch them. ``owning_lanes`` is the one place that rule lives.
+
+A scoped session of a shared worker (``lane_binding``) owns only what its bound lane does.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.claims import Claim, PathGlob, compile_glob
+from plotroom.core.events import LedgerError
 from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import (
     CHECKS,
@@ -29,6 +32,7 @@ from plotroom.core.github_projection import (
     GitHubResource,
     checks_for_head,
 )
+from plotroom.core.lane_binding import session_scope
 from plotroom.core.main_red import JOB_LOGS, MAX_JOBS
 from plotroom.core.merge_flakes import FAILURES
 from plotroom.core.merge_lane import lane_matches_branch, owning_lane
@@ -37,6 +41,7 @@ from plotroom.core.pull_overlaps import confirmed_paths
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
 
+    from plotroom.core.lane_binding import SessionCheckout, SessionScope
     from plotroom.core.lanes import Lane
     from plotroom.core.unit_of_work import UnitOfWork
     from plotroom.ports.store import Transaction
@@ -95,17 +100,17 @@ class OwnedJobLog:
     kept: GitHubResource | None
 
 
-def claim_owners(
+def owning_lanes(
     pull: PullRequest,
     paths: Collection[str] | None,
     lanes: Iterable[Lane],
     claims: Iterable[Claim],
 ) -> frozenset[str]:
-    """The workers that own ``pull``, by its lane or else by their claims."""
+    """The lanes that own ``pull``: its lane, or else those whose claims reach it."""
     lanes = list(lanes)
     owner = owning_lane(pull, lanes)
     if owner is not None:
-        return frozenset({owner.worker})
+        return frozenset({owner.id})
     same_repository = pull.head_repository == pull.repository and bool(pull.branch)
     if (
         not same_repository
@@ -113,13 +118,13 @@ def claim_owners(
         or any(lane_matches_branch(lane, pull.branch) or lane.pr == pull.number for lane in lanes)
     ):
         return frozenset()
-    workers = {lane.id: lane.worker for lane in lanes}
+    known = {lane.id for lane in lanes}
     matchers: dict[str, list[PathGlob]] = defaultdict(list)
     for claim in claims:
-        if claim.lane in workers:
+        if claim.lane in known:
             matchers[claim.lane].append(compile_glob(claim.glob))
     return frozenset(
-        workers[lane]
+        lane
         for lane, globs in matchers.items()
         if any(glob.matches(path) for glob in globs for path in paths)
     )
@@ -144,11 +149,24 @@ class OwnerIndex:
         claims = [
             claim for claim in self._claims if only is None or self._workers.get(claim.lane) == only
         ]
-        owners = claim_owners(pull, None, self._lanes, claims)  # by lane: no file list needed
-        if owners or not claims or pull.state != "open":
-            return owners
+        owned = await self._owning(reader, pull, claims)
+        return frozenset(self._workers[lane] for lane in owned)
+
+    async def lane_owns(
+        self, reader: Transaction | UnitOfWork, pull: PullRequest, lane: str
+    ) -> bool:
+        """Whether this one lane owns ``pull``; another lane of its worker does not count."""
+        claims = [claim for claim in self._claims if claim.lane == lane]
+        return lane in await self._owning(reader, pull, claims)
+
+    async def _owning(
+        self, reader: Transaction | UnitOfWork, pull: PullRequest, claims: list[Claim]
+    ) -> frozenset[str]:
+        owned = owning_lanes(pull, None, self._lanes, claims)  # by lane: no file list needed
+        if owned or not claims or pull.state != "open":
+            return owned
         paths = await confirmed_paths(reader, pull)
-        return claim_owners(pull, paths, self._lanes, claims)
+        return owning_lanes(pull, paths, self._lanes, claims)
 
 
 def _job_of(check: GitHubRecord, pull: PullRequest) -> tuple[int, int] | None:
@@ -201,12 +219,51 @@ async def _head_checks(
     return resource, _latest(resource, pull.head_sha)
 
 
+def _refused(scope: SessionScope) -> LedgerError:
+    """The same text whatever the session asked for, so it says nothing about what exists."""
+    only = "" if scope.lane is None else ", so it may read that lane's pull requests only"
+    return LedgerError("forbidden", f"{WORKER_CI_REFUSAL}: {scope.reason}{only}")
+
+
+async def _scope(
+    reader: Transaction | UnitOfWork,
+    repository: str,
+    worker: str,
+    checkout: SessionCheckout | None,
+    shared: Collection[str],
+) -> SessionScope | None:
+    """The scope of the worker session's reads; one scoped to no lane is refused at once."""
+    scope = await session_scope(
+        reader, f"worker:{worker}", checkout, shared=shared, repository=repository
+    )
+    if scope is None or scope.writes_only:
+        return None
+    if scope.lane is None:
+        raise _refused(scope)
+    return scope
+
+
+async def _owns(
+    index: OwnerIndex,
+    reader: Transaction | UnitOfWork,
+    pull: PullRequest,
+    worker: str,
+    scope: SessionScope | None,
+) -> bool:
+    if scope is None:
+        return worker in await index.owners(reader, pull, worker)
+    return scope.lane is not None and await index.lane_owns(reader, pull, scope.lane)
+
+
 async def read_pull_ci(
     reader: Transaction | UnitOfWork,
     repository: str,
     worker: str | None,
     number: int,
     ignored: Collection[str],
+    *,
+    checkout: SessionCheckout | None = None,
+    shared: Collection[str] = (),
 ) -> PullCi | None:
     """The PR's checks at its head, or None when it is missing or ``worker`` does not own it.
 
@@ -214,13 +271,16 @@ async def read_pull_ci(
     conclusion; a failed Actions job also has its ``job`` id, to read with ``ci_log``, and whether
     its log is ``log_kept``. A check the merge gate ignores is marked ``ignored``.
     """
+    scope = None if worker is None else await _scope(reader, repository, worker, checkout, shared)
     pull = await reader.pull_request(repository, number)
+    if worker is not None and (
+        pull is None or not await _owns(await OwnerIndex.load(reader), reader, pull, worker, scope)
+    ):
+        if scope is not None:
+            raise _refused(scope)
+        return None
     if pull is None:
         return None
-    if worker is not None:
-        owners = await (await OwnerIndex.load(reader)).owners(reader, pull, worker)
-        if worker not in owners:
-            return None
     resource, latest = await _head_checks(reader, pull)
     rows: list[dict[str, Any]] | None = None
     if latest is not None:
@@ -300,6 +360,9 @@ async def read_owned_job_log(
     worker: str,
     job: int,
     ignored: Collection[str],
+    *,
+    checkout: SessionCheckout | None = None,
+    shared: Collection[str] = (),
 ) -> OwnedJobLog:
     """The kept log of ``job`` when it is a failed job of the current head of a PR ``worker`` owns.
 
@@ -307,18 +370,20 @@ async def read_owned_job_log(
     red-main job's log is never a worker's. A kept log names the head to look at; a job with no
     log yet is looked for among the open PRs the worker owns.
     """
+    scope = await _scope(reader, repository, worker, checkout, shared)
     kept = await reader.github_resource(repository, JOB_LOGS, str(job))
     head = None if kept is None else kept.attributes.get(PULL_HEAD_SHA)
-    if kept is not None and not isinstance(head, str):
-        return OwnedJobLog(False, None)
-    index = await OwnerIndex.load(reader)
-    for pull in await reader.open_pulls(repository):
-        if head is not None and pull.head_sha != head:
-            continue
-        if worker not in await index.owners(reader, pull, worker):
-            continue
-        if any(found.job == job for found in await failing_jobs_of(reader, pull, ignored)):
-            return OwnedJobLog(True, kept)
+    if kept is None or isinstance(head, str):
+        index = await OwnerIndex.load(reader)
+        for pull in await reader.open_pulls(repository):
+            if head is not None and pull.head_sha != head:
+                continue
+            if not await _owns(index, reader, pull, worker, scope):
+                continue
+            if any(found.job == job for found in await failing_jobs_of(reader, pull, ignored)):
+                return OwnedJobLog(True, kept)
+    if scope is not None:
+        raise _refused(scope)
     return OwnedJobLog(False, None)
 
 

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.core.lanes import Lane
 
 _FIND = text("SELECT * FROM lanes WHERE id = :id")
-_WORKER = text("SELECT * FROM lanes WHERE worker = :worker AND state != 'archived'")
+_WORKER = text("SELECT * FROM lanes WHERE worker = :worker AND state != 'archived' ORDER BY id")
 _SAVE = text(
     "INSERT INTO lanes (id, worker, work_items, branch, state, waiting_on, pr, head_sha, "
     "branch_pattern, imported_channel, imported_trigger_id) "
@@ -69,9 +69,8 @@ async def find_lane(connection: AsyncConnection, lane_id: str) -> Lane | None:
     return None if row is None else _lane(row)
 
 
-async def worker_lane(connection: AsyncConnection, worker: str) -> Lane | None:
-    row = (await connection.execute(_WORKER, {"worker": worker})).first()
-    return None if row is None else _lane(row)
+async def worker_lanes(connection: AsyncConnection, worker: str) -> list[Lane]:
+    return [_lane(row) for row in await connection.execute(_WORKER, {"worker": worker})]
 
 
 async def branch_lane(connection: AsyncConnection, branch: str) -> Lane | None:

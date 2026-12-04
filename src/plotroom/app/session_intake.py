@@ -32,7 +32,8 @@ class SessionIntake:
     async def _record(self, worker: str, events: tuple[SessionEvent, ...]) -> bool:
         async def record(uow: UnitOfWork) -> bool:
             lane = await infer_lane(uow, worker=worker)
-            if lane is None:
+            # With several lanes nothing says which one a session means: record it on none.
+            if lane is None and not await uow.worker_lanes(worker):
                 return False
             for event in events:
                 try:

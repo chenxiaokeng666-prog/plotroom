@@ -358,8 +358,8 @@ class SqliteTransaction:
     async def save_route(self, action_kind: str, lane: str) -> None:
         await routes_sql.save_route(self._live(), action_kind, lane)
 
-    async def worker_lane(self, worker: str) -> Lane | None:
-        return await lanes_sql.worker_lane(self._live(), worker)
+    async def worker_lanes(self, worker: str) -> list[Lane]:
+        return await lanes_sql.worker_lanes(self._live(), worker)
 
     async def branch_lane(self, branch: str) -> Lane | None:
         return await lanes_sql.branch_lane(self._live(), branch)

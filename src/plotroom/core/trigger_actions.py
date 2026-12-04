@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from plotroom.core.actions import Action
 from plotroom.core.checklists import ARCHIVE_PROPOSAL, propose_lane_archive
 from plotroom.core.events import FieldSpec, LedgerError, validate_fields
-from plotroom.core.lanes import mark_lane
+from plotroom.core.lanes import infer_lane, mark_lane
 from plotroom.core.next_items import ItemKind
 
 if TYPE_CHECKING:
@@ -67,8 +67,7 @@ async def validate_action(
         worker = args["worker"]
         if worker not in routes:
             raise LedgerError("invalid", "send target must have a configured delivery channel")
-        lane = await uow.worker_lane(worker)
-        return kind, args, lane.id if lane else None
+        return kind, args, await infer_lane(uow, worker=worker)
     return kind, args, None
 
 

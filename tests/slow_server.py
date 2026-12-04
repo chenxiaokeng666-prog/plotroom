@@ -97,9 +97,17 @@ def slow_app(state: SlowState) -> Starlette:
 @contextlib.asynccontextmanager
 async def serving_slow(state: SlowState) -> AsyncGenerator[str]:
     """Run the slow server on an ephemeral port; yields its MCP URL."""
-    config = uvicorn.Config(
-        slow_app(state), host="127.0.0.1", port=state.port, log_config=None, access_log=False
-    )
+    async with serving_app(slow_app(state), state.port) as url:
+        try:
+            yield url
+        finally:
+            state.release.set()
+
+
+@contextlib.asynccontextmanager
+async def serving_app(app: Starlette, port: int = 0) -> AsyncGenerator[str]:
+    """Run an MCP app on loopback, on an ephemeral port by default; yields its MCP URL."""
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, access_log=False)
     server = _Server(config)
     task = asyncio.ensure_future(server.serve())
     started = asyncio.ensure_future(server.bound.wait())
@@ -109,7 +117,6 @@ async def serving_slow(state: SlowState) -> AsyncGenerator[str]:
     try:
         yield f"http://127.0.0.1:{server.port}/mcp"
     finally:
-        state.release.set()
         server.should_exit = True
         await asyncio.wait_for(task, timeout=POLL_TIMEOUT)
 
