@@ -1,7 +1,7 @@
 """Lane sessions that share one worker token, through real ``plotroom connect --stdio`` processes.
 
-Each session is told apart by the git worktree it works in, in every client shape: the proxy
-started in the worktree, or started in the main checkout by a client that works in the worktree.
+Each session is told apart by the git worktree it works in, whether its proxy started in that
+worktree, inherited its location from the client, or was told its location by the client.
 """
 
 from __future__ import annotations
@@ -120,12 +120,25 @@ class Session:
         assert reply["error"]["code"] == "forbidden", reply
         return reply["error"]["message"]
 
+    async def select(self, directory: Path) -> None:
+        assert (await self.data("session_worktree", directory=str(directory))) == {
+            "directory": str(directory)
+        }
+
 
 async def session(
-    world: World, cwd: Path, *, launcher: tuple[str, ...] = (), token: str | None = None
+    world: World,
+    cwd: Path,
+    *,
+    launcher: tuple[str, ...] = (),
+    token: str | None = None,
+    repository_root: Path | None = None,
 ) -> Session:
     env = {"PLOTROOM_TOKEN": token or world.agent}
-    return Session(await spawn_proxy("--url", world.url, env=env, cwd=cwd, launcher=launcher))
+    args = ("--repository-root", str(repository_root)) if repository_root is not None else ()
+    return Session(
+        await spawn_proxy("--url", world.url, *args, env=env, cwd=cwd, launcher=launcher)
+    )
 
 
 type Pulls = dict[str, tuple[int, int, str]]  # lane: its PR, a failed job of it, its head
@@ -229,3 +242,91 @@ async def test_the_other_client_shapes_and_a_branch_switch(world: World) -> None
             await solo.data("claim", lane="s", request_id="s", **claim)
     finally:
         await asyncio.gather(*(entry.proxy.close() for entry in sessions))
+
+
+async def test_a_desktop_proxy_selects_its_lane_without_changing_a_peer(world: World) -> None:
+    desktop = await session(world, world.c)
+    peer = await session(world, world.b)
+    claim: dict[str, Any] = {"globs": ["docs/**"], "reason": "work"}
+    try:
+        async with hang_guard():
+            assert "detached HEAD" in await desktop.refusal(
+                "claim", lane="a", request_id="detached", **claim
+            )
+            await desktop.select(world.a)
+            await work_own_lane(desktop, "a", PULLS)
+            await work_own_lane(peer, "b", PULLS)
+
+            git(world.a, "switch", "--quiet", "-c", "feature/switched")
+            assert "no lane of this worker matches its branch 'feature/switched'" in (
+                await desktop.refusal("claim", lane="a", request_id="switched", **claim)
+            )
+            await peer.data("claim", lane="b", request_id="peer-after-switch", **claim)
+    finally:
+        await asyncio.gather(desktop.proxy.close(), peer.proxy.close())
+
+
+async def test_a_proxy_outside_the_repository_can_use_an_explicit_anchor(world: World) -> None:
+    proxy = await session(world, world.plain, repository_root=world.main)
+    try:
+        async with hang_guard():
+            await proxy.select(world.a)
+            await work_own_lane(proxy, "a", PULLS)
+    finally:
+        await proxy.proxy.close()
+
+
+async def test_a_bad_selection_replaces_the_previous_worktree(world: World, tmp_path: Path) -> None:
+    git(world.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    foreign = add_worktree(world.plain, tmp_path / "foreign", "feature/a")
+    default = add_worktree(world.main, tmp_path / "default", "trunk")
+    unmatched = add_worktree(world.main, tmp_path / "unmatched", "feature/unmatched")
+    other_worker = add_worktree(world.main, tmp_path / "other-worker", "feature/s")
+    ambiguous = add_worktree(world.main, tmp_path / "ambiguous", "sprint/both")
+    # Older ledgers could have overlapping patterns. lane_start now refuses those keys.
+    await seed(
+        world.ledger,
+        lane("d", "agent", "x/d", branch_pattern="sprint/*"),
+        lane("e", "agent", "x/e", branch_pattern="*/both"),
+    )
+    proxy = await session(world, world.a)
+    non_repo = tmp_path / "non-repo"
+    non_repo.mkdir()
+    refusals = [
+        (world.main, "main checkout only"),
+        (non_repo, "not a git checkout"),
+        (tmp_path / "missing", "unreadable"),
+        (foreign, "unreadable"),
+        (world.c, "detached HEAD"),
+        (default, "'trunk' is the default branch"),
+        (unmatched, "no lane of this worker matches its branch 'feature/unmatched'"),
+        (other_worker, "no lane of this worker matches its branch 'feature/s'"),
+        (ambiguous, "its branch 'sprint/both' matches lanes 'd' and 'e'"),
+    ]
+    try:
+        async with hang_guard():
+            number, _, head = PULLS["a"]
+            for index, (directory, reason) in enumerate(refusals):
+                await proxy.select(world.a)
+                await proxy.data(
+                    "claim",
+                    lane="a",
+                    globs=[f"valid/{index}/**"],
+                    reason="work",
+                    request_id=f"valid-{index}",
+                )
+                seq = await world.ledger.head_seq()
+                await proxy.select(directory)
+                assert reason in await proxy.refusal(
+                    "claim",
+                    lane="a",
+                    globs=["invalid/**"],
+                    reason="work",
+                    request_id=f"invalid-{index}",
+                )
+                assert reason in await proxy.refusal(
+                    "lane_ready", lane="a", pr=number, head_sha=head, request_id=f"ready-{index}"
+                )
+                assert await world.ledger.head_seq() == seq
+    finally:
+        await proxy.proxy.close()

@@ -58,6 +58,11 @@ def _parser() -> argparse.ArgumentParser:
     connect.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
     connect.add_argument("--token-id", help="local token ID (default: PLOTROOM_TOKEN_ID)")
     connect.add_argument(
+        "--repository-root",
+        type=Path,
+        help="repository checkout for local worktree selection (default: proxy's checkout)",
+    )
+    connect.add_argument(
         "--start-timeout",
         type=_positive_seconds,
         default=DEFAULT_START_TIMEOUT,
@@ -145,7 +150,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "import":
         return run_import(args.config, args.token_id, args.triggers, args.ledger)
     return _connect(
-        args.url, args.config, args.start_timeout, args.token_id, existing_local=args.existing_local
+        args.url,
+        args.config,
+        args.start_timeout,
+        args.token_id,
+        existing_local=args.existing_local,
+        repository_root=args.repository_root,
     )
 
 
@@ -301,6 +311,7 @@ def _connect(
     token_id: str | None,
     *,
     existing_local: bool = False,
+    repository_root: Path | None = None,
 ) -> int:
     from plotroom.adapters.mcp.proxy import EndpointError, StdioProxy, UpstreamStartError
     from plotroom.app.daemon_start import DaemonLocation, ensure_daemon, require_daemon
@@ -314,8 +325,9 @@ def _connect(
             raise TokenError("this connection requires a locally stored token and daemon")
         if token_id is not None and (target is not None or bearer is not None):
             raise TokenError("--token-id is for locally stored credentials and config-derived URLs")
+        anchor = str(repository_root.absolute()) if repository_root is not None else None
         if target is not None:
-            proxy = StdioProxy(target, bearer=bearer)
+            proxy = StdioProxy(target, bearer=bearer, repository_root=anchor)
         else:
             if config_path is not None:
                 config_path = config_path.resolve()
@@ -339,6 +351,7 @@ def _connect(
                 ensure=ensure,
                 bearer=bearer,
                 current_endpoint=location.current_endpoint,
+                repository_root=anchor,
             )
     except (ConfigError, EndpointError, TokenError, UpstreamStartError, OSError) as exc:
         log.error("invalid connection configuration", extra={"reason": str(exc)})
