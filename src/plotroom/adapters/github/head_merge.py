@@ -56,6 +56,10 @@ async def _files(
 def _adds_nothing(
     pull_files: dict[str, Row], main_files: dict[str, Row], new_files: dict[str, Row]
 ) -> bool:
+    # A change both sides made alike is already in the merged commit, so the new head shows none.
+    pull_files = {
+        name: row for name, row in pull_files.items() if not _same_change(row, main_files.get(name))
+    }
     if new_files.keys() != pull_files.keys():
         return False
     renamed_by_main = {
@@ -79,6 +83,15 @@ def _adds_nothing(
         elif (lines := _changed_lines(old)) is None or lines != _changed_lines(new):
             return False
     return True
+
+
+def _same_change(ours: Row, theirs: Row | None) -> bool:
+    """Whether both sides added, modified or removed a file to the same blob."""
+    return (
+        theirs is not None
+        and ours["status"] in ("added", "modified", "removed")
+        and (ours["status"], string(ours["sha"])) == (theirs["status"], string(theirs["sha"]))
+    )
 
 
 def _changed_lines(row: Row) -> list[str] | None:

@@ -82,20 +82,21 @@ async def moved_checklist_heads(
     The ``superseded`` lane is left out: its checklist is being replaced.
     """
     heads = {
-        pull.number: pull.head_sha
+        (pull.branch, pull.number): pull.head_sha
         for pull in pulls
         if pull.state in ("open", "merged") and pull.head_repository == repository
     }
+    branches = {branch for branch, _ in heads}
     if not heads:
         return ()
     moves: dict[HeadMove, None] = {}
     for lane in await uow.active_lanes():
-        if lane.state != "ready" or lane.id == superseded:
+        if lane.state != "ready" or lane.id == superseded or lane.branch not in branches:
             continue
         checklist = await uow.find_checklist(lane.id)
         if checklist is None or checklist.state != "pending" or checklist.repository != repository:
             continue
-        head = heads.get(checklist.pr)
+        head = heads.get((lane.branch, checklist.pr))
         if head is not None and head != checklist.head_sha:
             moves[HeadMove(checklist.pr, checklist.head_sha, head)] = None
     return tuple(moves)

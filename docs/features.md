@@ -341,9 +341,10 @@ commit of the old head (first parent) and a commit on the default branch (second
 nothing beyond that merge, as an update-behind workflow makes. The checklist and the lane move to
 the new head, also when the PR is first seen already merged there. Plotroom decides this from
 GitHub's comparisons: the new head must change the same files against the merged commit as the PR
-did, with the same content in files the default branch left alone. In a file both sides changed, the
-added and removed lines are compared, but not their positions. File modes are not compared either,
-so a merge that only changes the mode of a file the PR already changes keeps the checklist.
+did (leaving out a change both sides made alike), with the same content in files the default branch
+left alone. In a file both sides changed, the added and removed lines are compared, but not their
+positions. File modes are not compared either, so a merge that only changes the mode of a file the
+PR already changes keeps the checklist.
 
 Every other head change drops a pending checklist: a push, rebase or force-push, a merge that adds
 something, a merge of a commit that is not on the default branch, and two or more default-branch

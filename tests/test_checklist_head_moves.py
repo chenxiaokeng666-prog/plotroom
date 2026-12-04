@@ -255,6 +255,20 @@ async def test_a_merge_first_seen_already_merged_activates_the_checklist_at_the_
     assert await dropped(board) == []
 
 
+@pytest.mark.parametrize("status", ["added", "modified", "removed"])
+async def test_a_change_both_sides_made_alike_does_not_drop_the_checklist(
+    board: Ledger, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    provider = Provider()
+    # The merged commit already holds it, so the new head shows no change to the file.
+    provider.pr_files.append(changed("same.py", "7", status=status))
+    provider.main_files.append(changed("same.py", "7", status=status))
+    wire(board, monkeypatch, provider)
+    await pending(board)
+    await poll(board, observed(NEW, seconds=2))
+    await assert_carried(board)
+
+
 async def test_a_walk_page_carries_the_checklist_too(board: Ledger) -> None:
     async def merge_only(_before: str, _after: str) -> bool:
         return True

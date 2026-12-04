@@ -90,6 +90,11 @@ One quick lens over the combined diff of tickets 17 and 16. For this ticket: med
 - low, patched: the docs and the item said dropped steps can be declared again, but a merged PR refuses `lane_ready`; both now say what to do in each case.
 - low, patched: the held-read test covered only the cooldown; it also covers a rate-limit floor hold.
 
+Kody review on the PR (two fixed, four declined on their threads):
+
+- patched: a change both sides made alike is absent from the merge's changes, which dropped a clean merge's checklist; `test_a_change_both_sides_made_alike_does_not_drop_the_checklist`.
+- patched: the moved-head lookup read the checklist of every ready lane; it reads only those whose branch is among the observed pulls.
+
 ## Design Notes
 
 "Adds nothing else" is decided from three comparisons against the merge's main-side parent M: `M...A` (the PR's changes), `A...M` (main's changes) and `M...B` (what B changes against M). B qualifies only when `M...B` lists the same files as `M...A`. A file main did not touch must have the same blob and status. A file both sides touched must have the same added and removed lines. Anything the comparisons cannot show (300 files or more, a both-sides file with no patch, a rename on main of a PR file) counts as another change. Limit: in a file both sides touched, lines are compared, not their positions.
