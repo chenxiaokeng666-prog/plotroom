@@ -104,6 +104,13 @@ Quick lens, one pass: medium 1, low 3, false 0, maybe-false 0. All four are patc
 | README's Codex worker block omits `deploy_report` and `ingest` | low | patch | Confirmed against `docs/running.md`; both added. |
 | `claim_owners` has no caller | low | patch | Confirmed by search; deleted. |
 
+Copilot review of the pull request, posted after it merged: medium 2, both confirmed, patched in a follow-up pull request.
+
+| Finding | Verdict | Route | Evidence and action |
+|---------|---------|-------|---------------------|
+| 0027 drops the only index worker lanes are found by | medium | patch | Confirmed: no other index on `lanes`. Migration 0028 adds a partial index on `(worker, id)` for open lanes; a test reads the query plan. |
+| An unassigned Desktop report cannot be reported once a sibling lane's archive leaves its worker unscoped | medium | patch | Confirmed in `_on_another_lane`. A report on no lane from the worker's own Desktop session is now replayed whatever the scope; tests archive the sibling and retry, as an older client and as an unflagged reporting one. |
+
 ## Design Notes
 
 **Resolving the checkout (no subprocess).** Walk up from the resolved directory to the first `.git`. A directory is a main checkout. A file holds `gitdir: <path>`; that git dir is a linked worktree only if it has a `commondir` file (a submodule or `--separate-git-dir` checkout does not, and counts as main). `HEAD` of the git dir: `ref: refs/heads/<name>` is `worktree` with a branch; a hash is `detached`; `.invalid` (reftable) is `unreadable`. A missing directory is `unreadable` (a removed worktree must not resolve to the checkout above it). Read only regular files, bounded. `uv run` and `uvx` stay as the proxy's parent process and share its cwd: walk past ancestors whose process name is `uv` or `uvx` only (Linux `/proc/<pid>/comm`; macOS `pbi_comm`, 16 bytes at offset 48 of the same `proc_bsdinfo`), and take the first other ancestor as the parent. macOS libproc: `proc_pidinfo(pid, 3, 0, buf, 136)` gives the parent pid as a u32 at offset 16; `proc_pidinfo(pid, 9, 0, buf, 2352)` gives the cwd as a NUL-terminated path at offset 152, 1024 bytes; require the full size returned. Any failure ends the walk. Resolve off the event loop; a failure reports `unreadable` and never fails the forward. `StdioProxy` takes the ancestor source as an injectable argument.

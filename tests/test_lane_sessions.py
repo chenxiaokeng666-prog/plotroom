@@ -128,12 +128,12 @@ async def session(
     return Session(await spawn_proxy("--url", world.url, env=env, cwd=cwd, launcher=launcher))
 
 
-async def work_own_lane(
-    session: Session, world: World, own: str, other: str, pulls: dict[str, tuple[int, int, str]]
-) -> None:
-    """The acceptance: claim, lane_ready, pr_ci and ci_log on its own lane and no other."""
+type Pulls = dict[str, tuple[int, int, str]]  # lane: its PR, a failed job of it, its head
+
+
+async def work_own_lane(session: Session, own: str, pulls: Pulls) -> None:
+    """The acceptance, first half: claim, lane_ready, pr_ci and ci_log on its own lane."""
     number, job, head = pulls[own]
-    foreign_number, foreign_job, foreign_head = pulls[other]
     await session.data(
         "claim", lane=own, globs=[f"src/{own}/**"], reason="work", request_id=f"claim-{own}"
     )
@@ -141,7 +141,14 @@ async def work_own_lane(
     assert (await session.data("pr_ci", pr=number))["head_sha"] == head
     assert (await session.data("ci_log", job=job))["lines"] == ["boom"]
 
-    before = await stored(world.ledger, other)
+
+async def refused_elsewhere(
+    session: Session, world: World, own: str, other: str, pulls: Pulls
+) -> None:
+    """The second half: the sibling lane and the orchestrator's tools are refused and nothing is
+    written. Run it while no other session writes, so the comparison sees these calls alone."""
+    foreign_number, foreign_job, foreign_head = pulls[other]
+    before = await stored(world.ledger, other), await world.ledger.head_seq()
     claim = {"lane": other, "globs": ["x"], "reason": "r", "request_id": f"x-{own}"}
     ready = {
         "lane": other,
@@ -157,7 +164,6 @@ async def work_own_lane(
     ]
     for tool, arguments in refused:
         assert f"bound to lane '{own}'" in await session.refusal(tool, **arguments)
-    assert await stored(world.ledger, other) == before
     assert (await session.refusal("pr_ci", pr=foreign_number)).startswith(WORKER_CI_REFUSAL)
     assert (await session.refusal("ci_log", job=foreign_job)).startswith(WORKER_CI_REFUSAL)
     start = {"lane": "n", "worker": "agent", "branch": "n", "work_items": list[str]()}
@@ -168,6 +174,7 @@ async def work_own_lane(
     ]
     for tool, arguments in orchestrator_only:
         assert "may not execute" in await session.refusal(tool, **arguments, request_id="o")
+    assert (await stored(world.ledger, other), await world.ledger.head_seq()) == before
 
 
 PULLS = {"a": (5, 12, HEAD_A), "b": (6, 22, HEAD_B)}
@@ -181,9 +188,11 @@ async def test_two_sessions_with_one_token_each_work_their_own_lane(world: World
     try:
         async with hang_guard():
             await asyncio.gather(
-                work_own_lane(codex, world, "a", "b", PULLS),
-                work_own_lane(claude, world, "b", "a", PULLS),
+                work_own_lane(codex, "a", PULLS), work_own_lane(claude, "b", PULLS)
             )
+            # One at a time: each compares the sibling lane and the ledger around its own calls.
+            await refused_elsewhere(codex, world, "a", "b", PULLS)
+            await refused_elsewhere(claude, world, "b", "a", PULLS)
     finally:
         await asyncio.gather(codex.proxy.close(), claude.proxy.close())
 

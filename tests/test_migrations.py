@@ -112,6 +112,18 @@ async def test_embedding_rejection_upgrade_keeps_populated_0023_index(tmp_path: 
         await store.close()
 
 
+async def test_a_workers_open_lanes_are_found_through_an_index(tmp_path: Path) -> None:
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await store.migrate()
+    finally:
+        await store.close()
+    query = "SELECT * FROM lanes WHERE worker = 'w' AND state != 'archived' ORDER BY id"
+    with closing(sqlite3.connect(store.path)) as connection:
+        plan = [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {query}")]
+    assert plan == ["SEARCH lanes USING INDEX ix_lanes_live_worker (worker=?)"]
+
+
 def test_autogenerate_excludes_only_the_managed_fts_tables() -> None:
     engine = create_engine("sqlite://")
     try:
