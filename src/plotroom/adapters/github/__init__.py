@@ -198,7 +198,8 @@ class LocalGitHubCredential:
         return candidate
 
 
-def _pull(value: Any) -> ObservedPull:
+def parse_pull(value: Any) -> ObservedPull:
+    """One pull request as GitHub's list and single reads both return it."""
     if not isinstance(value, dict):
         raise ValueError("expected a pull request object")
     row = cast("dict[str, Any]", value)
@@ -320,7 +321,7 @@ class PullRequestFetcher:
                 if not isinstance(rows, list):
                     raise ValueError("expected a list of pull requests")
                 for row in cast("list[Any]", rows):
-                    observed = _pull(row)
+                    observed = parse_pull(row)
                     if crossing is not None and observed.updated_at < crossing:
                         crossed = True
                     if floor is not None and observed.updated_at < floor:
