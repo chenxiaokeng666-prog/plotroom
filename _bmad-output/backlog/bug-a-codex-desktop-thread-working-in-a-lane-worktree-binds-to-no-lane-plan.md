@@ -74,6 +74,15 @@ Quick review found one low-severity defect. No high, medium, false, or unverifie
 |---|---|---|
 | Modern selection could bypass envelope validation | Low, patch | A call missing client capabilities changed the selection even though the SDK rejects that envelope. The proxy now forwards the rejected request unchanged. The regression verifies the upstream error and the previous worktree report. |
 
+Kody found two additional cases on the first PR head. Both reproduced before their patches.
+
+| Finding | Disposition |
+|---|---|
+| Non-string versions skipped local protocol validation | The presence of the modern version key now triggers classification, including for null and numeric values. The transport test verifies forwarding and selection preservation. |
+| Stalled reads could tie up the shared executor | Selected paths use bounded daemon threads with a two-second deadline. The regression verifies unreadable reports while a filesystem read remains blocked. |
+
+The review follow-up passed all 2,930 tests, Ruff lint and format, dependency checks, and Pyright.
+
 ## Verification
 
 - `uv run pytest -n auto`

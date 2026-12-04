@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from mcp.shared.inbound import InboundLadderRejection, classify_inbound_request
-from mcp_types import CLIENT_CAPABILITIES_META_KEY
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY
 from mcp_types.jsonrpc import INVALID_PARAMS
 from starlette.datastructures import Headers
 
@@ -353,7 +354,7 @@ async def test_worktree_discovery_and_dispatch_follow_the_transport(
             reply["result"] = {"tools": [{"name": "snapshot"}]}
         elif request_id == 4:
             reply["error"] = {"code": -32600, "message": "Invalid Request"}
-        elif request_id == 5:
+        elif request_id in (5, 6, 7):
             rejection = classify_inbound_request(message, headers=request.headers)
             assert isinstance(rejection, InboundLadderRejection)
             reply["error"] = {"code": rejection.code, "message": rejection.message}
@@ -364,6 +365,9 @@ async def test_worktree_discovery_and_dispatch_follow_the_transport(
     malformed = {**select(4, main_checkout), "jsonrpc": "1.0"}
     incomplete = select(5, main_checkout)
     del incomplete["params"]["_meta"][CLIENT_CAPABILITIES_META_KEY]
+    bad_versions = [select(number, main_checkout) for number in (6, 7)]
+    for invalid, version in zip(bad_versions, (None, 42), strict=True):
+        invalid["params"]["_meta"][PROTOCOL_VERSION_META_KEY] = version
     stdout = Output()
     async with client_for(handler) as http:
         proxy = StdioProxy(
@@ -374,7 +378,8 @@ async def test_worktree_discovery_and_dispatch_follow_the_transport(
                 select(3, Path("relative")),
                 malformed,
                 incomplete,
-                modern("tools/call", 6, {"name": "snapshot"}),
+                *bad_versions,
+                modern("tools/call", 8, {"name": "snapshot"}),
             ),
             stdout=stdout,
             http=http,
@@ -391,17 +396,66 @@ async def test_worktree_discovery_and_dispatch_follow_the_transport(
     assert replies[4]["error"]["code"] == -32600
     assert json.loads(upstream[5].content) == incomplete
     assert replies[5]["error"]["code"] == INVALID_PARAMS
-    headers = upstream[6].headers
+    for number, invalid in enumerate(bad_versions, start=6):
+        assert json.loads(upstream[number].content) == invalid
+        assert "error" in replies[number]
+    headers = upstream[8].headers
     if local:
-        assert set(upstream) == {1, 4, 5, 6}
+        assert set(upstream) == {1, 4, 5, 6, 7, 8}
         assert replies[3]["result"]["isError"]
         assert headers[DIRECTORY_HEADER] == str(main_checkout)
         assert read_report(Headers(dict(headers))) == SessionCheckout(
             "worktree", str(worktree), "feature/a"
         )
     else:
-        assert set(upstream) == {1, 2, 3, 4, 5, 6}
+        assert set(upstream) == set(range(1, 9))
         assert not any(name in headers for name in (*REPORT_HEADERS, DIRECTORY_HEADER))
+
+
+async def test_stalled_selected_checkout_reads_are_bounded(
+    main_checkout: Path, worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    threads: list[threading.Thread] = []
+    upstream: list[SessionCheckout | None] = []
+
+    def stalled(*_: object) -> SessionCheckout:
+        threads.append(threading.current_thread())
+        release.wait()
+        return SessionCheckout("worktree", str(worktree), "feature/a")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        upstream.append(read_report(Headers(dict(request.headers))))
+        return httpx.Response(200, content=result_for(json.loads(request.content)))
+
+    monkeypatch.setattr(proxy_module, "selected_checkout", stalled)
+    monkeypatch.setattr(proxy_module, "_SELECTED_CHECKOUT_TIMEOUT", 0.1, raising=False)
+    monkeypatch.setattr(proxy_module, "_MAX_SELECTED_CHECKOUT_READS", 1, raising=False)
+    try:
+        async with client_for(handler) as http:
+            proxy = StdioProxy(
+                "http://127.0.0.1:1/mcp",
+                stdin=lines(
+                    select(1, worktree),
+                    modern("tools/call", 2, {"name": "snapshot"}),
+                    modern("tools/call", 3, {"name": "snapshot"}),
+                ),
+                stdout=Output(),
+                http=http,
+                bearer="abc.def",
+                directory=str(main_checkout),
+                ancestors=lambda: (),
+            )
+            await asyncio.wait_for(proxy.run(), timeout=HANG_GUARD)
+        assert upstream == [SessionCheckout("unreadable")] * 2
+        [reader] = threads
+        assert reader.daemon
+        assert reader.is_alive()
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.daemon:
+                await asyncio.to_thread(thread.join, HANG_GUARD)
 
 
 async def test_worktree_selection_is_captured_for_each_call_and_its_retry(

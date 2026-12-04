@@ -22,8 +22,9 @@ import stat
 import struct
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
-from contextlib import aclosing, asynccontextmanager, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
+from threading import Thread
 from typing import Any, BinaryIO, Protocol, cast
 from urllib.parse import quote_from_bytes, urlsplit, urlunsplit
 
@@ -55,6 +56,8 @@ JSONRPC_INTERNAL_ERROR = -32603
 LISTEN_METHOD = "subscriptions/listen"  # 2026 era: a request whose stream ends only when canceled
 DEFAULT_MAX_PENDING = 256
 _PARTIAL_LINE_DRAIN_SECONDS = 1.0
+_SELECTED_CHECKOUT_TIMEOUT = 2.0
+_MAX_SELECTED_CHECKOUT_READS = 4
 _BASE_HEADERS = {
     "content-type": "application/json",
     "accept": "application/json, text/event-stream",
@@ -242,6 +245,7 @@ class StdioProxy:
         self._ancestors = ancestors  # where the client may work, when the proxy does not
         self._repository_root = repository_root
         self._selected_worktree: str | None = None
+        self._selected_checkout_slots = asyncio.BoundedSemaphore(_MAX_SELECTED_CHECKOUT_READS)
         self._shown_url = _display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
@@ -480,9 +484,16 @@ class StdioProxy:
             or (self._current_endpoint is None and not _is_local(self._target))
         ):
             return None
-        headers = envelope_headers(message, self._negotiated)
-        if MCP_METHOD_HEADER in headers and isinstance(
-            classify_inbound_request(message, headers=headers), InboundLadderRejection
+        metadata = cast("dict[str, Any]", params).get("_meta")
+        if (
+            isinstance(metadata, dict)
+            and PROTOCOL_VERSION_META_KEY in metadata
+            and isinstance(
+                classify_inbound_request(
+                    message, headers=envelope_headers(message, self._negotiated)
+                ),
+                InboundLadderRejection,
+            )
         ):
             return None
         try:
@@ -674,11 +685,45 @@ class StdioProxy:
                 repository = (
                     self._repository_root if self._repository_root is not None else directory
                 )
-                checkout = await asyncio.to_thread(selected_checkout, worktree, repository)
+                checkout = await self._read_selected_checkout(worktree, repository)
             return report_headers(checkout)
         except Exception as exc:  # the call still goes; the daemon is told nothing could be read
             log.warning("could not read the session's checkout: %s", type(exc).__name__)
             return report_headers(SessionCheckout("unreadable"))
+
+    async def _read_selected_checkout(
+        self, worktree: str, repository: str | None
+    ) -> SessionCheckout:
+        """A named path can stall in the filesystem. Keep those reads away from stdio's executor."""
+        loop = asyncio.get_running_loop()
+        result: asyncio.Future[SessionCheckout | Exception] = loop.create_future()
+        slots = self._selected_checkout_slots
+
+        def finish(outcome: SessionCheckout | Exception) -> None:
+            # A timed-out read holds its slot until the underlying filesystem call returns.
+            slots.release()
+            if not result.done():
+                result.set_result(outcome)
+
+        def read() -> None:
+            try:
+                outcome: SessionCheckout | Exception = selected_checkout(worktree, repository)
+            except Exception as exc:
+                outcome = exc
+            with suppress(RuntimeError):  # the proxy can exit while a read still runs
+                loop.call_soon_threadsafe(finish, outcome)
+
+        async with asyncio.timeout(_SELECTED_CHECKOUT_TIMEOUT):
+            await slots.acquire()
+            try:
+                Thread(target=read, daemon=True).start()
+            except Exception:
+                slots.release()
+                raise
+            outcome = await result
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     def _client_gone(self) -> None:
         """Nobody reads stdout any more: abort every call, so the server stops working for them."""
