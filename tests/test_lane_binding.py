@@ -611,12 +611,15 @@ async def test_a_report_the_desktop_reader_recorded_first_can_still_be_reported(
             assert (again.created, again.event.id) == (False, known)
 
 
-async def test_a_report_on_no_lane_from_another_session_is_not_a_workers(tmp_path: Path) -> None:
+# The turn report and the session message are refused by separate branches.
+@pytest.mark.parametrize("event", desktop_events("elsewhere"), ids=["turn-report", "message"])
+async def test_a_report_on_no_lane_from_another_session_is_not_a_workers(
+    tmp_path: Path, event: SessionEvent
+) -> None:
     async with open_ledger(tmp_path) as ledger:
         await seed(ledger, lane("a", "agent", "feature/a"))
-        report = SessionEvent(TURN_REPORT, "elsewhere", "report", turn_index=1)
-        await ledger.ingest(ORCHESTRATOR, report)
-        assert "already recorded on another lane" in await refusal(ledger.ingest(AGENT, report))
+        await ledger.ingest(ORCHESTRATOR, event)
+        assert "already recorded on another lane" in await refusal(ledger.ingest(AGENT, event))
 
 
 # --- many lanes per worker ----------------------------------------------------------------------
