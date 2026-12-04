@@ -290,6 +290,34 @@ async def test_jobs_are_read_for_a_canceled_tip_run_and_not_for_an_older_one() -
         assert third == second
 
 
+@pytest.mark.parametrize("down", [False, True])
+async def test_a_job_list_that_stays_unfinished_is_not_read_every_poll(down: bool) -> None:
+    reads: list[int] = []
+    poll = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/actions/workflows/{WORKFLOW}/runs"):
+            return httpx.Response(
+                200, json={"total_count": 1, "workflow_runs": [run(6, "cancelled")]}
+            )
+        reads.append(poll)
+        if down and poll:
+            return httpx.Response(503)
+        jobs = [status(61, "lint", "failure"), status(62, "test", None)]
+        return httpx.Response(200, json={"total_count": 2, "jobs": jobs})
+
+    observed: GitHubResource | None = None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        for cycle in range(12):
+            poll = cycle
+            observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, observed, main())
+            snapshot = GateSnapshot(None, None, main_ci=replace(observed, as_of=NOW))
+            assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "red"
+    # Read, read again at once, then every fifth poll.
+    assert reads == [0, 1, 6, 11]
+
+
 async def test_a_failed_reread_keeps_what_a_cut_off_run_had_already_failed() -> None:
     down = False
 
@@ -308,7 +336,7 @@ async def test_a_failed_reread_keeps_what_a_cut_off_run_had_already_failed() -> 
         first = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
         down = True
         second = await fetch_main_ci(api, client, "fixture", WORKFLOW, first, main())
-    assert second == first
+    assert second.records[0].fields == first.records[0].fields
     snapshot = GateSnapshot(None, None, main_ci=replace(second, as_of=NOW))
     assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "red"
 

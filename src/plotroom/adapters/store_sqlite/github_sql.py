@@ -30,6 +30,7 @@ from plotroom.core.github_projection import (
     GitHubRecord,
     GitHubResource,
     main_failure_reason,
+    recorded_failure,
     refusal_reason,
     standing_failure_since,
 )
@@ -233,31 +234,32 @@ UNREADABLE = text("""
 """)
 
 
-# The default branch's two rows, while their read has failed. The poller rewrites a failing row
-# every cycle, so ``observed_since`` drops one that nothing reads any more, as for refusals.
+# The default branch's two rows, while their read has failed.
 FAILING_MAIN = text("""
     SELECT resource, attributes FROM github_resources
     WHERE repository = :repository AND resource IN (:main, :main_ci) AND scope = ''
-      AND NOT complete AND (:observed_since IS NULL OR as_of >= :observed_since)
+      AND NOT complete
     ORDER BY resource
 """)
 
 
 async def _failing_main(
-    connection: AsyncConnection, repository: str, observed_since: str | None
+    connection: AsyncConnection, repository: str, failed_since: str | None
 ) -> tuple[dict[str, Any], ...]:
+    """The failing reads of the default branch that failed at or after ``failed_since``.
+
+    The cutoff is on the failure's own ``last_seen``: a rate-limited poll stamps the row without
+    the read having failed again.
+    """
     rows = await connection.execute(
-        FAILING_MAIN,
-        {
-            "repository": repository,
-            "main": MAIN,
-            "main_ci": MAIN_CI,
-            "observed_since": observed_since,
-        },
+        FAILING_MAIN, {"repository": repository, "main": MAIN, "main_ci": MAIN_CI}
     )
     entries: list[dict[str, Any]] = []
     for row in rows:
         resource = GitHubResource((), complete=False, attributes=json.loads(row.attributes))
+        failing = recorded_failure(resource)
+        if failing is None or (failed_since is not None and failing["last_seen"] < failed_since):
+            continue
         if (since := standing_failure_since(resource)) is not None:
             reason = main_failure_reason(row.resource, since)
             entries.append({"resource": row.resource, "since": since, "reason": reason})

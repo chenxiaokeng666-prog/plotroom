@@ -388,6 +388,22 @@ async def test_failing_commit_statuses_keep_their_own_record(
     assert "failing" not in (await harness.row(COMMIT_STATUSES, SECOND)).attributes
 
 
+async def test_a_rate_limited_poll_does_not_keep_an_old_failure_on_the_board(
+    harness: Harness,
+) -> None:
+    harness.provider.faults = {RUNS: 503}
+    await harness.poll()
+    await harness.poll()
+    assert (await harness.board())["github"]["failing"]
+    harness.clock.advance(timedelta(minutes=16).total_seconds())
+    harness.provider.faults = {RUNS: 429}
+    harness.provider.headers = {"Retry-After": "1"}
+    await harness.poll()
+    row = await harness.row(MAIN)
+    assert row.as_of == harness.now() != row.attributes["failing"]["last_seen"]
+    assert "failing" not in (await harness.board())["github"]
+
+
 async def test_a_failure_nobody_reads_again_ages_off_the_board(harness: Harness) -> None:
     harness.provider.faults = {RUNS: 503}
     await harness.poll()

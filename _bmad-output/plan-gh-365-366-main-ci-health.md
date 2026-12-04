@@ -111,6 +111,14 @@ Pass 1, quick lens: high 0, medium 4, low 9, false 0, maybe-false 0. Deferred ro
 | 13 | No passing full run recorded | low | reject | Fix is a plan edit; the full run is recorded above. |
 | 14 | British spelling in the plan | low | patch | Spelling only; GitHub's literal keeps its own. |
 
+Pass 2, review threads on the pull request: medium 2, low 1.
+
+| # | Finding | Verdict | Route | Evidence / action |
+|---|---------|---------|-------|-------------------|
+| 15 | A cut-off run's job list was re-read every poll | medium | patch | Read again at once, then every fifth poll, serving the kept list between; test added. |
+| 16 | A rate-limited poll kept an old failure on the board | medium | patch | The board cutoff is on the failure's `last_seen`; test added. |
+| 17 | An earlier success of the tip behind another commit's run is not read | low | defer | Needs a branch returning to a built commit; fails closed and a rerun resolves it. Reading past the first success adds requests and new ways for the read to fail. |
+
 ## Design Notes
 
 "Longer than one poll interval" is `since != last_seen`: the read failed again on a later cycle. It needs no interval in core, and a single transient failure changes no refusal text.

@@ -34,6 +34,7 @@ MAX_EXCERPT = 500
 MAX_FAILURE_HISTORY = 100
 JUNIT_MISS_REFRESHES = 4
 JUNIT_UNAVAILABLE_REFRESHES = 2
+UNFINISHED_JOBS_REFRESHES = 4  # polls a cut-off run's kept job list serves between re-reads
 MAX_JUNIT_LOOKUP_SECONDS = 4.0
 PENDING_WORKFLOW_STATUSES = frozenset(
     {"expected", "in_progress", "pending", "queued", "requested", "waiting"}
@@ -609,6 +610,8 @@ async def fetch_main_ci(
         )
         if kept is not None and not (canceled_tip and _unfinished(kept)):
             record = kept
+        elif kept is not None and (wait := _reread_wait(kept)):
+            record = _waiting(kept, wait - 1)
         elif canceled_tip or conclusion not in {"cancelled", "skipped"}:
             try:
                 jobs = await _workflow_jobs(api, client, token, run_id, attempt, verify_total=True)
@@ -616,13 +619,20 @@ async def fetch_main_ci(
                 raise
             except GitHubUnavailable, httpx.RequestError, KeyError, TypeError, ValueError:
                 # A cut-off run's earlier list still says what had failed.
-                record = kept or replace(record, details={**record.details, "jobs_complete": False})
+                record = (
+                    _waiting(kept, UNFINISHED_JOBS_REFRESHES)
+                    if kept is not None
+                    else replace(record, details={**record.details, "jobs_complete": False})
+                )
             else:
                 record = replace(
                     record,
                     fields={**record.fields, "jobs": jobs},
                     details={**record.details, "jobs_complete": True},
                 )
+                # The first re-read follows at once; a job still unfinished then can wait.
+                if kept is not None and canceled_tip and _unfinished(record):
+                    record = _waiting(record, UNFINISHED_JOBS_REFRESHES)
         records[key] = record
         if len(records) == MAIN_CI_WINDOW:
             break
@@ -686,6 +696,18 @@ def _configured_run(row: Row, repository: str, branch: str) -> GitHubRecord | No
 def _unfinished(run: GitHubRecord) -> bool:
     """Whether a kept job list still had a job running when it was read."""
     return any(job["status"] != "completed" for job in run.fields["jobs"])
+
+
+def _reread_wait(run: GitHubRecord) -> int:
+    """How many more polls a kept job list serves before it is read again."""
+    remaining = run.details.get("jobs_reread_wait")
+    if type(remaining) is int and 0 < remaining <= UNFINISHED_JOBS_REFRESHES:
+        return remaining
+    return 0
+
+
+def _waiting(run: GitHubRecord, polls: int) -> GitHubRecord:
+    return replace(run, details={**run.details, "jobs_reread_wait": polls})
 
 
 def _same_completed_attempt(
