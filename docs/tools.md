@@ -128,9 +128,14 @@ git branch owns a PR only when that lane does; one scoped to no lane reads none.
 are listed and kept, and a job of one of main's own CI runs is never a worker's. Plotroom keeps a failed job's log for an
 open PR only when some worker owns it, within the same limits as red main's (at most 256 KiB from one download, the tail
 plus a window from the first failure, the same not-kept markers), so a PR no worker owns costs no
-GitHub request. Everything else is `forbidden` for a worker, with one message whether or not the
-PR exists: a PR or job it does not own, a red-main job, `prs` and `merge_gate`. The clerk and
-orchestrator read `pr_ci` for any PR and `ci_log` for any kept log.
+GitHub request. When the current head's checks link a job to an open PR the session owns,
+`ci_log` explains if the check is ignored, the job finished without failing, a newer attempt
+superseded it, or the job is beyond the keep limit. If the job's completion or log is still
+pending in Plotroom, the response says to try again after the next GitHub read. Jobs that
+Plotroom cannot link to an owned PR receive the same ownership refusal as jobs on another
+lane's PR or on red main, regardless of whether the job ID exists.
+Workers cannot read `prs` or `merge_gate`. The clerk and orchestrator read `pr_ci` for any PR and
+`ci_log` for any kept log.
 
 **Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. It accepts a
 head the poll has not seen yet when a fresh read of GitHub confirms it. While the checklist is

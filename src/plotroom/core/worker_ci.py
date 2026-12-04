@@ -39,7 +39,7 @@ from plotroom.core.merge_lane import lane_matches_branch, owning_lane
 from plotroom.core.pull_overlaps import confirmed_paths
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable
+    from collections.abc import Collection, Iterable, Iterator
 
     from plotroom.core.lane_binding import SessionCheckout, SessionScope
     from plotroom.core.lanes import Lane
@@ -324,34 +324,50 @@ async def _main_runs(reader: Transaction | UnitOfWork, repository: str) -> froze
     return frozenset(identifier for identifier in ids if type(identifier) is int)
 
 
+def _pull_job_checks(
+    pull: PullRequest, checks: Iterable[GitHubRecord], main_runs: frozenset[int]
+) -> Iterator[tuple[GitHubRecord, int, int]]:
+    """The check, job and run for each Actions job confirmed to be this PR's."""
+    for check in checks:
+        found = _job_of(check, pull)
+        if found is not None and found[1] not in main_runs:
+            yield check, *found
+
+
+def _failing_jobs(
+    pull: PullRequest, checks: Iterable[tuple[GitHubRecord, int, int]], ignored: Collection[str]
+) -> list[FailingJob]:
+    jobs = [
+        FailingJob(pull.number, pull.head_sha, check.fields["id"], job, run, check.fields["name"])
+        for check, job, run in checks
+        if _failed(check) and check.fields["name"] not in ignored
+    ]
+    return sorted(jobs, key=lambda job: job.check)[:MAX_JOBS]
+
+
 async def failing_jobs_of(
     reader: Transaction | UnitOfWork, pull: PullRequest, ignored: Collection[str]
 ) -> list[FailingJob]:
-    """The failed, required Actions jobs of the PR's current head, at most ``MAX_JOBS``.
-
-    Only a job whose check names this PR counts (``_job_of``), and never one of a run of main's
-    CI: a PR whose head is a commit main ran on lists main's jobs among its checks, and those
-    belong to the red-main report.
-    """
+    """The failed, required Actions jobs of the PR's current head, at most ``MAX_JOBS``."""
     _, latest = await _head_checks(reader, pull)
-    main_runs = await _main_runs(reader, pull.repository) if latest else frozenset[int]()
-    jobs: list[FailingJob] = []
-    for check in sorted(latest or (), key=lambda check: check.fields["id"]):
-        if not _failed(check) or check.fields["name"] in ignored:
-            continue
-        found = _job_of(check, pull)
-        if found is not None and found[1] not in main_runs:
-            jobs.append(
-                FailingJob(
-                    pull.number,
-                    pull.head_sha,
-                    check.fields["id"],
-                    found[0],
-                    found[1],
-                    check.fields["name"],
-                )
-            )
-    return jobs[:MAX_JOBS]
+    if not latest:
+        return []
+    main_runs = await _main_runs(reader, pull.repository)
+    return _failing_jobs(pull, _pull_job_checks(pull, latest, main_runs), ignored)
+
+
+def _job_refusal(check: GitHubRecord, ignored: Collection[str]) -> LedgerError:
+    if check.fields["name"] in ignored:
+        return LedgerError("forbidden", "This check is ignored by ignore_checks.")
+    conclusion = check.fields.get("conclusion")
+    if check.fields.get("status") != "completed" or conclusion is None:
+        return LedgerError(
+            "forbidden",
+            "Job completion has not been recorded yet. Try again after the next GitHub read.",
+        )
+    if not _failed(check):
+        return LedgerError("forbidden", f"Job did not fail ({conclusion}).")
+    return LedgerError("forbidden", f"Only the first {MAX_JOBS} failed jobs of a PR are kept.")
 
 
 async def read_owned_job_log(
@@ -368,11 +384,13 @@ async def read_owned_job_log(
 
     A log counts only when it was kept for a pull request (it carries that PR's head), so a
     red-main job's log is never a worker's. A kept log names the head to look at; a job with no
-    log yet is looked for among the open PRs the worker owns.
+    log yet is looked for among the open PRs the worker owns. A refusal explains the job's
+    state only after a current check ties it to an owned PR.
     """
     scope = await _scope(reader, repository, worker, checkout, shared)
     kept = await reader.github_resource(repository, JOB_LOGS, str(job))
     head = None if kept is None else kept.attributes.get(PULL_HEAD_SHA)
+    refusal: LedgerError | None = None
     if kept is None or isinstance(head, str):
         index = await OwnerIndex.load(reader)
         for pull in await reader.open_pulls(repository):
@@ -380,8 +398,29 @@ async def read_owned_job_log(
                 continue
             if not await _owns(index, reader, pull, worker, scope):
                 continue
-            if any(found.job == job for found in await failing_jobs_of(reader, pull, ignored)):
+            resource, latest = await _head_checks(reader, pull)
+            if resource is None or not latest:
+                continue
+            main_runs = await _main_runs(reader, pull.repository)
+            checks = list(_pull_job_checks(pull, latest, main_runs))
+            if any(found.job == job for found in _failing_jobs(pull, checks, ignored)):
+                if kept is None:
+                    raise LedgerError(
+                        "not_found",
+                        "No log has been recorded for this job yet. If collection is still "
+                        "pending, try again after the next GitHub read.",
+                    )
                 return OwnedJobLog(True, kept)
+            matched = next((check for check, check_job, _ in checks if check_job == job), None)
+            if matched is not None:
+                refusal = _job_refusal(matched, ignored)
+            elif any(
+                check_job == job
+                for _, check_job, _ in _pull_job_checks(pull, resource.records, main_runs)
+            ):
+                refusal = LedgerError("forbidden", "A newer attempt superseded this job.")
+    if refusal is not None:
+        raise refusal
     if scope is not None:
         raise _refused(scope)
     return OwnedJobLog(False, None)
