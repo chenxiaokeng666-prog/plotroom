@@ -3,7 +3,7 @@ title: 'Get the CI test job well under its time limit'
 type: bugfix
 ticket: '18'
 created: '2026-12-03'
-status: in-review
+status: built
 baseline_revision: 'a8713980431edeb71bde8b249233cbe119874031'
 route: full
 route_source: auto
@@ -55,7 +55,7 @@ context: []
 - [x] `pyproject.toml`, `uv.lock` -- `uv add --dev pytest-xdist` -- the parallel runner
 - [x] `.github/workflows/ci.yml` -- `Tests` step runs `uv run pytest -n auto --dist worksteal --durations=25 -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true`, with a step `timeout-minutes: 12`
 - [x] `tests/test_repo_config.py` -- pin: parallel flag, durations, per-test timeout above `HANG_GUARD`, step limit below the job limit, job limit not raised
-- [ ] `tests/` -- fix or isolate whatever fails in parallel or under the throttle
+- [x] `tests/` -- fix or isolate whatever fails in parallel or under the throttle
 - [x] `CONTRIBUTING.md`, `README.md` -- how CI runs the tests, how to run the same locally, how to find slow and hung tests
 
 **Acceptance Criteria:**
@@ -69,6 +69,8 @@ context: []
 - 2026-12-03: the coordinator approved the plan with conditions: any hang-exit dependency stays dev-only and must not fight `HANG_GUARD` or its scaling; plain local runs stay serial; three CI runs and one local run under the freeze throttle with parallel workers; a test that only passes because of single-process ordering is fixed or listed as found, not fixed.
 - Shared machine: run at most one local suite at a time, with at most 8 workers; never touch a running plotroom daemon or `~/.config/plotroom`. The full-suite and throttle runs under Verification belong to the orchestrating session; the implementer runs targeted tests only, and does not commit or push.
 - Public repository: no private host or project names. American English.
+- Local evidence on `be14d09`, CI's options, 4 workers, empty `HOME`: Python 3.15.2 with the collected order reversed, 2,703 passed in 156 s; Python 3.14 under the #329 freeze throttle (`throttle.py 20 60`, about a quarter speed), 2,703 passed in 425 s, slowest test 75 s. Nothing was written under `HOME`. No test failed in any parallel run, so no test needed a fix or isolation.
+- After the review patches and a merge of `main` (release 0.3.2): ruff, pyright and depcheck clean; the CI command at 4 workers, 2,703 passed in 140 s. The three CI runs are reported on the pull request.
 
 ## Plan Change Log
 
