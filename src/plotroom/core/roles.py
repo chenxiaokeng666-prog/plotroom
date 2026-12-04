@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from plotroom.core.budgets import Budget
     from plotroom.core.events import Event
+    from plotroom.core.lane_binding import SessionScope
     from plotroom.core.lanes import Lane
     from plotroom.core.next_items import Item
 
@@ -69,7 +71,8 @@ def validate_token_role(role: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class OwnershipView:
-    """The calling role and read access to events in the command's transaction."""
+    """The calling role and read access to events in the command's transaction. ``scope``, when
+    set, narrows the call to the lane the caller's session is bound to."""
 
     role: str
     _lookup: Callable[[str, str, str], Awaitable[Event | None]] = field(repr=False)
@@ -77,6 +80,10 @@ class OwnershipView:
     _item: Callable[[str], Awaitable[Item | None]] = field(repr=False)
 
     _lane: Callable[[str], Awaitable[Lane | None]] = field(repr=False)
+
+    _budget: Callable[[str], Awaitable[Budget | None]] = field(repr=False)
+
+    scope: SessionScope | None = None
 
     async def find_lane(self, lane_id: str) -> Lane | None:
         return await self._lane(lane_id)
@@ -86,6 +93,9 @@ class OwnershipView:
 
     async def find_item(self, item_id: str) -> Item | None:
         return await self._item(item_id)
+
+    async def find_budget(self, run: str) -> Budget | None:
+        return await self._budget(run)
 
 
 type Ownership = Callable[[OwnershipView, dict[str, Any]], Awaitable[bool]]

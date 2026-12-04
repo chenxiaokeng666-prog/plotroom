@@ -17,7 +17,9 @@ from plotroom.core.checklists import (
     invalidate_checklist,
 )
 from plotroom.core.events import LedgerError, NewEvent
+from plotroom.core.lane_binding import overlapping_keys
 from plotroom.core.roles import OwnershipView
+from plotroom.core.run_reports import validate_identity
 from plotroom.core.work_items import refresh_idle_workers
 
 if TYPE_CHECKING:
@@ -124,17 +126,44 @@ def with_projected_pr(lane: Lane, number: int | None, head_sha: str | None) -> L
 async def infer_lane(
     uow: UnitOfWork, *, worker: str | None = None, branch: str | None = None
 ) -> str | None:
-    """Resolve an upstream binding against the current lane in the input transaction."""
+    """Resolve an upstream binding against the current lane in the input transaction.
+
+    A worker names a lane only while it holds exactly one.
+    """
     if worker is not None:
-        lane = await uow.worker_lane(worker)
-    else:
-        lane = await uow.branch_lane(branch) if branch is not None else None
+        lanes = await uow.worker_lanes(worker)
+        return lanes[0].id if len(lanes) == 1 else None
+    lane = await uow.branch_lane(branch) if branch is not None else None
     return lane.id if lane is not None else None
 
 
+async def holds_lane(uow: UnitOfWork, worker: str, lane_id: str) -> bool:
+    """Whether the lane is an open one of the worker's, however many it holds."""
+    lane = await uow.find_lane(lane_id)
+    return lane is not None and lane.worker == worker and lane.state != "archived"
+
+
 async def owns_lane(view: OwnershipView, args: dict[str, Any]) -> bool:
+    """Whether the worker owns the target lane. A scoped session that is bound to another lane,
+    or to none, is refused here so that the reason reaches the caller."""
+    scope = view.scope
+    if scope is not None and scope.lane != args["lane"]:
+        only = "" if scope.lane is None else ", so it may act on that lane only"
+        raise LedgerError("forbidden", scope.reason + only)
     lane = await view.find_lane(args["lane"])
     return lane is not None and view.role == f"worker:{lane.worker}"
+
+
+async def owns_run(view: OwnershipView, args: dict[str, Any]) -> bool:
+    """``owns_lane``, and a scoped session also reports no run budgeted to another lane: the
+    first report of a run takes its id, so it would shut that lane out of its own run."""
+    owned = await owns_lane(view, args)
+    if owned and view.scope is not None:
+        validate_identity(args["run_id"], "run_id")
+        budget = await view.find_budget(args["run_id"])
+        if budget is not None and budget.lane != args["lane"]:
+            raise LedgerError("forbidden", f"{view.scope.reason}, and the run is another lane's")
+    return owned
 
 
 async def start_lane(
@@ -161,10 +190,6 @@ async def start_lane(
         raise LedgerError("invalid", "work_items must contain non-empty strings")
     if await uow.find_lane(lane_id) is not None:
         raise LedgerError("conflict", "lane id already exists")
-    if await uow.worker_lane(worker) is not None:
-        raise LedgerError("conflict", "worker already has a lane")
-    if work_items and not set(work_items).isdisjoint(await uow.claimed_work_items()):
-        raise LedgerError("conflict", "one or more work items are already assigned")
     lane = Lane(
         lane_id,
         worker,
@@ -174,6 +199,16 @@ async def start_lane(
         imported_channel=imported_channel,
         imported_trigger_id=imported_trigger_id,
     )
+    # A worker's sessions are told apart by branch, so its lanes' branch keys cannot meet.
+    for held in await uow.worker_lanes(worker):
+        if (keys := overlapping_keys(held, lane)) is not None:
+            raise LedgerError(
+                "conflict",
+                f"worker already has a lane for that branch: {keys[1]!r} and {keys[0]!r} of lane "
+                f"{held.id!r} can match the same branch",
+            )
+    if work_items and not set(work_items).isdisjoint(await uow.claimed_work_items()):
+        raise LedgerError("conflict", "one or more work items are already assigned")
     await uow.save_lane(lane)
     uow.pull_overlaps_changed()
     if refresh_idle:

@@ -44,6 +44,8 @@ from plotroom.core.github import (
     save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
+from plotroom.core.intake import record_claude
+from plotroom.core.lane_binding import SessionCheckout, SessionScope, session_scope
 from plotroom.core.lanes import HeadNotProjected, ProjectionRefusal
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
@@ -68,6 +70,7 @@ from plotroom.core.worker_ci import WORKER_CI_REFUSAL, PullCi, worker_slug
 from plotroom.core.writer import ProjectWriter
 from plotroom.ports.clock import Clock
 from plotroom.ports.search import MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH, Search, SearchPage
+from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.store import Board, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
@@ -547,6 +550,36 @@ class Ledger:
 
         return self._writer.enqueue(in_transaction, after_commit=after_commit)
 
+    async def _session_scope(
+        self, uow: UnitOfWork, role: str, checkout: SessionCheckout | None
+    ) -> SessionScope | None:
+        return await session_scope(
+            uow,
+            role,
+            checkout,
+            shared=self._catalog.shared_workers,
+            repository=self.github_repository,
+        )
+
+    async def ingest(
+        self,
+        role: str,
+        report: SessionEvent,
+        *,
+        lane: str | None = None,
+        session_worker: str | None = None,
+        checkout: SessionCheckout | None = None,
+    ) -> AppendResult:
+        """Record a Claude report as ``role``, on the lane a scoped session is bound to."""
+
+        async def record(uow: UnitOfWork) -> AppendResult:
+            scope = await self._session_scope(uow, role, checkout)
+            return await record_claude(
+                uow, report, lane=lane, session_worker=session_worker, scope=scope
+            )
+
+        return await self.run(role, record)
+
     async def append(self, role: str, event: NewEvent) -> AppendResult:
         """Append one event as ``role``. A duplicate returns the stored event, ``created=False``."""
         _check_role(role)
@@ -554,13 +587,20 @@ class Ledger:
         return await self.run(role, lambda uow: uow.append(event))
 
     async def execute(
-        self, role: str, command: str, request_id: str, args: dict[str, Any]
+        self,
+        role: str,
+        command: str,
+        request_id: str,
+        args: dict[str, Any],
+        *,
+        checkout: SessionCheckout | None = None,
     ) -> CommandResult:
         """Run a mutating command once per ``(role, command, request_id)``.
 
         The first call runs the handler and records a ``core.<command>`` event with its arguments
         and result in the same transaction. A retry returns that result and runs nothing.
-        A failed handler leaves nothing behind and the error reaches the caller.
+        A failed handler leaves nothing behind and the error reaches the caller. ``checkout``
+        is what the caller's session reported; it can narrow what the role may act on.
         """
         family = _check_role(role)
         registered = self._catalog.commands.get(command)
@@ -624,8 +664,22 @@ class Ledger:
             else:
                 target = receipt["args"]
             if rule.owns is not None:
-                view = OwnershipView(role, uow.find_event, uow.find_item, uow.find_lane)
-                if not await rule.owns(view, copy.deepcopy(target)):
+                # Judged in this transaction, so the lanes it reads are the ones written.
+                scope = await self._session_scope(uow, role, checkout)
+                view = OwnershipView(
+                    role, uow.find_event, uow.find_item, uow.find_lane, uow.find_budget, scope
+                )
+                try:
+                    owned = await rule.owns(view, copy.deepcopy(target))
+                except LedgerError as exc:
+                    if receipt is None or scope is None or scope.lane is None:
+                        raise
+                    raise LedgerError(
+                        exc.code,
+                        f"{exc.message}; this request_id already has a result for another "
+                        "target, so send a new request_id",
+                    ) from None
+                if not owned:
                     raise LedgerError(
                         "forbidden", f"role {role!r} does not own the target of {command}"
                     )
@@ -967,12 +1021,14 @@ class Ledger:
             raise LedgerError("unavailable", "no GitHub repository is configured")
         return await self._store.read_pulls(self.github_repository, state, offset, limit)
 
-    async def read_job_log(self, role: str, job: int) -> dict[str, Any]:
+    async def read_job_log(
+        self, role: str, job: int, *, checkout: SessionCheckout | None = None
+    ) -> dict[str, Any]:
         """The kept log of one failing CI job.
 
         The clerk and orchestrator read the log of any job Plotroom kept: a red main run's, or a
         pull request's. A worker reads only the log of a failed job of the current head of a pull
-        request it owns (see ``worker_ci``).
+        request it owns (see ``worker_ci``); a scoped session, only of its bound lane's.
         """
         family = _check_role(role)
         if family not in PULL_READERS and family != "worker":
@@ -987,6 +1043,8 @@ class Ledger:
                 worker_slug(role),
                 job,
                 self._merge_gate_policy.ignore_checks,
+                checkout=checkout,
+                shared=self._catalog.shared_workers,
             )
             if not read.owned:
                 raise LedgerError("forbidden", WORKER_CI_REFUSAL)
@@ -997,8 +1055,11 @@ class Ledger:
             raise LedgerError("not_found", "no log is kept for that job")
         return kept.attributes
 
-    async def read_pull_ci(self, role: str, pr: int) -> PullCi:
-        """A PR's checks at its head; a worker gets only the PRs it owns."""
+    async def read_pull_ci(
+        self, role: str, pr: int, *, checkout: SessionCheckout | None = None
+    ) -> PullCi:
+        """A PR's checks at its head; a worker gets only the PRs it owns, and a scoped session
+        only its bound lane's."""
         family = _check_role(role)
         if family not in PULL_READERS and family != "worker":
             raise LedgerError("forbidden", "only the clerk, orchestrator and workers read CI state")
@@ -1011,6 +1072,8 @@ class Ledger:
             worker_slug(role) if family == "worker" else None,
             pr,
             self._merge_gate_policy.ignore_checks,
+            checkout=checkout,
+            shared=self._catalog.shared_workers,
         )
         if ci is None:
             if family == "worker":

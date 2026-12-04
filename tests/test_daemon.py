@@ -241,6 +241,7 @@ async def test_a_mutating_tool_uses_the_authenticated_role_and_project_ledger(
     def fixture_catalog(
         _workers: frozenset[str],
         *,
+        shared_workers: frozenset[str] = frozenset(),
         github_repository: str | None = None,
         delivery_routes: Mapping[str, DeliveryRoute] | None = None,
         image_jobs: tuple[str, ...] = (),

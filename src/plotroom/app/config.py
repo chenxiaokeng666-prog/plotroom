@@ -141,6 +141,7 @@ class Config:
     drain_sessions: Mapping[str, str] = field(default_factory=lambda: {})
 
     workers: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    shared_workers: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
     ticket_trees: Mapping[str, tuple[Path, Path]] = field(default_factory=lambda: {})
     snapshot_budget: int = DEFAULT_SNAPSHOT_BUDGET
     next_budget: int = DEFAULT_SNAPSHOT_BUDGET
@@ -229,6 +230,7 @@ def load_config(
     projects = _projects(env.get("PLOTROOM_PROJECTS"), raw.get("projects"))
     drain_sessions = _drain_sessions(projects, raw.get("projects"))
     workers = _workers(projects, raw.get("projects"))
+    shared_workers = _shared_workers(workers, raw.get("projects"))
     switchboards = _switchboards(projects, raw.get("projects"))
     worker_sessions = _worker_sessions(projects, raw.get("projects"), drain_sessions)
     if require_projects and not projects:
@@ -260,6 +262,7 @@ def load_config(
         log_backups=log_backups,
         drain_sessions=drain_sessions,
         workers=workers,
+        shared_workers=shared_workers,
         ticket_trees=_ticket_trees(projects, raw.get("projects"), base),
         watchers=_watchers(projects, raw.get("projects"), drain_sessions),
         switchboards=switchboards,
@@ -429,6 +432,23 @@ def _workers(projects: tuple[str, ...], table: Any) -> dict[str, frozenset[str]]
                     f"projects.{project_id}.workers.{name}: invalid worker name"
                 ) from exc
         configured[project_id] = frozenset(names)
+    return configured
+
+
+def _shared_workers(workers: Mapping[str, frozenset[str]], table: Any) -> dict[str, frozenset[str]]:
+    """The workers whose one token many lane sessions use (``shared = true``)."""
+    entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
+    configured: dict[str, frozenset[str]] = {}
+    for project_id, names in workers.items():
+        shared: set[str] = set()
+        for name in sorted(names):
+            settings = cast("dict[str, Any]", entries[project_id]["workers"][name])
+            value: Any = settings.get("shared", False)
+            if not isinstance(value, bool):
+                raise ConfigError(f"projects.{project_id}.workers.{name}.shared must be a boolean")
+            if value:
+                shared.add(name)
+        configured[project_id] = frozenset(shared)
     return configured
 
 

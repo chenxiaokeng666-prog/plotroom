@@ -65,9 +65,14 @@ class RawProxy:
 
 
 async def spawn_proxy(
-    *args: str, env: dict[str, str] | None = None, cwd: str | Path | None = None
+    *args: str,
+    env: dict[str, str] | None = None,
+    cwd: str | Path | None = None,
+    launcher: tuple[str, ...] = (),
 ) -> RawProxy:
+    """``launcher`` is a command that runs the proxy's command line as its own child."""
     process = await asyncio.create_subprocess_exec(
+        *launcher,
         sys.executable,
         "-m",
         "plotroom",

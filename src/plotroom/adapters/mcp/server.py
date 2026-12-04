@@ -20,11 +20,12 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from plotroom.adapters.mcp.checkout import read_report
 from plotroom.adapters.mcp.proxy import DIRECTORY_HEADER
 from plotroom.core.clerk_import import PullImportRow, SkipImportRow, TriggerImportRow
 from plotroom.core.envelope import err, ok
 from plotroom.core.events import LedgerError
-from plotroom.core.intake import record_claude
+from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.ledger import Ledger
 from plotroom.core.outbox import lease_request_id
 from plotroom.core.roles import Identity, within_binding
@@ -81,6 +82,7 @@ DecisionCitation = Annotated[
 class ProjectRequest:
     identity: Identity
     ledger: Ledger | None
+    checkout: SessionCheckout | None = None  # what the caller's proxy reported, if anything
 
 
 def _allowed_host(host: str, patterns: Sequence[str]) -> bool:
@@ -157,7 +159,7 @@ class _AccessMiddleware:
                     await _outside_binding(identity.binding, directory)(scope, receive, send)
                     return
             scope.setdefault("state", {})["plotroom"] = ProjectRequest(
-                identity, self._ledgers.get(identity.project_id)
+                identity, self._ledgers.get(identity.project_id), read_report(headers)
             )
         await self._app(scope, receive, send)
 
@@ -187,7 +189,9 @@ async def execute_command(
     if caller.ledger is None:
         return err("unavailable", "the project ledger is unavailable")
     try:
-        result = await caller.ledger.execute(caller.identity.role, command, request_id, args)
+        result = await caller.ledger.execute(
+            caller.identity.role, command, request_id, args, checkout=caller.checkout
+        )
     except LedgerError as exc:
         return err(exc.code, exc.message)
     return ok(result.result)
@@ -426,14 +430,18 @@ def build_app(
         """Read a PR's CI state: each check's name, status and conclusion at its current head.
 
         A worker may read the PRs it owns (its lane's branch, or a branch no lane has whose changed
-        paths it claims). A failed Actions job also gives its `job` id and whether its log is kept;
-        read it with ci_log(job=...). Checks the merge gate ignores are marked `ignored`.
+        paths it claims). When the worker is shared or holds several lanes, a session that reports
+        its git checkout reads only the PRs of the lane its branch binds it to. A failed Actions
+        job also gives its `job` id and whether its log is kept; read it with ci_log(job=...).
+        Checks the merge gate ignores are marked `ignored`.
         """
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
-            ci = await caller.ledger.read_pull_ci(caller.identity.role, pr)
+            ci = await caller.ledger.read_pull_ci(
+                caller.identity.role, pr, checkout=caller.checkout
+            )
             return ok(ci.render())
         except LedgerError as exc:
             return err(exc.code, exc.message)
@@ -444,7 +452,7 @@ def build_app(
     ) -> dict[str, Any]:
         """Read a failing CI job's kept log: a red main job's, or a failed job of a pull request.
 
-        A worker reads only a failed job of its own PR, as pr_ci names it.
+        A worker reads only a failed job of a PR pr_ci lets it read.
 
         Pages start at the log's first line or at `offset`. With at="failure" the page starts at
         the failing step's first error line, and at="step" at the failing step. Every page also
@@ -463,7 +471,9 @@ def build_app(
                 return err("invalid", "use either offset or at, not both")
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
-            log = await caller.ledger.read_job_log(caller.identity.role, job)
+            log = await caller.ledger.read_job_log(
+                caller.identity.role, job, checkout=caller.checkout
+            )
             return ok(render_job_log(log, offset, next_budget, at=at))
         except LedgerError as exc:
             return err(exc.code, exc.message)
@@ -518,9 +528,12 @@ def build_app(
         report = SessionEvent(kind, session_id, body, upstream_id, turn_index)
         session_worker = caller.ledger.session_workers.get(session_id)
         try:
-            result = await caller.ledger.run(
+            result = await caller.ledger.ingest(
                 caller.identity.role,
-                lambda uow: record_claude(uow, report, lane=lane, session_worker=session_worker),
+                report,
+                lane=lane,
+                session_worker=session_worker,
+                checkout=caller.checkout,
             )
         except LedgerError as exc:
             return err(exc.code, exc.message)
@@ -573,7 +586,10 @@ def build_app(
         request_id: str,
         branch_pattern: str | None = None,
     ) -> dict[str, Any]:
-        """Start a lane with an optional case-sensitive branch glob for merge checks."""
+        """Start a lane with an optional case-sensitive branch glob for merge checks.
+
+        A worker may hold several lanes when no branch could match the branch or glob of two.
+        """
         args = {"lane": lane, "worker": worker, "branch": branch, "work_items": work_items}
         if branch_pattern is not None:
             args["branch_pattern"] = branch_pattern

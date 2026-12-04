@@ -255,7 +255,7 @@ async def _import_pull(
     lane = f"clerk-pr-{number}"
     if (
         await uow.find_lane(lane) is not None
-        or await uow.worker_lane(worker) is not None
+        or await uow.worker_lanes(worker)
         or any(
             active.branch == pull.branch or lane_matches_branch(active, pull.branch)
             for active in await uow.active_lanes()

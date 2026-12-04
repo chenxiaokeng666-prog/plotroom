@@ -488,6 +488,7 @@ class Daemon:
             )
         catalog = build_catalog(
             workers,
+            shared_workers=self._config.shared_workers.get(project_id, frozenset()),
             github_repository=repository,
             delivery_routes=routes,
             image_jobs=github.image_jobs if github is not None else (),

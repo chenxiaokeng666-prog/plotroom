@@ -27,6 +27,7 @@ from plotroom.core.branch_updates import (
 )
 from plotroom.core.budgets import BUDGET_ITEM, record_budget_observations
 from plotroom.core.events import Event, NewEvent, format_time
+from plotroom.core.lanes import holds_lane
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_READY
 from plotroom.core.merge_gate import (
@@ -66,11 +67,6 @@ class _FixtureMergeDeferred(Exception):
 
 class _SendRouteDeferred(Exception):
     """Keep a cap stop pending until its live lane has a delivery channel."""
-
-
-async def _worker_owns_lane(uow: UnitOfWork, worker: str, lane_id: str) -> bool:
-    lane = await uow.worker_lane(worker)
-    return lane is not None and lane.id == lane_id
 
 
 class ProjectRuntime:
@@ -452,7 +448,7 @@ class ProjectRuntime:
             if pinned_lane is not None and (route is None or route.channel == "switchboard"):
 
                 async def check_lane(uow: UnitOfWork) -> bool:
-                    current = await _worker_owns_lane(uow, worker, pinned_lane)
+                    current = await holds_lane(uow, worker, pinned_lane)
                     if current and route is None:
                         # Roll back the read so the action runner does not wake itself to retry.
                         raise _SendRouteDeferred
@@ -472,9 +468,7 @@ class ProjectRuntime:
                 return False
 
             async def stage(uow: UnitOfWork) -> None:
-                if pinned_lane is not None and not await _worker_owns_lane(
-                    uow, worker, pinned_lane
-                ):
+                if pinned_lane is not None and not await holds_lane(uow, worker, pinned_lane):
                     return
                 await uow.insert_outbox(
                     OutboxMessage(

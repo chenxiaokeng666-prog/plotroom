@@ -54,6 +54,7 @@ from plotroom.core.goal_projection import (
     verified_issue_projection,
 )
 from plotroom.core.human_queue import Decision
+from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.ledger import Ledger
 from plotroom.core.log_retention import KeptLog
@@ -265,15 +266,15 @@ class _MemoryTransaction:
         self._live()
         self.routes[action_kind] = lane
 
-    async def worker_lane(self, worker: str) -> Lane | None:
+    async def worker_lanes(self, worker: str) -> list[Lane]:
         self._live()
-        return next(
+        return sorted(
             (
                 lane
                 for lane in self.lanes.values()
                 if lane.worker == worker and lane.state != "archived"
             ),
-            None,
+            key=lambda lane: lane.id,
         )
 
     async def branch_lane(self, branch: str) -> Lane | None:
@@ -954,14 +955,12 @@ class MemoryStore:
         ]
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
-        lane = next(
-            (
-                lane.id
-                for lane in self._lanes.values()
-                if lane.worker == worker and lane.state != "archived"
-            ),
-            None,
-        )
+        lanes = [
+            lane.id
+            for lane in self._lanes.values()
+            if lane.worker == worker and lane.state != "archived"
+        ]
+        lane = lanes[0] if len(lanes) == 1 else None
         return lane, _visible_claims(self._claims, self._lanes, "orchestrator")
 
     async def read_overlaps(
@@ -987,14 +986,32 @@ class MemoryStore:
         return reader
 
     async def read_pull_ci(
-        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str | None,
+        pr: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> PullCi | None:
-        return await read_pull_ci(self._reader(), repository, worker, pr, ignored)
+        return await read_pull_ci(
+            self._reader(), repository, worker, pr, ignored, checkout=checkout, shared=shared
+        )
 
     async def read_owned_job_log(
-        self, repository: str, worker: str, job: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str,
+        job: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> OwnedJobLog:
-        return await read_owned_job_log(self._reader(), repository, worker, job, ignored)
+        return await read_owned_job_log(
+            self._reader(), repository, worker, job, ignored, checkout=checkout, shared=shared
+        )
 
     async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot:
         reader = _MemoryTransaction(self._events, self._seq)

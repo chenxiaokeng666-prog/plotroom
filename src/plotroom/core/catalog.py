@@ -65,6 +65,7 @@ from plotroom.core.lanes import (
     checklist_done,
     checklist_import,
     owns_lane,
+    owns_run,
     ready_lane,
     start_lane,
     update_lane,
@@ -117,6 +118,7 @@ class Catalog:
     items: dict[str, ItemKind] = field(default_factory=lambda: {})
     trigger_leaves: LeafRegistry | None = None
     workers: frozenset[str] = frozenset()
+    shared_workers: frozenset[str] = frozenset()  # one token, many sessions: scoped by branch
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
     delivery_routes: Mapping[str, DeliveryRoute] = field(default_factory=lambda: {})
 
@@ -133,6 +135,7 @@ class Catalog:
 def build_catalog(
     workers: frozenset[str] = frozenset(),
     *,
+    shared_workers: frozenset[str] = frozenset(),
     github_repository: str | None = None,
     human_login: str | None = None,
     delivery_routes: Mapping[str, DeliveryRoute] | None = None,
@@ -150,6 +153,7 @@ def build_catalog(
         CommandRegistry(events),
         trigger_leaves=leaves,
         workers=workers,
+        shared_workers=shared_workers,
         read_roles={BRIEF: frozenset({"orchestrator"})},
         delivery_routes=routes,
     )
@@ -414,7 +418,7 @@ def build_catalog(
     events.register(EventKind(RUN_STATUS, RUN_FIELDS, frozenset({"system"})))
     catalog.commands.register(
         Command("run_report", (lane, RUN_ID, RUN_STATE), run_report),
-        rules=(WriterRule("worker", owns_lane),),
+        rules=(WriterRule("worker", owns_run),),
     )
     catalog.register_item(NOTIFICATION_ITEM)
     catalog.register_item(ARCHIVE_ITEM)

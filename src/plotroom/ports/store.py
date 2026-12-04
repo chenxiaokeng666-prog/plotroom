@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from plotroom.core.checklists import Checklist
     from plotroom.core.goal_projection import GoalFacts, StoredGoal
     from plotroom.core.human_queue import Decision
+    from plotroom.core.lane_binding import SessionCheckout
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.merge_gate import GateSnapshot
     from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
@@ -141,7 +142,9 @@ class Transaction(Protocol):
 
     async def save_route(self, action_kind: str, lane: str) -> None: ...
 
-    async def worker_lane(self, worker: str) -> Lane | None: ...
+    async def worker_lanes(self, worker: str) -> list[Lane]:
+        """The worker's open lanes, by id."""
+        ...
 
     async def branch_lane(self, branch: str) -> Lane | None: ...
 
@@ -286,19 +289,39 @@ class Store(Protocol):
     ) -> tuple[int, list[PullListing]]: ...
 
     async def read_brief_claims(self, worker: str) -> tuple[str | None, list[Claim]]:
-        """Read the worker's current lane and all active claims in one snapshot."""
+        """Read all active claims and, when the worker holds exactly one, its lane, in one
+        snapshot."""
         ...
 
     async def read_pull_ci(
-        self, repository: str, worker: str | None, pr: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str | None,
+        pr: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> PullCi | None:
-        """The PR's checks at its head; None when it is missing or ``worker`` does not own it."""
+        """The PR's checks at its head; None when it is missing or ``worker`` does not own it.
+
+        ``checkout`` and ``shared`` scope a worker's session in the same snapshot; a scoped
+        session is refused with ``LedgerError`` where an unscoped one gets None.
+        """
         ...
 
     async def read_owned_job_log(
-        self, repository: str, worker: str, job: int, ignored: Collection[str]
+        self,
+        repository: str,
+        worker: str,
+        job: int,
+        ignored: Collection[str],
+        *,
+        checkout: SessionCheckout | None = None,
+        shared: Collection[str] = (),
     ) -> OwnedJobLog:
-        """The kept log of a failed job of a PR ``worker`` owns, in one snapshot."""
+        """The kept log of a failed job of a PR ``worker`` owns, in one snapshot, scoped as
+        ``read_pull_ci`` is."""
         ...
 
     async def read_overlaps(

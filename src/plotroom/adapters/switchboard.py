@@ -15,7 +15,7 @@ from mcp.types import TextContent
 
 from plotroom.core.actions import Action
 from plotroom.core.bridge import record_inbound
-from plotroom.core.lanes import infer_lane
+from plotroom.core.lanes import holds_lane
 from plotroom.core.ledger import Ledger
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -111,7 +111,7 @@ class Switchboard:
             return
 
         async def submit_if_current(uow: UnitOfWork) -> None:
-            if await infer_lane(uow, worker=worker) == lane:
+            if isinstance(worker, str) and await holds_lane(uow, worker, lane):
                 async with asyncio.timeout(PINNED_SEND_TIMEOUT_SECONDS):
                     await submit()
 

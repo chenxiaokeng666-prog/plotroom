@@ -89,6 +89,132 @@ system user, which can read the local token file and so can use any token in it.
 lane from calling the orchestrator's tools by accident, such as through an inherited MCP entry. It
 is not an access control.
 
+### Share one worker token between lane sessions
+
+Lane sessions that read one tracked MCP config, such as a checked-in `.codex/config.toml`, all
+connect with one worker token. The stdio proxy reports the git checkout each session works in, on
+every call, and the daemon binds the session to the one open lane of that worker whose branch it
+matches: the lane's `branch_pattern` when it has one, else its `branch`. A worker may hold many
+lanes at once, as long as no branch could match the keys of two of them; `lane_start` refuses a lane
+that could, naming the lane it meets. Declare such a worker:
+
+```toml
+[projects.myapp.workers.agent]
+shared = true
+```
+
+A session that reports its checkout is **scoped** when its worker is declared `shared` or holds two
+or more open lanes. The daemon cannot otherwise tell a shared token from a lane's own, so declare
+the worker: without the flag, a shared worker with a single open lane is not scoped. A worker with
+exactly one open lane and no flag, such as a token per lane, works as it did before.
+
+A scoped session bound to a lane acts on that lane only: `claim`, `release`, `lane_update`,
+`lane_ready`, `checklist_done`, `deploy_report`, `run_report` and `ingest` are refused for another
+lane (`run_report` also for a run whose budget names another lane), `pr_ci` and `ci_log` read only that lane's pull requests, and `ack` is refused for an item
+about another open lane of the worker (an item that names none may be acknowledged by any of them).
+The binding never grants anything: only the authenticated worker's own lanes are candidates, and
+the token's role stays what it is. Board reads such as `snapshot`, `next`, `claims` and `wait` are
+unchanged and show all of the worker's lanes. Sessions of one worker share its `request_id`s, so
+use unique ones: reusing another lane's is refused rather than answered with its result.
+
+**Where the checkout comes from.** A session is bound only through a linked worktree
+(`git worktree add`) on a branch:
+
+- When the proxy's own working directory is in a linked worktree, that worktree counts. Codex
+  starts the proxy there, and so does the Claude Code CLI.
+- When the proxy starts in the repository's main checkout, for a client that does that while it
+  works in a worktree, the parent process's working directory counts if it is a linked worktree of
+  the same repository. `uv` and `uvx` launchers are not counted as the parent, and nothing above
+  the parent is read, so a client started in the main checkout never takes the lane of whatever
+  started it. A shell wrapper that does not `exec` the proxy leaves the session unbound. This
+  lookup reads `/proc` on Linux and asks libproc on macOS.
+
+The Claude Code CLI was measured on 2026-12-03 (version 2.1.332, macOS, headless `-p`): started
+inside a worktree, it starts the server in that worktree, directly or through `uv run`; an entry
+added with `claude mcp add` in the main checkout behaves the same in a worktree session. The
+interactive terminal UI, the project `.mcp.json` approval flow and Linux were not measured.
+`claude --worktree <name>` starts the session in `.claude/worktrees/<name>` on the branch
+`worktree-<name>`, and it stays on that branch until it checks out another: key the lane to the
+branch the session actually uses, by `branch` or `branch_pattern`.
+
+**When a session is bound to no lane**, board reads work, and writes, `ack`, `ingest`, `pr_ci` and
+`ci_log` are refused with the reason:
+
+- the worktree has a detached `HEAD`, as it does during a rebase;
+- it is on the default branch (the one GitHub names for the configured repository or
+  `refs/remotes/origin/HEAD` does; with neither, `main` and `master`);
+- the session works only in a main checkout, or in no git checkout;
+- the directory or git's files there cannot be read, as for a removed worktree or a repository that
+  keeps its refs in `reftable`;
+- no lane of the worker matches the branch, or two of its lanes do.
+
+Nothing is cached: after a branch switch the next call is judged by the new branch. Keep the session
+on its lane's branch until the post-merge steps are recorded with `checklist_done`.
+
+**Older clients and remote daemons.** A proxy from before this version, a direct HTTP caller and a
+proxy talking to a remote endpoint report no checkout (a remote daemon is told nothing about the
+filesystem, so it cannot bind). While their worker holds two or more open lanes they are
+**read-only**: board reads, `pr_ci` and `ci_log` work as before, for all of the worker's lanes, and
+every write is refused. With one open lane they work as before.
+
+**Rollout.** Restart `plotroom serve`; it migrates the ledger on start, after saving a backup, and an
+older daemon does not open the migrated ledger. A running proxy keeps its version when the daemon is
+upgraded, so update any version pin in the client configuration and restart the sessions. Declare
+shared workers before starting their lanes.
+
+**Limits.** As with a directory binding, the client reports its own checkout: this tells sessions
+apart to stop mistakes and is not access control against a process of the same user. Delivery is
+per worker, not per lane: merge notices, trigger messages and a budget `stop` go to the worker's one
+channel. While a worker holds several lanes, reports read from its Claude Desktop session are
+recorded on no lane, a trigger that sends to it is tied to none, and its lane briefs list all of its
+claims with the other lanes' claims.
+
+**The tools a lane session needs** are `snapshot`, `next`, `wait`, `ack`, `claim`, `release`,
+`claims`, `overlaps`, `lane_update`, `lane_ready`, `checklist_done`, `deploy_report`, `run_report`,
+`ingest`, `pr_ci` and `ci_log`. Under Codex's `approval_policy = "never"` each needs approval in
+advance, for example in the repository's `.codex/config.toml`:
+
+```toml
+approval_policy = "never"
+
+[mcp_servers.plotroom]
+command = "plotroom"
+args = ["connect", "--stdio", "--existing-local", "--token-id", "AGENT_TOKEN_ID"]
+
+[mcp_servers.plotroom.tools.snapshot]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.next]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.wait]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.ack]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.claim]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.release]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.claims]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.overlaps]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.lane_update]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.lane_ready]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.checklist_done]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.deploy_report]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.run_report]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.ingest]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.pr_ci]
+approval_mode = "approve"
+[mcp_servers.plotroom.tools.ci_log]
+approval_mode = "approve"
+```
+
 ## Keep GitHub's rate limit for your other tools
 
 A personal access token's REST limit is 5,000 requests an hour, **shared by every token and OAuth

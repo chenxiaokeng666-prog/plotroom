@@ -30,6 +30,14 @@ import httpx
 from mcp.shared.inbound import NAME_BEARING_METHODS, encode_header_value
 from mcp_types import PROTOCOL_VERSION_META_KEY
 
+from plotroom.adapters.mcp.checkout import (
+    AncestorProcesses,
+    ancestor_processes,
+    report_headers,
+    session_checkout,
+)
+from plotroom.core.lane_binding import SessionCheckout
+
 log = logging.getLogger("plotroom.proxy")
 
 JSONRPC_INTERNAL_ERROR = -32603
@@ -199,6 +207,7 @@ class StdioProxy:
         bearer: str | None = None,
         current_endpoint: Callable[[], Awaitable[LocalEndpoint | None]] | None = None,
         directory: str | None = None,
+        ancestors: AncestorProcesses = ancestor_processes,
     ) -> None:
         if bearer is not None and not _BEARER.fullmatch(bearer):
             raise EndpointError("invalid bearer token")
@@ -206,6 +215,7 @@ class StdioProxy:
         self._target: _Endpoint = url
         self._bearer = bearer
         self._directory = directory  # an override; otherwise read afresh for each request
+        self._ancestors = ancestors  # where the client may work, when the proxy does not
         self._shown_url = _display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
@@ -480,11 +490,18 @@ class StdioProxy:
             target = self._target
             if self._bearer is not None:
                 headers["authorization"] = f"Bearer {self._bearer}"
-                # A bound token needs to know where its caller runs. Only a local daemon is told:
-                # a remote endpoint does not share this filesystem and learns nothing about it.
-                directory = self._directory if self._directory is not None else _working_directory()
-                if directory is not None and _is_local(target):
-                    headers[DIRECTORY_HEADER] = quote_from_bytes(os.fsencode(directory), safe="/")
+                # A bound token needs to know where its caller runs, and a shared one which
+                # checkout. Only a local daemon is told: a remote endpoint does not share this
+                # filesystem and learns nothing about it.
+                if _is_local(target):
+                    directory = (
+                        self._directory if self._directory is not None else _working_directory()
+                    )
+                    if directory is not None:
+                        headers[DIRECTORY_HEADER] = quote_from_bytes(
+                            os.fsencode(directory), safe="/"
+                        )
+                    headers.update(await self._checkout_headers(directory))
             stream = (
                 target.stream("POST", content=body, headers=headers)
                 if isinstance(target, LocalEndpoint)
@@ -563,6 +580,16 @@ class StdioProxy:
                 await self._emit(
                     _error_response(request_id, "the message cannot be forwarded to plotroom")
                 )
+
+    async def _checkout_headers(self, directory: str | None) -> dict[str, str]:
+        """The checkout the session works in, read afresh so a branch switch shows at once."""
+        try:
+            return await asyncio.to_thread(
+                lambda: report_headers(session_checkout(directory, self._ancestors))
+            )
+        except Exception as exc:  # the call still goes; the daemon is told nothing could be read
+            log.warning("could not read the session's checkout: %s", type(exc).__name__)
+            return report_headers(SessionCheckout("unreadable"))
 
     def _client_gone(self) -> None:
         """Nobody reads stdout any more: abort every call, so the server stops working for them."""

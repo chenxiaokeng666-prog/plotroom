@@ -1,0 +1,222 @@
+"""Lane sessions that share one worker token, through real ``plotroom connect --stdio`` processes.
+
+Each session is told apart by the git worktree it works in, in every client shape: the proxy
+started in the worktree, or started in the main checkout by a client that works in the worktree.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sys
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+from itertools import count
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gitrepo import add_worktree, git, make_repository
+from patience import hang_guard
+from plotroom.adapters.mcp.server import build_app
+from plotroom.app.tokens import TokenRegistry
+from plotroom.core.ledger import Ledger
+from plotroom.core.worker_ci import WORKER_CI_REFUSAL
+from rawproxy import RawProxy, modern_call, spawn_proxy
+from slow_server import serving_app
+from test_lane_binding import HEAD_A, HEAD_B, open_ledger, seed, seed_pulls, stored, two_lanes
+from test_worker_ci import lane
+
+pytestmark = pytest.mark.usefixtures("token_home")
+
+# A client: it stays alive as the parent of the command it runs in the given directory.
+_CLIENT = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[2:], cwd=sys.argv[1]))"
+
+
+def client(runs_in: Path) -> tuple[str, ...]:
+    return (sys.executable, "-c", _CLIENT, str(runs_in))
+
+
+def uv() -> tuple[str, ...]:
+    found = shutil.which("uv")
+    if found is None:
+        pytest.skip("uv is not installed")
+    return (
+        found,
+        "run",
+        "--no-project",
+        "--offline",
+        "--no-config",
+        "--python",
+        sys.executable,
+        "--",
+    )
+
+
+@dataclass
+class World:
+    ledger: Ledger
+    url: str
+    agent: str
+    solo: str
+    main: Path
+    a: Path  # a worktree beside the main checkout, on feature/a
+    b: Path  # one inside it, on feature/b
+    c: Path  # one on feature/c, detached to begin with
+    plain: Path  # an ordinary checkout of another clone
+
+
+@pytest.fixture
+async def world(tmp_path: Path) -> AsyncGenerator[World]:
+    main = make_repository(tmp_path / "repo")
+    a = add_worktree(main, tmp_path / "lane-a", "feature/a")
+    b = add_worktree(main, main / ".claude" / "worktrees" / "lane-b", "feature/b")
+    c = add_worktree(main, tmp_path / "lane-c", "feature/c")
+    git(c, "switch", "--quiet", "--detach")
+    plain = make_repository(tmp_path / "plain")
+    tokens = TokenRegistry(tmp_path / "data")
+    agent = tokens.issue("fixture", "worker:agent", local=False).bearer
+    solo = tokens.issue("fixture", "worker:solo", local=False).bearer
+    (tmp_path / "ledger").mkdir()
+    async with open_ledger(tmp_path / "ledger") as ledger:
+        await seed(
+            ledger,
+            *two_lanes(),
+            lane("c", "agent", "feature/c"),
+            lane("s", "solo", "feature/s"),
+        )
+        await seed_pulls(ledger)
+        app = build_app(
+            ("fixture",),
+            ("127.0.0.1:*",),
+            ledgers={"fixture": ledger},
+            authenticate=tokens.authenticate,
+        )
+        async with serving_app(app) as url:
+            yield World(ledger, url, agent, solo, main, a, b, c, plain)
+
+
+class Session:
+    def __init__(self, proxy: RawProxy) -> None:
+        self.proxy = proxy
+        self._ids = count(1)
+
+    async def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
+        request_id = next(self._ids)
+        self.proxy.send(modern_call(request_id, tool, arguments))
+        reply = await self.proxy.answer(request_id)
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    async def data(self, tool: str, **arguments: Any) -> Any:
+        reply = await self.call(tool, **arguments)
+        assert reply["ok"], reply
+        return reply["data"]
+
+    async def refusal(self, tool: str, **arguments: Any) -> str:
+        reply = await self.call(tool, **arguments)
+        assert not reply["ok"], reply
+        assert reply["error"]["code"] == "forbidden", reply
+        return reply["error"]["message"]
+
+
+async def session(
+    world: World, cwd: Path, *, launcher: tuple[str, ...] = (), token: str | None = None
+) -> Session:
+    env = {"PLOTROOM_TOKEN": token or world.agent}
+    return Session(await spawn_proxy("--url", world.url, env=env, cwd=cwd, launcher=launcher))
+
+
+async def work_own_lane(
+    session: Session, world: World, own: str, other: str, pulls: dict[str, tuple[int, int, str]]
+) -> None:
+    """The acceptance: claim, lane_ready, pr_ci and ci_log on its own lane and no other."""
+    number, job, head = pulls[own]
+    foreign_number, foreign_job, foreign_head = pulls[other]
+    await session.data(
+        "claim", lane=own, globs=[f"src/{own}/**"], reason="work", request_id=f"claim-{own}"
+    )
+    await session.data("lane_ready", lane=own, pr=number, head_sha=head, request_id=f"ready-{own}")
+    assert (await session.data("pr_ci", pr=number))["head_sha"] == head
+    assert (await session.data("ci_log", job=job))["lines"] == ["boom"]
+
+    before = await stored(world.ledger, other)
+    claim = {"lane": other, "globs": ["x"], "reason": "r", "request_id": f"x-{own}"}
+    ready = {
+        "lane": other,
+        "pr": foreign_number,
+        "head_sha": foreign_head,
+        "request_id": f"y-{own}",
+    }
+    report = {"kind": "claude.turn_report", "session_id": own, "body": "r", "lane": other}
+    refused: list[tuple[str, dict[str, Any]]] = [
+        ("claim", claim),
+        ("lane_ready", ready),
+        ("ingest", report),
+    ]
+    for tool, arguments in refused:
+        assert f"bound to lane '{own}'" in await session.refusal(tool, **arguments)
+    assert await stored(world.ledger, other) == before
+    assert (await session.refusal("pr_ci", pr=foreign_number)).startswith(WORKER_CI_REFUSAL)
+    assert (await session.refusal("ci_log", job=foreign_job)).startswith(WORKER_CI_REFUSAL)
+    start = {"lane": "n", "worker": "agent", "branch": "n", "work_items": list[str]()}
+    orchestrator_only: list[tuple[str, dict[str, Any]]] = [
+        ("lane_start", start),
+        ("lane_archive", {"lane": own}),
+        ("freeze", {"reason": "r"}),
+    ]
+    for tool, arguments in orchestrator_only:
+        assert "may not execute" in await session.refusal(tool, **arguments, request_id="o")
+
+
+PULLS = {"a": (5, 12, HEAD_A), "b": (6, 22, HEAD_B)}
+
+
+async def test_two_sessions_with_one_token_each_work_their_own_lane(world: World) -> None:
+    # Codex starts the proxy in the worktree. Another client works in its worktree and starts
+    # the proxy, through uv, in the main checkout.
+    codex = await session(world, world.a)
+    claude = await session(world, world.b, launcher=(*client(world.main), *uv()))
+    try:
+        async with hang_guard():
+            await asyncio.gather(
+                work_own_lane(codex, world, "a", "b", PULLS),
+                work_own_lane(claude, world, "b", "a", PULLS),
+            )
+    finally:
+        await asyncio.gather(codex.proxy.close(), claude.proxy.close())
+
+
+async def test_the_other_client_shapes_and_a_branch_switch(world: World) -> None:
+    # As Claude Code's CLI was measured: client and proxy both in the worktree.
+    direct = await session(world, world.a, launcher=client(world.a))
+    through_uv = await session(world, world.a, launcher=(*client(world.a), *uv()))
+    # A client in the main checkout, started by a process in a lane worktree.
+    nested = await session(
+        world, world.a, launcher=(*client(world.main), *client(world.main), *uv())
+    )
+    detached = await session(world, world.c)
+    solo = await session(world, world.plain, token=world.solo)
+    sessions = (direct, through_uv, nested, detached, solo)
+    claim: dict[str, Any] = {"globs": ["docs/**"], "reason": "work"}
+    try:
+        async with hang_guard():
+            for number, bound in enumerate((direct, through_uv)):
+                await bound.data("claim", lane="a", request_id=f"d{number}", **claim)
+                refused = await bound.refusal("claim", lane="b", request_id=f"e{number}", **claim)
+                assert "bound to lane 'a' by its branch 'feature/a'" in refused
+
+            refused = await nested.refusal("claim", lane="a", request_id="n", **claim)
+            assert "main checkout only" in refused
+            assert (await nested.data("snapshot"))["project"] == "fixture"
+
+            refused = await detached.refusal("claim", lane="c", request_id="c1", **claim)
+            assert "detached HEAD" in refused
+            git(world.c, "switch", "--quiet", "feature/c")
+            await detached.data("claim", lane="c", request_id="c2", **claim)
+
+            # A lane worker with its own token in a plain checkout is as it was.
+            await solo.data("claim", lane="s", request_id="s", **claim)
+    finally:
+        await asyncio.gather(*(entry.proxy.close() for entry in sessions))
