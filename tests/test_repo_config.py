@@ -135,7 +135,9 @@ def test_the_ci_options_end_a_hung_test_and_name_it(tmp_path: Path) -> None:
         "faulthandler_timeout=1" if option.startswith("faulthandler_timeout=") else option
         for option in options
     ]
-    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    # With plugin autoload off, the child would not know -n: this run's -p flags do not reach it.
+    dropped = {"PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"}
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *options],
         cwd=tmp_path,

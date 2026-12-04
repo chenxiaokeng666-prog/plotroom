@@ -71,6 +71,7 @@ context: []
 - Public repository: no private host or project names. American English.
 - Local evidence on `be14d09`, CI's options, 4 workers, empty `HOME`: Python 3.15.2 with the collected order reversed, 2,703 passed in 156 s; Python 3.14 under the #329 freeze throttle (`throttle.py 20 60`, about a quarter speed), 2,703 passed in 425 s, slowest test 75 s. Nothing was written under `HOME`. No test failed in any parallel run, so no test needed a fix or isolation.
 - After the review patches and a merge of `main` (release 0.3.2): ruff, pyright and depcheck clean; the CI command at 4 workers, 2,703 passed in 140 s. The three CI runs are reported on the pull request.
+- PR review, two findings, both patched: `CONTRIBUTING.md` now says the hung test is named only if its limit expires, and the run ends, before the step limit; the hang probe drops an inherited `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, which made the child reject `-n` (reproduced: exit 4, `unrecognized arguments: -n --dist`).
 
 ## Plan Change Log
 

@@ -55,6 +55,11 @@ with the test's name:
 worker 'gw0' crashed while running 'tests/test_example.py::test_name'
 ```
 
+In CI that name appears only if the test's 300 seconds run out, and the new worker and the rest of
+the run finish, before the `Tests` step reaches its 12 minutes. Whichever limit expires first
+decides: a test that starts more than about seven minutes into the step is cut off by the step
+timeout instead, and the failure names only the step.
+
 The stacks are earlier in the output. For a sync test they show the line it is stuck on; for an
 async test stuck at an `await` they show only the event loop, so go by the test's name. The worker
 exits without running any teardown, so after a local run check for child processes the test left
