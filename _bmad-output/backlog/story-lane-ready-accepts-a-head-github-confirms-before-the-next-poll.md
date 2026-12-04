@@ -21,7 +21,7 @@ tracker_status: backlog
 
 ## Requirements
 
-Verify: when the projection's head for the PR differs from the given head and an on-demand read of GitHub confirms the given head, `lane_ready` refreshes that PR's row (or the parts the checklist binds to) and succeeds in the same call. When GitHub's head differs from the given head, it still refuses with the current message. When the on-demand read is unavailable or held by the rate-limit floor (#355), it refuses as today. The on-demand read counts toward the on-demand spend in the poll log. Tests cover all three paths, and `docs/tools.md` drops the retry advice for the confirmed case.
+Verify: when the projection's head for the PR differs from the given head and an on-demand read of GitHub confirms the given head, `lane_ready` refreshes that PR's row (or the parts the checklist binds to) and succeeds in the same call. The same holds when the PR has no projection row yet (a PR opened since the last poll): an on-demand read confirms the PR is open, is on the lane's branch and has the given head, and the call succeeds. When GitHub's head differs from the given head, it still refuses with the current message. When the on-demand read is unavailable or held by the rate-limit floor (#355), it refuses as today. The on-demand read counts toward the on-demand spend in the poll log. Tests cover all three paths, and `docs/tools.md` drops the retry advice for the confirmed case.
 
 ## References
 

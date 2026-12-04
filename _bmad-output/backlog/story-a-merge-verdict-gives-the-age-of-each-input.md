@@ -17,7 +17,7 @@ tracker_status: backlog
 
 ## Description
 
-A merge verdict's `as_of` is the oldest observation it used (`GATE_AS_OF_IS` in `src/plotroom/core/merge_gate.py`). In a trial, that was the pull request row, which `pull_max_age` allows to be up to (60 + 2) times `poll_seconds` old, while the checks were minutes old. An operator read `as_of` as the age of all the evidence and took a REFUSE for a stale read. The verdict should say which input is oldest, and how old each input is, so `as_of` cannot be misread.
+A merge verdict's `as_of` is the oldest timestamp among the snapshot inputs in its watermark (`GATE_AS_OF_IS` in `src/plotroom/core/merge_gate.py`), which can include inputs a rule never evaluated when an earlier rule refused first. In a trial, that was the pull request row, which `pull_max_age` allows to be up to (60 + 2) times `poll_seconds` old, while the checks were minutes old. An operator read `as_of` as the age of all the evidence and took a REFUSE for a stale read. The verdict should say which input is oldest, and how old each input is, so `as_of` cannot be misread.
 
 ## Requirements
 

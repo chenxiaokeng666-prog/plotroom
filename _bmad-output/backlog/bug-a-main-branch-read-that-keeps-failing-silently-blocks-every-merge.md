@@ -46,7 +46,7 @@ In `src/plotroom/adapters/github/details.py`, `_refresh`'s `except _READ_ERRORS`
 3. **The board says main is unreadable**
    **Given** the main-branch read has failed for longer than one poll interval
    **When** a client reads the board or a merge verdict
-   **Then** it says main's CI is unreadable and since when, so an operator does not have to infer it from `overlap_unreadable`
+   **Then** it names the failing read (`main_runs`, the main-branch run list the comparison waits on) and when it began failing, so an operator does not have to infer it from `overlap_unreadable`; main's CI verdict (`main_ci`) keeps reporting its own state separately
 4. **Tests and docs**
    **Given** the test suite and `docs/running.md`
    **When** a reader looks up projection failures
