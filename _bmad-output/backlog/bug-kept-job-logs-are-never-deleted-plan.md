@@ -1,0 +1,87 @@
+---
+title: 'Delete kept job logs nobody can reach'
+type: bugfix
+ticket: '11'
+created: '2026-12-03'
+status: in-progress
+baseline_revision: '5ee4f35c9ab3cb3605672c7642bc17ec51afc8d5'
+route: full
+route_source: auto
+risk: low
+review: ''
+review_source: ''
+lenses_ran: []
+review_loop_iteration: 0
+context: []
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** Kept `job_logs` resources, up to 256 KiB each, are never deleted, so the store and its backups grow without bound.
+
+**Approach:** A sweep in the detail poll deletes a kept log once its job is on no open PR's current head and in no open red-main item, and has been so for a grace period.
+
+## Boundaries & Constraints
+
+**Always:** No GitHub requests. A bounded number of logs per cycle, in rotation. Grace is measured from the first sweep that finds a log unreachable, and starts over if it is reachable again. Anything the poller would download again is reachable. `ci_log`'s output and access rules do not change.
+
+**Never:** No schema migration, no new setting, no change to what is downloaded. Log text is never loaded into Python by the sweep.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|--------------|---------------------------|----------------|
+| PR head moved, PR closed or merged | unreachable past grace | deleted | none |
+| Same, within grace | unreachable | kept, `ci_log` returns it to clerk and orchestrator; a worker gets `forbidden` | none |
+| Log on an open PR's head | owned or not | kept | none |
+| Red-main log, item open or acknowledged | job listed by the item, or its run is the item's | kept | none |
+| Red-main log, item cleared | past grace | deleted | none |
+| Reachable again | marked, then reopened | mark removed; a full grace follows the next loss | none |
+| Many logs | more than one batch | one batch a cycle, all visited in rotation | none |
+| Cooldown | no GitHub reads allowed | sweep still runs | none |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `src/plotroom/adapters/github/details.py` -- `GitHubDetailPoller.poll` returns early under a cooldown; `_read_job_log` saves `GitHubResource((), attributes=...)` with empty `as_of`; PR logs carry `pull_head_sha`, red-main logs `run` = `id/attempt`. Not `_refresh` (another lane).
+- `src/plotroom/core/main_red.py` -- `JOB_LOGS`, `MAIN_RED`; the item's subject is the run key, its context lists `jobs[].id`; acknowledged items are `snoozed`, still active.
+- `src/plotroom/core/unit_of_work.py`, `src/plotroom/ports/store.py`, `src/plotroom/adapters/store_sqlite/{github_sql,ledger_sql}.py` -- resource port; no delete exists. `github_resources` primary key is (repository, resource, scope).
+- `tests/test_worker_ci.py` -- poller and ledger fixtures to reuse.
+
+## Tasks & Acceptance
+
+**Execution:**
+- [x] `tests/test_log_retention.py` -- drive `GitHubDetailPoller.poll` first, run red on the defect; then the matrix
+- [x] `src/plotroom/core/log_retention.py` -- the grace period, batch size and sweep
+- [x] store port, unit of work and SQLite -- page kept logs (scope and small fields only, after a cursor, limited), mark one, delete one resource
+- [x] `src/plotroom/adapters/github/details.py` -- run the sweep at the start of `poll`
+- [x] `docs/tools.md` -- retention rule and grace period
+
+**Acceptance Criteria:**
+- Given a log the sweep deleted, when the next polls run, then it is not downloaded again.
+- Given a sweep, when it runs, then it makes no HTTP request.
+
+## Implementation Notes
+
+Approval: the checkpoint's approval came from the coordinator's brief (it approved building #353), not from a separate prompt in this session. Implemented directly by the session, not a coding subagent: the investigation was already loaded.
+
+Before the change, `test_the_poll_deletes_the_log_of_a_closed_pull_request_after_the_grace_period`, which drives only the existing poller and ledger, failed: `ci_log` still returned the log 25 hours after its PR closed.
+
+## Plan Change Log
+
+## Review Triage Log
+
+## Design Notes
+
+The mark is the log row's own `as_of`, empty on every kept log today, so it needs no migration, never shows in `ci_log` (which returns `attributes`) and dies with the row. Existing logs start their grace at their first sweep after the upgrade. The scope cursor is a fetch cursor. A reachable-again spell shorter than one rotation can go unseen, so the guarantee is the grace less one rotation.
+
+Grace: 24 hours. Batch: 50 logs a cycle.
+
+## Verification
+
+**Commands:**
+- `uv run pytest tests/test_log_retention.py tests/test_worker_ci.py tests/test_main_red.py` -- expected: pass
+- `uv run ruff check src tests && uv run ruff format --check src tests && uv run pyright && uv run python tests/depcheck.py && uv run pytest` -- expected: clean

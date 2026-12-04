@@ -90,6 +90,7 @@ from plotroom.core.github_projection import (
     recorded_unreadable,
 )
 from plotroom.core.ledger import Ledger
+from plotroom.core.log_retention import sweep_job_logs
 from plotroom.core.main_red import (
     JOB_LOGS,
     MAX_JOBS,
@@ -380,6 +381,8 @@ class GitHubDetailPoller:
 
     async def poll(self, client: httpx.AsyncClient) -> None:
         repository = self.api.repository
+        # Deleting old job logs costs no request, so no cooldown or hold puts it off.
+        await self.ledger.run("system", lambda uow: sweep_job_logs(uow, repository))
         if await self.cooling_down(essential=True):
             return
         budget = self.api.budget

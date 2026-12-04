@@ -25,6 +25,8 @@ from plotroom.core.github import (
 )
 from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource, refusal_reason
 from plotroom.core.lanes import Lane, with_projected_pr
+from plotroom.core.log_retention import KeptLog
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_lane import owning_lane
 from plotroom.core.pulls import PullListing
 
@@ -358,6 +360,55 @@ async def save_github_resource(
             "generation": result.generation,
             "as_of": result.as_of,
         },
+    )
+
+
+# The primary key's range gives the page; the log's text stays in SQLite.
+KEPT_JOB_LOGS = text("""
+    SELECT scope, as_of, json_extract(attributes, '$.pull_head_sha') AS pull_head,
+      json_extract(attributes, '$.run') AS run
+    FROM github_resources
+    WHERE repository = :repository AND resource = :resource AND scope > :after
+    ORDER BY scope
+    LIMIT :limit
+""")
+MARK_JOB_LOG = text("""
+    UPDATE github_resources SET as_of = :as_of
+    WHERE repository = :repository AND resource = :resource AND scope = :scope
+""")
+DELETE_JOB_LOG = text("""
+    DELETE FROM github_resources
+    WHERE repository = :repository AND resource = :resource AND scope = :scope
+""")
+
+
+async def kept_job_logs(
+    connection: AsyncConnection, repository: str, after: str, limit: int
+) -> tuple[KeptLog, ...]:
+    rows = await connection.execute(
+        KEPT_JOB_LOGS,
+        {"repository": repository, "resource": JOB_LOGS, "after": after, "limit": limit},
+    )
+    return tuple(KeptLog(row.scope, row.pull_head, row.run, row.as_of) for row in rows)
+
+
+async def mark_job_log(
+    connection: AsyncConnection, repository: str, scope: str, unreachable_since: str
+) -> None:
+    await connection.execute(
+        MARK_JOB_LOG,
+        {
+            "repository": repository,
+            "resource": JOB_LOGS,
+            "scope": scope,
+            "as_of": unreachable_since,
+        },
+    )
+
+
+async def delete_job_log(connection: AsyncConnection, repository: str, scope: str) -> None:
+    await connection.execute(
+        DELETE_JOB_LOG, {"repository": repository, "resource": JOB_LOGS, "scope": scope}
     )
 
 

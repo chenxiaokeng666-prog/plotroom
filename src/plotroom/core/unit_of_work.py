@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from plotroom.core.checklists import Checklist
     from plotroom.core.goal_projection import StoredGoal
     from plotroom.core.human_queue import Decision
+    from plotroom.core.log_retention import KeptLog
     from plotroom.core.outbox import OutboxLease, OutboxMessage
     from plotroom.core.triggers import Trigger
 
@@ -295,6 +296,15 @@ class UnitOfWork:
         self, repository: str, resource: str, scope: str = ""
     ) -> GitHubResource | None:
         return await self._tx.github_resource(repository, resource, scope)
+
+    async def kept_job_logs(self, repository: str, after: str, limit: int) -> tuple[KeptLog, ...]:
+        return await self._tx.kept_job_logs(repository, after, limit)
+
+    async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None:
+        await self._tx.mark_job_log(repository, scope, unreachable_since)
+
+    async def delete_job_log(self, repository: str, scope: str) -> None:
+        await self._tx.delete_job_log(repository, scope)
 
     async def save_github_resource(
         self, repository: str, resource: str, scope: str, result: GitHubResource
