@@ -82,6 +82,10 @@ One quick lens over the combined diff of tickets 17 and 16. For this ticket: med
 - low, patched: a second-run projection refusal described the rolled-back row; every projection refusal on the second run now raises the first refusal's message.
 - low, patched: a read refusal did not recheck for a receipt a concurrent retry had committed; it does now.
 
+Copilot review on the PR:
+
+- patched: a poll that moved the row while GitHub was read could be overwritten by the answer when both carried the same `updated_at`; the row is applied only while its version is the one the refusal saw; `test_a_row_a_poll_moved_during_the_read_is_not_overwritten`.
+
 ## Design Notes
 
 This reverses one boundary of the earlier refusal-message plan ("never accept the head on the strength of the read"), as ticket 16 asks. Its other rules stay: no read in the transaction, 5 seconds at most, a repeat inside the 10-second window gets no answer, concurrent callers share a read.

@@ -733,6 +733,9 @@ class Ledger:
         )
 
         async def project(uow: UnitOfWork) -> None:
+            held = await uow.pull_request(refusal.repository, refusal.pr)
+            if (held.version if held is not None else None) != refusal.version:
+                return  # a poll moved the row while GitHub was read, so what it holds stands
             if refusal.supersedes is not None:  # replaced by this call, so no dropped item
                 await invalidate_checklist(uow, await uow.find_checklist(refusal.supersedes))
             await apply_pull_read(uow, refusal.repository, pull, as_of, merges=merges)

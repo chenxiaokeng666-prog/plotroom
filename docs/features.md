@@ -321,7 +321,8 @@ A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lan
 current head SHA before `lane_ready` can attach one. When the projection holds another head for the
 PR, or has no row for it yet, `lane_ready` reads the PR from GitHub in the same call. If that fresh
 read shows the PR open, from the repository itself, on the lane's branch and at the head you gave,
-Plotroom records the row and accepts the call, so a new push or a new PR needs no wait. A row the
+Plotroom records the row and accepts the call, so a new push or a new PR needs no wait. If a poll
+changed the row while GitHub was read, the poll's row stands. A row the
 read adds is kept only if the call is accepted. Before the first pull request list poll has
 completed, a PR with no row is refused without a read.
 
@@ -351,7 +352,7 @@ Every other head change drops a pending checklist: a push, rebase or force-push,
 something, a merge of a commit that is not on the default branch, and two or more default-branch
 merges between two polls. So does anything Plotroom cannot decide: a read that fails, times out
 after 10 seconds or is held back by the rate limit, a comparison of 300 files or more, a file both
-sides changed that has no patch, or a PR file the default branch renamed. The lane returns to
+sides changed that has no patch or in which both made one same edit among others, or a PR file the default branch renamed. The lane returns to
 `active` and the orchestrator gets a `checklist_dropped` item with the lane, the PR, both heads and
 the dropped steps. While the PR is open, declare them again with `lane_ready`; once it has merged,
 follow them up from the item. The item clears when the lane declares a new checklist or is archived,

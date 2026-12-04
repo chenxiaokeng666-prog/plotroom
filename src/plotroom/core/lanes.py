@@ -41,8 +41,8 @@ class HeadNotProjected(ProjectionRefusal):
 
     The projection trails a push by up to a poll, so the head given may be right. The ledger
     asks GitHub, outside the transaction, and accepts only what that read confirms. ``mismatch``
-    is true when the projection holds the PR at another head. ``supersedes`` names the lane
-    whose checklist the call replaces.
+    is true when the projection holds the PR at another head. ``version`` is that row's version,
+    or None with no row. ``supersedes`` names the lane whose checklist the call replaces.
     """
 
     def __init__(
@@ -54,6 +54,7 @@ class HeadNotProjected(ProjectionRefusal):
         pr: int,
         given: str,
         mismatch: bool,
+        version: int | None,
         supersedes: str | None,
     ) -> None:
         super().__init__(message)
@@ -62,6 +63,7 @@ class HeadNotProjected(ProjectionRefusal):
         self.pr = pr
         self.given = given
         self.mismatch = mismatch
+        self.version = version
         self.supersedes = supersedes
 
 
@@ -239,6 +241,7 @@ async def _projection_mismatch(
         branch=lane.branch,
         pr=number,
         given=given,
+        version=held.version if held is not None else None,
         supersedes=lane.id if "checklist" in args else None,
     )
     if held is None:

@@ -294,6 +294,30 @@ async def test_a_row_newer_than_the_read_is_not_overwritten(board: Ledger) -> No
     assert row.head_sha == HELD
 
 
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_row_a_poll_moved_during_the_read_is_not_overwritten(
+    board: Ledger, held: bool
+) -> None:
+    newer = "c" * 40
+    if held:
+        await project(board, open_pull())
+    else:
+        await project(board)
+
+    async def read(_number: int, _given: str) -> ObservedPull | None:
+        # The poll commits a later push, stamped with the same second as the answer.
+        await project(board, open_pull(head=newer))
+        return open_pull(head=PUSHED)
+
+    board.read_open_pull = read
+    with pytest.raises(LedgerError) as raised:
+        await ready(board, pr=12, head=PUSHED)
+    assert raised.value.code == "conflict"
+    row = await board.run("system", lambda uow: uow.pull_request(REPO, 12))
+    assert row is not None
+    assert row.head_sha == newer
+
+
 async def test_a_second_open_pr_on_the_branch_rolls_the_read_row_back(board: Ledger) -> None:
     await project(board, open_pull(13, head="d" * 40))
     answering(board, pushed())
