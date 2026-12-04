@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from plotroom.core.checklists import HeadMove
 from plotroom.core.events import FieldSpec, NewEvent
 from plotroom.core.github_projection import (
     ASK_COMMENT_HISTORY,
@@ -242,13 +243,22 @@ async def apply_pull_poll(
     baseline: FetchCursor | None,
     pulls: tuple[ObservedPull, ...],
     as_of: str,
+    *,
+    merges: frozenset[HeadMove] = frozenset(),
 ) -> bool:
     watermark = max((pull.updated_at for pull in pulls), default="")
     if baseline is not None:
         watermark = max(baseline.watermark, watermark)
     cursor = FetchCursor(watermark, as_of, 1 if baseline is None else baseline.generation + 1)
     return await apply_pull_page(
-        uow, repository, baseline, pulls, as_of, initial=baseline is None, cursor=cursor
+        uow,
+        repository,
+        baseline,
+        pulls,
+        as_of,
+        initial=baseline is None,
+        cursor=cursor,
+        merges=merges,
     )
 
 
@@ -262,6 +272,7 @@ async def apply_pull_page(
     initial: bool,
     cursor: FetchCursor | None = None,
     progress: PullBackfill | None = None,
+    merges: frozenset[HeadMove] = frozenset(),
 ) -> bool:
     """Project one page of a pull request walk; return False when the cursor moved meanwhile.
 
@@ -275,12 +286,27 @@ async def apply_pull_page(
     for observed in pulls:
         await _project_pull(uow, repository, observed, as_of, branches, initial=initial)
     for branch in sorted(branches):
-        await refresh_ready_lanes(uow, repository, branch)
+        await refresh_ready_lanes(uow, repository, branch, merges)
     await save_pull_backfill(uow, repository, progress, as_of)
     if cursor is not None:
         await uow.save_fetch_cursor(repository, PULL_REQUESTS, cursor)
         await uow.save_fetch_retry(repository, PULL_REQUESTS, None)
     return True
+
+
+async def apply_pull_read(
+    uow: UnitOfWork,
+    repository: str,
+    observed: ObservedPull,
+    as_of: str,
+    *,
+    merges: frozenset[HeadMove] = frozenset(),
+) -> None:
+    """Project one pull request read on demand, leaving the list walk's cursors alone."""
+    branches: set[str] = set()
+    await _project_pull(uow, repository, observed, as_of, branches, initial=False)
+    for branch in sorted(branches):
+        await refresh_ready_lanes(uow, repository, branch, merges)
 
 
 async def save_pull_backfill(

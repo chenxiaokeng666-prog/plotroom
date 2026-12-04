@@ -31,7 +31,12 @@ from plotroom.core.budgets import (
     budget_open,
     validate_openrouter_budget,
 )
-from plotroom.core.checklists import CHECKLIST_ARG, CHECKLIST_EMPTY, CHECKLIST_EMPTY_FIELDS
+from plotroom.core.checklists import (
+    CHECKLIST_ARG,
+    CHECKLIST_DROPPED,
+    CHECKLIST_EMPTY,
+    CHECKLIST_EMPTY_FIELDS,
+)
 from plotroom.core.claims import CLAIM_OVERLAP, PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, claim, release
 from plotroom.core.clerk_import import (
     CLERK_IMPORT_ENTRY,
@@ -223,6 +228,14 @@ def build_catalog(
     catalog.register_item(MAIN_RED_ITEM)
     catalog.register_item(MAIN_UNVERIFIED_ITEM)
     catalog.register_item(LANE_MERGE_UNROUTED_ITEM)
+    catalog.register_item(
+        ItemKind(
+            CHECKLIST_DROPPED,
+            10,
+            True,
+            ("Declare the item's steps again while the PR is open; once merged, follow them up",),
+        )
+    )
     events.register(EventKind(FLAKE_EVENT, FLAKE_FIELDS, frozenset({"system"})))
     events.register(EventKind(MAIN_FLAKE_EVENT, FAILURE_FIELDS, frozenset({"system"})))
     catalog.register_item(ItemKind(FLAKE_CANDIDATE, 10, False, ("Investigate the flaky check",)))

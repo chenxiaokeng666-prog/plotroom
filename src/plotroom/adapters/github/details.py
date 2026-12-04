@@ -19,6 +19,7 @@ from plotroom.adapters.github import (
     GitHubRefused,
     GitHubServerError,
     GitHubUnavailable,
+    parse_pull,
     repository_client,
 )
 from plotroom.adapters.github.budget import hold_until, merge_verdict_live
@@ -32,6 +33,7 @@ from plotroom.adapters.github.ci import (
 )
 from plotroom.adapters.github.commit_statuses import fetch_commit_statuses
 from plotroom.adapters.github.deployments import poll_deployments
+from plotroom.adapters.github.head_merge import only_merges_default_branch
 from plotroom.adapters.github.issue_details import (
     IssueRelationshipReadError,
     fetch_comment_backfill,
@@ -57,6 +59,7 @@ from plotroom.core.github import (
     PULL_REQUESTS,
     FetchCursor,
     FetchRetry,
+    ObservedPull,
     PullRequest,
     apply_ask_comment_history,
     apply_comments,
@@ -126,6 +129,7 @@ MERGE_SHA_READ_TIMEOUT = 3
 MIN_MERGE_SHA_READ = 0.2
 PULL_HEAD_CACHE_SECONDS = 10
 PULL_HEAD_READ_TIMEOUT = 5
+HEAD_MERGE_READ_TIMEOUT = 10  # about six reads; too short drops a good checklist
 FAILING_REPORT_EVERY = timedelta(minutes=10)  # how often a read that keeps failing says so
 _READ_ERRORS = (
     GitHubUnavailable,
@@ -218,7 +222,9 @@ class GitHubDetailPoller:
         self._failing_logged: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._junit_offset = 0
         # (PR, head asked about) -> (when its last read began, that read)
-        self._pull_head_reads: dict[tuple[int, str], tuple[float, asyncio.Task[str | None]]] = {}
+        self._open_pull_reads: dict[
+            tuple[int, str], tuple[float, asyncio.Task[ObservedPull | None]]
+        ] = {}
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -243,16 +249,16 @@ class GitHubDetailPoller:
         ):
             return None
 
-    async def read_pull_head(self, number: int, given: str) -> str | None:
-        """The head GitHub reports for an open PR right now; None when it cannot say.
+    async def read_open_pull(self, number: int, given: str) -> ObservedPull | None:
+        """An open PR as GitHub reports it right now; None when it cannot say.
 
         Reads are throttled per PR and given head, so a retry loop with one head does not hammer
         GitHub, while a newly pushed head always gets its own read. Inside the window a repeat
-        gets None, which asserts nothing, rather than a head that may no longer be current.
+        gets None, which asserts nothing, rather than an answer that may no longer be current.
         Callers with the same head that arrive while a read is under way share it.
         """
         key = (number, given)
-        seen = self._pull_head_reads.get(key)
+        seen = self._open_pull_reads.get(key)
         if seen is not None:
             started, task = seen
             if not task.done():
@@ -260,34 +266,58 @@ class GitHubDetailPoller:
             if monotonic() - started < PULL_HEAD_CACHE_SECONDS:
                 return None
         now = monotonic()
-        self._pull_head_reads = {
+        self._open_pull_reads = {
             known: (began, read)
-            for known, (began, read) in self._pull_head_reads.items()
+            for known, (began, read) in self._open_pull_reads.items()
             if not read.done() or now - began < PULL_HEAD_CACHE_SECONDS
         }
-        task = asyncio.create_task(self._read_pull_head(number))
-        self._pull_head_reads[key] = (now, task)
+        task = asyncio.create_task(self._read_open_pull(number))
+        self._open_pull_reads[key] = (now, task)
         return await asyncio.shield(task)
 
-    async def _read_pull_head(self, number: int) -> str | None:
+    async def _read_open_pull(self, number: int) -> ObservedPull | None:
         try:
             async with (
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
                 repository_client(self.credential) as client,
                 self._counted("read_pull_head"),
             ):
-                if await self.cooling_down():  # a diagnostic note is not worth the reserve
+                if await self.cooling_down():  # an early answer is not worth the reserve
                     return None
-                current = obj(
+                current = parse_pull(
                     await self.api.get(client, await self.credential.token(), f"/pulls/{number}")
                 )
-                head = string(obj(current["head"])["sha"])
-                return head if current["state"] == "open" and valid_git_sha(head) else None
+                if (
+                    current.number != number
+                    or current.state != "open"
+                    or not valid_git_sha(current.head_sha)
+                ):
+                    return None
+                return current
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
             return None
         except (*_READ_ERRORS, TimeoutError):
             return None
+
+    async def read_head_merge(self, before: str, after: str) -> bool:
+        """Whether ``after`` only merges the default branch into ``before``; False if unknown."""
+        try:
+            async with (
+                asyncio.timeout(HEAD_MERGE_READ_TIMEOUT),
+                repository_client(self.credential) as client,
+                self._counted("read_head_merge"),
+            ):
+                if await self.cooling_down():  # a checklist is not worth the reserve
+                    return False
+                return await only_merges_default_branch(
+                    self.api, client, await self.credential.token(), before, after
+                )
+        except GitHubRateLimited as exc:
+            await self.record_rate_limit(exc)
+            return False
+        except (*_READ_ERRORS, TimeoutError):
+            return False
 
     async def read_gate_snapshot(
         self, client: httpx.AsyncClient, snapshot: GateSnapshot

@@ -339,17 +339,47 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 ## Post-merge checklists
 
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its
-current head SHA before `lane_ready` can attach one. A `lane_ready` call that does not match is
-refused with `conflict`. For the right PR at another head, the refusal gives the head the projection
-holds and when the projection was last current, and it says the projection is behind when a fresh
-read from GitHub shows the head you gave, so wait for the next poll and call again. If GitHub cannot
-be read, the refusal says nothing about why. For another PR, a closed PR or one the projection has
-not seen, it says what the projection holds instead.
+current head SHA before `lane_ready` can attach one. When the projection holds another head for the
+PR, or has no row for it yet, `lane_ready` reads the PR from GitHub in the same call. If that fresh
+read shows the PR open, from the repository itself, on the lane's branch and at the head you gave,
+Plotroom records the row and accepts the call, so a new push or a new PR needs no wait. If a poll
+changed the row while GitHub was read, the poll's row stands. A row the
+read adds is kept only if the call is accepted. Before the first pull request list poll has
+completed, a PR with no row is refused without a read.
+
+Every other call that does not match is refused with `conflict`. For the right PR at another head,
+the refusal gives the head the projection holds and when the projection was last current, and it
+adds GitHub's head when a fresh read shows a different one from yours. If GitHub cannot be read (the
+read fails, is held under the rate-limit floor, or repeats one made for the same head in the last
+10 seconds), the refusal says nothing about why. For another PR, a closed PR or one the projection
+has not seen, it says what the projection holds instead.
 
 Pass `checklist` to `lane_ready` as an ordered array of records with `step`,
 `owner`, and `ref`. The named lane snapshot shows the declared version and
 the PR and head it belongs to. The checklist becomes active when that exact
 PR and head merge.
+
+A pending checklist follows its head through one kind of change only: a new head that is a merge
+commit of the old head (first parent) and a commit on the default branch (second parent), adding
+nothing beyond that merge, as an update-behind workflow makes. The checklist and the lane move to
+the new head, also when the PR is first seen already merged there. Plotroom decides this from
+GitHub's comparisons: the new head must change the same files against the merged commit as the PR
+did (leaving out a change both sides made alike), with the same content in files the default branch
+left alone. In a file both sides changed, the added and removed lines are compared, but not their
+positions. File modes are not compared either, so a merge that only changes the mode of a file the
+PR already changes keeps the checklist.
+
+Every other head change drops a pending checklist: a push, rebase or force-push, a merge that adds
+something, a merge of a commit that is not on the default branch, and two or more default-branch
+merges between two polls. So does anything Plotroom cannot decide: a read that fails, times out
+after 10 seconds or is held back by the rate limit, a comparison of 300 files or more, a file both
+sides changed that has no patch or in which both made one same edit among others, or a PR file the default branch renamed. The lane returns to
+`active` and the orchestrator gets a `checklist_dropped` item with the lane, the PR, both heads and
+the dropped steps. While the PR is open, declare them again with `lane_ready`; once it has merged,
+follow them up from the item. The item clears when the lane declares a new checklist or is archived,
+and it can be acknowledged. A `lane_ready` that carries a new checklist replaces the pending one
+without an item. A PR closed at the same head invalidates the
+checklist without an item.
 
 The owning worker or orchestrator can call `checklist_done` with the lane and
 step name. An optional `ref` records completion evidence. If omitted, the

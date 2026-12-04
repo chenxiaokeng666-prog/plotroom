@@ -25,6 +25,7 @@ from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry
 from plotroom.core import ledger as ledger_module
 from plotroom.core.catalog import build_catalog
+from plotroom.core.checklists import HeadMove
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import (
     GITHUB_AS_OF_IS,
@@ -449,8 +450,10 @@ def held_pr_publication(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event,
         baseline: FetchCursor | None,
         pulls: tuple[ObservedPull, ...],
         as_of: str,
+        *,
+        merges: frozenset[HeadMove] = frozenset(),
     ) -> bool:
-        result = await apply(uow, repository, baseline, pulls, as_of)
+        result = await apply(uow, repository, baseline, pulls, as_of, merges=merges)
         writing.set()
         await release.wait()
         return result
