@@ -134,8 +134,11 @@ inside a worktree, it starts the server in that worktree, directly or through `u
 added with `claude mcp add` in the main checkout behaves the same in a worktree session. The
 interactive terminal UI, the project `.mcp.json` approval flow and Linux were not measured.
 `claude --worktree <name>` starts the session in `.claude/worktrees/<name>` on the branch
-`worktree-<name>`, and it stays on that branch until it checks out another: key the lane to the
-branch the session actually uses, by `branch` or `branch_pattern`.
+`worktree-<name>`, and it stays on that branch until it checks out another.
+
+**Key each lane to the branch its pull request comes from.** `lane_ready` accepts a pull request
+only on the lane's `branch`, so name the branch the session works on there. When the lane also has a
+`branch_pattern`, the pattern alone binds sessions, so make it cover `branch` too.
 
 **When a session is bound to no lane**, board reads work, and writes, `ack`, `ingest`, `pr_ci` and
 `ci_log` are refused with the reason:

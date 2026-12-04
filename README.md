@@ -178,6 +178,10 @@ default_tools_approval_mode = "approve"
   approval_mode = "approve"
   [mcp_servers.plotroom.tools.run_report]
   approval_mode = "approve"
+  [mcp_servers.plotroom.tools.deploy_report]
+  approval_mode = "approve"
+  [mcp_servers.plotroom.tools.ingest]
+  approval_mode = "approve"
   [mcp_servers.plotroom.tools.pr_ci]
   approval_mode = "approve"
   [mcp_servers.plotroom.tools.ci_log]

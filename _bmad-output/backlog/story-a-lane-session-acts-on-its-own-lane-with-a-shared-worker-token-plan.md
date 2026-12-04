@@ -3,14 +3,14 @@ title: "A lane session acts on its own lane with a shared worker token"
 type: feature
 ticket: 'story-a-lane-session-acts-on-its-own-lane-with-a-shared-worker-token'
 created: '2026-12-03'
-status: in-progress
+status: built
 baseline_revision: 'a8713980431edeb71bde8b249233cbe119874031'
 route: full
 route_source: auto
 risk: high
 review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -94,6 +94,15 @@ context: ['AGENTS.md']
 - 2026-12-03: the ticket was tightened after review (`origin/tree/lane-identity`, 6d7ee18) and relayed by the coordinator; the frozen block follows it. Amended: candidates are own lanes only (was: all lanes); every command that takes or implies a lane is scoped; lane lookups go by id; a session with no report is read-only when its worker has several lanes (was: as today). Added from the CLI measurement: the parent lookup skips only `uv`/`uvx` (was: any ancestor in the same checkout), which could bind a main-checkout client to its launcher's lane. KEEP: the rest of the design.
 
 ## Review Triage Log
+
+Quick lens, one pass: medium 1, low 3, false 0, maybe-false 0. All four are patches, applied by the building session (each a direct correction; the implementer was not resumed for them).
+
+| Finding | Verdict | Route | Evidence and action |
+|---------|---------|-------|---------------------|
+| A report the Desktop reader records on no lane makes the bound worker's own `ingest` of it fail for good | medium | patch | Confirmed in `record_claude`: `lane_id` None differed from the bound lane. A scoped worker now gets the recorded event back; test extended. |
+| The `claude --worktree` advice to key a lane by `branch_pattern` does not reach `lane_ready` | low | patch | Confirmed: `ready_lane` and `checklist_import` look up the PR on `lane.branch`. Docs now say to key `branch` to the PR's branch and make a pattern cover it. |
+| README's Codex worker block omits `deploy_report` and `ingest` | low | patch | Confirmed against `docs/running.md`; both added. |
+| `claim_owners` has no caller | low | patch | Confirmed by search; deleted. |
 
 ## Design Notes
 

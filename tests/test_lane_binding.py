@@ -576,6 +576,10 @@ async def test_a_desktop_session_of_a_worker_with_several_lanes_is_recorded_on_n
         assert reader.accepted == ["session"]
         [event] = [e for e in await ledger.events_after(0) if e.source == "claude"]
         assert event.lane_id is None
+        # The session's own report of what the reader saw first is not on a sibling lane.
+        report = SessionEvent(TURN_REPORT, "session", "report", turn_index=1)
+        again = await ledger.ingest(AGENT, report, checkout=IN_A)
+        assert (again.created, again.event.id) == (False, event.id)
 
 
 # --- many lanes per worker ----------------------------------------------------------------------

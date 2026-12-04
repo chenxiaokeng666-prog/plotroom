@@ -130,18 +130,6 @@ def owning_lanes(
     )
 
 
-def claim_owners(
-    pull: PullRequest,
-    paths: Collection[str] | None,
-    lanes: Iterable[Lane],
-    claims: Iterable[Claim],
-) -> frozenset[str]:
-    """The workers that own ``pull``, by its lane or else by their claims."""
-    lanes = list(lanes)
-    owned = owning_lanes(pull, paths, lanes, claims)
-    return frozenset(lane.worker for lane in lanes if lane.id in owned)
-
-
 class OwnerIndex:
     """The active lanes and their claims, read once, to ask who owns each of many PRs."""
 
