@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2 (2026-12-04)
+
+## What's Changed
+* docs: file the shared GitHub rate-limit gap (#355) by @mgd43b in https://github.com/mgd43b/plotroom/pull/356
+* docs: file the job-log retention gap (#353) by @mgd43b in https://github.com/mgd43b/plotroom/pull/354
+* docs: record #349 done, verified on 0.3.1 by @mgd43b in https://github.com/mgd43b/plotroom/pull/360
+* docs: file five findings from the 0.3.1 trial (#364-#368) by @mgd43b in https://github.com/mgd43b/plotroom/pull/369
+* fix: delete unreachable kept job logs, and give each verdict input its age by @mgd43b in https://github.com/mgd43b/plotroom/pull/370
+* fix: keep a checklist through a default-branch merge, and accept a confirmed head by @mgd43b in https://github.com/mgd43b/plotroom/pull/372
+* fix: count failed jobs in a canceled main run, and report a failing main read by @mgd43b in https://github.com/mgd43b/plotroom/pull/371
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.3.1...v0.3.2
+
 ## 0.3.1 (2026-12-03)
 
 ## What's Changed
