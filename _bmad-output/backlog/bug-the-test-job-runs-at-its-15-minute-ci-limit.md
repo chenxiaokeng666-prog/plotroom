@@ -46,7 +46,7 @@ The test step is serial, and the suite's runtime has grown with every feature. S
 1. **Headroom**
    **Given** the `check` job on GitHub's hosted runners
    **When** it runs on `main` and on a PR
-   **Then** it finishes in at most two-thirds of its limit (10 minutes of 15, or the same share of a new limit) on both Python versions, over at least three runs
+   **Then** it finishes in at most 10 minutes of wall-clock time, and in at most two-thirds of its limit, on both Python versions, over at least three runs; raising the limit alone does not meet this
 2. **Hangs still stop**
    **Given** a test that hangs
    **When** CI runs
@@ -68,7 +68,7 @@ The test step is serial, and the suite's runtime has grown with every feature. S
 
 - .github/workflows/ci.yml (`check` job), pyproject.toml (pytest settings)
 - the cancelled run: https://github.com/mgd43b/plotroom/actions/runs/47261102738
-- load-testing harness from #329: tests/patience.py
+- load testing: the process-group freeze throttle used for #329 (`throttle.py RUN_MS STOP_MS -- command`, in the body of https://github.com/mgd43b/plotroom/pull/335); `tests/patience.py` holds the tests' deadline helpers, not the throttle
 
 ## Notes
 
