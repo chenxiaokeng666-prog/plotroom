@@ -7,9 +7,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from fakes import FixedClock
+from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
+from plotroom.adapters.github.details import GitHubDetailPoller
+from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import ConfigError, load_config
 from plotroom.core.catalog import build_catalog
@@ -28,6 +32,8 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import OUTSIDE_GATE_MERGE
 from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.outside_merge import MERGE_REVIEWED, review_merge
+from test_github_details import API, FIRST, LATER, NOW, Fixture, status
+from test_github_details import REPO as FIXTURE_REPO
 
 REPO = "sample/project"
 HEAD = "a" * 40
@@ -140,7 +146,7 @@ GREEN = (run(1, "test"), run(2, "Gate"))
 def test_a_merge_is_judged_by_its_checks_at_the_merge(
     observed: GitHubResource | None, policy: GatePolicy, outcome: str
 ) -> None:
-    assert review_merge(PULL, observed, None, threads(True), policy).outcome == outcome
+    assert review_merge(PULL, observed, statuses(), threads(True), policy).outcome == outcome
 
 
 @pytest.mark.parametrize(
@@ -326,3 +332,161 @@ def test_the_new_settings_are_checked(tmp_path: Path, line: str, message: str) -
     file.write_text(f'data_dir = "data"\n[projects.demo.github]\nrepository = "{REPO}"\n{line}\n')
     with pytest.raises(ConfigError, match=message):
         load_config(file, {})
+
+
+def test_with_a_minimum_the_statuses_must_have_been_read_since_the_merge() -> None:
+    policy = GatePolicy(1)
+    stale = statuses(("Review", "success"), as_of=BEFORE)
+    assert review_merge(PULL, checks(*GREEN), stale, threads(), policy).outcome == "unreadable"
+    failed = statuses(("Review", "failure"))
+    assert review_merge(PULL, checks(*GREEN), failed, threads(), policy).outcome == "checks_failed"
+
+
+async def test_a_merge_waiting_to_be_judged_stays_in_the_detail_pass(tmp_path: Path) -> None:
+    clock = FixedClock(MERGED + timedelta(minutes=5))
+    async with open_ledger(tmp_path, clock, GatePolicy()) as ledger:
+        await merge(ledger)
+        poller = GitHubDetailPoller(
+            ledger,
+            clock,
+            GitHubReadClient("https://api.github.com", REPO),
+            LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+        )
+
+        async def targeted() -> bool:
+            pull = await ledger.pull_request(REPO, 7)
+            assert pull is not None
+            await poller._record_pull_attempt(pull, True)  # pyright: ignore[reportPrivateUsage]
+            return any(target.number == 7 for target in await ledger.github_pull_targets(REPO))
+
+        assert await targeted()
+        await read_evidence(ledger, run(1, "Gate"))
+        assert not await targeted()
+
+
+@pytest.mark.parametrize("reported", [None, statuses(("review", "success"), as_of=BEFORE)])
+def test_a_required_name_missing_from_the_checks_waits_for_the_statuses(
+    reported: GitHubResource | None,
+) -> None:
+    policy = GatePolicy(required_checks=("review",))
+    assert review_merge(PULL, checks(), reported, threads(), policy).outcome == "unreadable"
+
+
+def test_a_required_name_is_judged_by_its_check_and_its_status() -> None:
+    policy = GatePolicy(required_checks=("test",))
+    failed = statuses(("test", "failure"))
+    assert review_merge(PULL, checks(*GREEN), failed, threads(), policy).outcome == "checks_failed"
+
+
+@pytest.mark.parametrize(("last_read", "left"), [(statuses(as_of=BEFORE), 0), (None, 1)])
+async def test_the_tick_judges_an_earlier_item_by_the_statuses_as_last_read(
+    tmp_path: Path, last_read: GitHubResource | None, left: int
+) -> None:
+    policy = GatePolicy(2)
+    clock = FixedClock(MERGED + timedelta(minutes=5))
+    async with open_ledger(tmp_path, clock, policy) as ledger:
+        await merge(ledger)
+        # An earlier version read the statuses only while the PR was open.
+        held = [(CHECKS, HEAD, checks(*GREEN)), (THREADS, "7", threads())]
+        if last_read is not None:
+            held.append((COMMIT_STATUSES, HEAD, last_read))
+        for resource, scope, result in held:
+            await ledger.run(
+                "system",
+                lambda uow, resource=resource, scope=scope, result=result: apply_resource(
+                    uow, REPO, resource, scope, result, result.as_of
+                ),
+            )
+        context = {"repository": REPO, "number": 7, "head_sha": HEAD, "merge_sha": MERGE_SHA}
+        await ledger.run(
+            "system",
+            lambda uow: uow.raise_item(OUTSIDE_GATE_MERGE, "old", "orchestrator", context),
+        )
+        await ledger.run(
+            "system", lambda uow: sweep_settled_items(uow, repository=REPO, policy=policy)
+        )
+        assert len([i for i in await outside_items(ledger) if i.subject_ref == "old"]) == left
+
+
+def test_the_new_settings_load(tmp_path: Path) -> None:
+    file = tmp_path / "plotroom.toml"
+    file.write_text(
+        f'data_dir = "data"\n[projects.demo.github]\nrepository = "{REPO}"\n'
+        'required_checks = ["test", "Gate"]\nwait_for_main_tip = true\n'
+    )
+    github = load_config(file, {}).github["demo"]
+    assert github.merge_gate_policy.required_checks == ("test", "Gate")
+    assert github.merge_gate_policy.wait_for_main_tip is True
+
+
+class Merging(Fixture):
+    """PR #4 is seen open, then merged by someone else after its check finished."""
+
+    def __init__(self, conclusion: str) -> None:
+        super().__init__()
+        self.conclusion = conclusion
+        self.merged = False
+        self.resolve_last_thread = True
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{FIXTURE_REPO}")
+        if path == f"/commits/{FIRST}/check-runs":
+            check = {**status(15, "lint", self.conclusion), "completed_at": NOW}
+            return httpx.Response(200, json={"check_runs": [check], "total_count": 1})
+        if request.url.path == "/graphql" and b"PullMergeSha" in request.content:
+            return httpx.Response(503)  # who merged is not what is judged
+        response = super().handle(request)
+        if request.url.path == "/graphql":
+            payload: dict[str, Any] = response.json()
+            for node in payload["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
+                node["isResolved"] = True
+            return httpx.Response(200, json=payload)
+        if self.merged and path in ("/pulls", "/pulls/4"):
+            body: Any = response.json()
+            for pull in body if path == "/pulls" else [body]:
+                pull.update(
+                    state="closed", merged_at=LATER, updated_at=LATER, merge_commit_sha=MERGE_SHA
+                )
+            return httpx.Response(200, json=body)
+        return response
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "outcome"), [("success", "passed"), ("failure", "checks_failed")]
+)
+async def test_the_poller_judges_a_merge_made_outside_the_gate(
+    tmp_path: Path, conclusion: str, outcome: str
+) -> None:
+    provider = Merging(conclusion)
+    clock = FixedClock(datetime.fromisoformat(LATER) + timedelta(minutes=5))
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(
+        store,
+        build_catalog(github_repository=FIXTURE_REPO),
+        clock,
+        github_repository=FIXTURE_REPO,
+        merge_gate_policy=GatePolicy(1),
+        live_merge_controller=True,
+    )
+    ledger.start()
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)) as client:
+            pulls = GitHubPoller(
+                ledger, clock, FIXTURE_REPO, credential, PullRequestFetcher(API, FIXTURE_REPO), 1
+            )
+            details = GitHubDetailPoller(
+                ledger, clock, GitHubReadClient(API, FIXTURE_REPO), credential
+            )
+            await pulls.poll(client)
+            await details.poll(client)
+            provider.merged = True
+            clock.advance(60)
+            await pulls.poll(client)
+            await details.poll(client)
+        assert await reviews(ledger) == [outcome]
+        assert len(await outside_items(ledger)) == (outcome != "passed")
+    finally:
+        await ledger.stop()
+        await store.close()

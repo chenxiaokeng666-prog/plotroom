@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -159,8 +158,6 @@ TEST_ID_SEPARATORS = ("::", " > ", " \u203a ")
 
 # The path of a workflow command that names no file: the runner's and the job's own channel.
 WORKFLOW_CHANNEL = ".github"
-# What the runner, or an action it runs, says of any failed step.
-_RUNNER_EXIT = re.compile(r"(?:Process completed|The process '.+' failed) with exit code \d+\.?")
 
 
 def _names_test(annotation: dict[str, str]) -> bool:
@@ -169,13 +166,9 @@ def _names_test(annotation: dict[str, str]) -> bool:
 
 
 def _states_reason(annotation: dict[str, str]) -> bool:
-    """Whether the job put a message of its own on the workflow channel, such as a gate's
-    refusal. The runner's exit message says only that a step failed."""
-    if annotation["path"] != WORKFLOW_CHANNEL:
-        return False
-    return bool(annotation["test_id"]) or not _RUNNER_EXIT.fullmatch(
-        annotation.get("excerpt", "").strip()
-    )
+    """Whether the job titled a message of its own on the workflow channel, such as a gate's
+    refusal. The runner's own messages there have no title, and say only that a job failed."""
+    return annotation["path"] == WORKFLOW_CHANNEL and bool(annotation["test_id"])
 
 
 def classify_annotation(path: str, test_id: str, *, confirmed: bool = False) -> str:
@@ -273,14 +266,15 @@ def _candidates(
 
 def _opens_now(context: dict[str, Any], ignored: frozenset[str]) -> bool:
     """Whether the current rules would open a candidate with this item's evidence."""
-    if context["pattern"] != "main_unchanged_test_pass" and context.get("check_name") in ignored:
+    pattern = context.get("pattern")
+    if pattern != "main_unchanged_test_pass" and context.get("check_name") in ignored:
         return False
     path = context.get("path")
     if path is None:
         return True
     if path == WORKFLOW_CHANNEL:
         return False
-    return context["pattern"] == "same_head_pass" or not in_workflow_folder(path)
+    return pattern == "same_head_pass" or not in_workflow_folder(path)
 
 
 async def retire_flake_candidates(uow: UnitOfWork, ignored_checks: Iterable[str]) -> None:

@@ -152,11 +152,12 @@ canceled run stop counting once a newer commit is the tip.
 
 So by default, while the tip's run is queued or running, an older commit's success reads green.
 With `wait_for_main_tip = true`, `merge_gate` refuses instead, with `main_tip_unfinished` and the
-run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. It is
+run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. This is
+asked last, of a PR that nothing else refuses, so it hides no other reason. It is
 off by default because a repository that merges often has an unfinished tip run much of the time.
 A tip with no run at all is not waited for: it may be a commit CI never runs on. Only the gate
-waits; the `main_red` and `main_unverified` items judge completed runs as before, and a PR held
-only by this reason opens no `merge_refusal` item. A red main still reads as red, so the fix label
+waits; the `main_red` and `main_unverified` items judge completed runs as before, and the wait
+opens no `merge_refusal` item. A red main still reads as red, so the fix label
 still works.
 
 An authorized human can apply `keywords-ok` to waive closing keywords in the
@@ -301,11 +302,13 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   passed on a later one and that the earlier change did not touch. An annotation under `.github/`
   is never a candidate here either; `ignore_checks` is not consulted.
 
-An annotation on the bare path `.github` is a workflow command that names no file, such as a
-gate's `::error::` refusal. It never makes a candidate in any of the three ways, and a message of
-the job's own there is a stated reason: with no test named beside it, the check opens no candidate
-at all. On each tick, open candidates that these rules or the current `ignore_checks` would not
-open are closed.
+An annotation on the bare path `.github` is a workflow command that names no file. It never names
+a test, so it makes no test candidate in any of the three ways. A titled one, such as a gate's
+`::error title=Merge gate::` refusal, is the job's stated reason: with no test named beside it, the
+check opens no candidate at all. One with no title reads as the runner's own message (its exit
+code, a lost runner, a timeout), so the check-level candidate still opens; name a gate job that
+refuses without a title in `ignore_checks`. On each tick, open candidates that these rules or the
+current `ignore_checks` would not open are closed.
 
 A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. A failed
 lookup keeps the annotations already read, and the daemon logs why once per standing cause. When a
@@ -322,7 +325,7 @@ candidate. `main_red` uses the same classifier:
   still opens, because losing a real flaky test costs more than reporting a lint rule that failed
   and then passed. `main_red` lists such an annotation as a note, not as a failing test, and keeps the
   failing step's log excerpt.
-- `not_a_test`: the workflow's own annotation (under `.github/`), or one with no title or no usable path.
+- `not_a_test`: the workflow's own annotation (under `.github`), or one with no title or no usable path.
 
 To keep a policy job's failures on a PR, and its same-head retries, out of the candidates, name the
 job as GitHub lists it:

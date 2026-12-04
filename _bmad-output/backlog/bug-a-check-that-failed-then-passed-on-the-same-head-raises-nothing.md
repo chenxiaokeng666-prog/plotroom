@@ -38,7 +38,7 @@ In a trial on 0.4.0 a check failed and then passed on the same commit, and Plotr
    **When** the checks are read
    **Then** one check-level candidate opens
 2. **Unresolved JUnit suppresses nothing**
-   **Given** the same transition with the failure's or the pass's JUnit read deferred or unavailable
+   **Given** the transition of 1, with no annotation that names a test, and the failure's or the pass's JUnit read deferred or unavailable
    **When** the checks are read
    **Then** one check-level candidate opens
 3. **Opening a candidate proves nothing more about main**
@@ -72,4 +72,4 @@ In a trial on 0.4.0 a check failed and then passed on the same commit, and Plotr
 
 - Decision: 2026-12-04, filed and built on mgd43b's go-ahead: "file and build - use a single session for all of it".
 - Decision: a check-level candidate already represents a failure, so test-level candidates are not added to it when the JUnit read resolves later.
-- Assumption: a bare `.github` annotation with any other message states a reason, and opens no candidate.
+- Assumption: a failure whose annotations name tests still waits for evidence that those tests passed, as before.

@@ -14,7 +14,7 @@ from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.adapters.store_sqlite.migrate import alembic_config, upgrade_to_head
 from plotroom.core.catalog import build_catalog
-from plotroom.core.github import ObservedPull, apply_pull_poll
+from plotroom.core.github import JUNIT_WAIT, ObservedPull, apply_pull_poll
 from plotroom.core.github_projection import CHECKS, GitHubRecord, GitHubResource, apply_resource
 from plotroom.core.ledger import Ledger
 from test_github_details import API, FIRST, NOW, REPO
@@ -103,6 +103,33 @@ async def test_the_upgrade_reads_merged_prs_with_an_open_junit_read_again(tmp_pa
             marks = db.execute(
                 "SELECT resource, watermark FROM github_fetch_cursors ORDER BY resource"
             ).fetchall()
-        assert marks == [("pull_details/1", ""), ("pull_details/2", "done")]
+        assert marks == [("pull_details/1", f"{JUNIT_WAIT}0"), ("pull_details/2", "done")]
+    finally:
+        await store.close()
+
+
+async def test_a_newer_merge_is_read_before_one_held_for_junit(tmp_path: Path) -> None:
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    try:
+        with closing(sqlite3.connect(store.path)) as db, db:
+            for number, mark, as_of in (
+                (1, f"{JUNIT_WAIT}0", "2026-01-01T00:00:00Z"),
+                (2, f"{JUNIT_WAIT}3", "2026-01-01T00:00:00Z"),
+                (3, "", "2026-02-01T00:00:00Z"),
+            ):
+                db.execute(
+                    "INSERT INTO github_pull_requests (repository, number, branch, head_sha, "
+                    "head_repository, state, updated_at, as_of, complete, version) "
+                    "VALUES (?, ?, 'b', ?, ?, 'merged', ?, ?, 1, 1)",
+                    (REPO, number, str(number) * 40, REPO, NOW, NOW),
+                )
+                db.execute(
+                    "INSERT INTO github_fetch_cursors (repository, resource, watermark, as_of, "
+                    "generation) VALUES (?, ?, ?, ?, 1)",
+                    (REPO, f"pull_details/{number}", mark, as_of),
+                )
+        targets = await store.github_pull_targets(REPO)
+        assert [pull.number for pull in targets] == [3, 1]
     finally:
         await store.close()

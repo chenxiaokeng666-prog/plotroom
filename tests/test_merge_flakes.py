@@ -743,7 +743,7 @@ async def test_known_empty_failure_proves_nothing_until_the_pass_junit_resolves(
 
 
 RUNNER_EXIT = {"path": ".github", "test_id": "", "excerpt": "Process completed with exit code 1."}
-REFUSAL = {"path": ".github", "test_id": "", "excerpt": "main's latest CI run is red"}
+RUNNER_LOST = {"path": ".github", "test_id": "", "excerpt": "The runner lost communication."}
 TITLED_REFUSAL = {"path": ".github", "test_id": "Gate", "excerpt": "main's latest CI run is red"}
 
 
@@ -771,6 +771,8 @@ def _same_head_pair(
     [
         ({"annotations": []}, {}, True),
         ({"annotations": [RUNNER_EXIT]}, {}, False),
+        ({"annotations": [{"path": ".github", "test_id": "", "excerpt": "..."}]}, {}, False),
+        ({"annotations": [RUNNER_LOST, RUNNER_EXIT]}, {}, False),
         ({"annotations": [{"path": "tests/test_x.py", "test_id": "", "excerpt": "e"}]}, {}, False),
         ({"junit_state": "unavailable"}, {}, False),
         ({"junit_state": "deferred"}, {}, False),
@@ -790,7 +792,7 @@ def test_a_same_head_pass_with_no_named_test_is_a_check_candidate(
     assert fully_proven is proven
 
 
-@pytest.mark.parametrize("annotations", [[REFUSAL], [TITLED_REFUSAL], [RUNNER_EXIT, REFUSAL]])
+@pytest.mark.parametrize("annotations", [[TITLED_REFUSAL], [RUNNER_EXIT, TITLED_REFUSAL]])
 def test_a_stated_refusal_reason_is_never_a_candidate(annotations: list[dict[str, str]]) -> None:
     failure, success = _same_head_pair({"annotations": annotations})
     assert _candidates(failure, success) == ((), False)

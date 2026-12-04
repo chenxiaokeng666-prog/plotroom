@@ -393,6 +393,7 @@ async def checklist_import(
         {"pr": pull.number, "head_sha": pull.head_sha, "checklist": args["rows"]},
     )
     await uow.save_lane(replace(lane, state="ready", pr=pull.number, head_sha=pull.head_sha))
+    await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
     imported = await uow.find_checklist(lane.id)
     if imported is None:
         raise RuntimeError("a declared checklist must exist in the writer transaction")

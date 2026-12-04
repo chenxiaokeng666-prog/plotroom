@@ -15,15 +15,19 @@ from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import FLAKE_EVENT
-from test_github_details import API, MAIN_SHA, NOW, REPO, Fixture, status
+from test_github_details import API, LATER, MAIN_SHA, NOW, REPO, Fixture, status
 from test_merge_flakes import check
+
+# The rerun's commit is behind the branch tip, whose checks every poll reads anyway.
+RUN_SHA = "9" * 40
 
 
 class Rerun(Fixture):
     """Main's run 50: attempt 1 fails, attempt 2 passes."""
 
-    def __init__(self, *, event: str = "push", gone: bool = False) -> None:
+    def __init__(self, *, event: str = "push", gone: bool = False, newer: bool = False) -> None:
         super().__init__()
+        self.newer = newer  # a later commit's run, so the rerun's is no longer the newest
         self.event = event
         self.gone = gone
         self.attempt = 2
@@ -32,7 +36,7 @@ class Rerun(Fixture):
     def run(self, attempt: int, conclusion: str | None) -> dict[str, Any]:
         return {
             **status(50, "ci", conclusion),
-            "head_sha": MAIN_SHA,
+            "head_sha": RUN_SHA,
             "head_branch": "trunk",
             "repository": {"full_name": REPO},
             "head_repository": {"full_name": REPO},
@@ -47,15 +51,17 @@ class Rerun(Fixture):
         first: str | None = None if self.first == "running" else self.first
         listed = self.run(self.attempt, "success" if self.attempt == 2 else first)
         checks = [
-            {**check(301, "unit", "failure", MAIN_SHA, 0), "completed_at": NOW},
-            check(302, "unit", "success", MAIN_SHA, 0),
+            {**check(301, "unit", "failure", RUN_SHA, 0), "completed_at": NOW},
+            check(302, "unit", "success", RUN_SHA, 0),
         ]
+        later = {**self.run(1, "success"), "id": 60, "head_sha": MAIN_SHA, "created_at": LATER}
         responses: dict[str, Any] = {
-            "/actions/runs": {"workflow_runs": [listed]},
+            "/actions/runs": {"workflow_runs": [later, listed] if self.newer else [listed]},
+            "/actions/runs/60/attempts/1/jobs": {"jobs": [self.job(3, 303, "success")]},
             "/actions/runs/50/attempts/1": self.run(1, first),
             "/actions/runs/50/attempts/1/jobs": {"jobs": [self.job(1, 301, first)]},
             "/actions/runs/50/attempts/2/jobs": {"jobs": [self.job(2, 302, "success")]},
-            f"/commits/{MAIN_SHA}/check-runs": {"check_runs": checks, "total_count": 2},
+            f"/commits/{RUN_SHA}/check-runs": {"check_runs": checks, "total_count": 2},
         }
         if path == "/actions/runs/50/attempts/1" and self.gone:
             self.requests.append(path)
@@ -121,7 +127,7 @@ async def test_an_attempt_github_no_longer_has_is_not_asked_for_again() -> None:
 
 
 async def test_a_failure_no_poll_saw_raises_a_flake_candidate(tmp_path: Path) -> None:
-    fixture = Rerun()
+    fixture = Rerun(newer=True)
     clock = FixedClock()
     credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
     store = SqliteStore("demo", tmp_path)

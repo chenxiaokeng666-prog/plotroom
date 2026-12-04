@@ -22,6 +22,9 @@ async def retire_merge_notices(uow: UnitOfWork) -> None:
             item = await uow.active_item(kind, subject)
             if item is None:
                 continue
-            lane = await uow.find_lane(item.context["lane"])
+            named = item.context.get("lane")
+            if not isinstance(named, str):
+                continue
+            lane = await uow.find_lane(named)
             if lane is None or lane.state == "archived":
                 await uow.retire_item(kind, subject)

@@ -665,9 +665,9 @@ def authorized_label(
 
 def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     verdict = determine_main_verdict(snapshot, policy, now)
-    branch = verdict.branch or "main"
     if verdict.kind == "green":
-        return _rule_main_tip(snapshot, policy, branch, verdict.head_sha or "")
+        return None
+    branch = verdict.branch or "main"
     # These refusals come before the overlap rule's, so they also name a failing run list.
     since = standing_failure_since(snapshot.main)
     also = "" if since is None else f"; {main_failure_reason(MAIN, since)}"
@@ -684,21 +684,24 @@ def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> Gat
 MAIN_TIP_UNFINISHED = "main_tip_unfinished"
 
 
-def _rule_main_tip(
-    snapshot: GateSnapshot, policy: GatePolicy, branch: str, tip: str
-) -> GateReason | None:
+def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     """With ``wait_for_main_tip``, a green from completed runs waits for the tip's own.
 
-    Only the gate waits: the red-main item and the other readers of the verdict keep judging
-    completed runs.
+    Asked only of a pull request nothing else refuses, so that it hides no other reason. Only the
+    gate waits: the red-main item and the other readers of the verdict keep judging completed
+    runs.
     """
     if not policy.wait_for_main_tip or snapshot.main_ci is None:
         return None
     runs = snapshot.main_ci.attributes.get(TIP_UNFINISHED)
     if not runs:
         return None
+    verdict = determine_main_verdict(snapshot, policy, now)
+    if verdict.kind != "green":
+        return None  # a red main waived by the fix label does not wait for itself
     named = ", ".join(str(run) for run in cast("list[int]", runs))
-    detail = f"{branch}'s tip {tip[:8]} has an unfinished CI run: {named}"
+    tip = (verdict.head_sha or "")[:8]
+    detail = f"{verdict.branch}'s tip {tip} has an unfinished CI run: {named}"
     return GateReason(MAIN_TIP_UNFINISHED, detail)
 
 
@@ -960,5 +963,7 @@ def evaluate_gate(
         )
         return verdict("REFUSE", reason)
     if (reason := _rule_kodus_review(snapshot, policy, now)) is not None:
+        return verdict("REFUSE", reason)
+    if (reason := _rule_main_tip(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
     return verdict("MERGE")

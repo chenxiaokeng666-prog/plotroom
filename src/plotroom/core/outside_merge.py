@@ -108,12 +108,15 @@ def review_merge(
     statuses: GitHubResource | None,
     threads: GitHubResource | None,
     policy: GatePolicy,
+    *,
+    statuses_as_read: bool = False,
 ) -> MergeReview:
     """Whether the merge went past a failed or unfinished check, or an unresolved thread.
 
     ``required_checks`` names the checks that count; without it every check that existed at the
     merge does, except those in ``ignore_checks``. Review threads are as read after the merge:
-    GitHub keeps no record of what they were at the merge itself.
+    GitHub keeps no record of what they were at the merge itself. ``statuses_as_read`` takes the
+    commit statuses as last read, for a merge that nothing will read them for again.
     """
     merge_time = None if pull.merged_at is None else observation_time(pull.merged_at)
     if merge_time is None:
@@ -142,21 +145,22 @@ def review_merge(
         and statuses.attributes.get("head_sha") == pull.head_sha
     ):
         reported = commit_status_buckets(statuses)
-    current = reported is not None and _read_since(statuses, merged)
+    current = reported is not None and (statuses_as_read or _read_since(statuses, merged))
+    # The statuses are read for a waiting merge where the gate reads them: with ``min_checks``.
+    if not current and not policy.required_checks and policy.min_checks is not None:
+        return MergeReview("unreadable", "the commit statuses have not been read since the merge")
     contexts: dict[str, _Bucket] = {}
     for context, state in reported or ():
         said: _Bucket = "pass" if state == "pass" else "fail" if state == "fail" else "unfinished"
         _worst(contexts, context, said)
     if required := policy.required_checks:
         for name in required:
-            if name in found:
-                continue
             listed = [held for held in contexts if held.casefold() == name.casefold()]
-            if listed and not current:
-                return MergeReview("unreadable", "the commit statuses were not read since")
+            if not current and (listed or name not in found):
+                return MergeReview("unreadable", "the commit statuses have not been read since")
             for held in listed:
                 _worst(found, name, contexts[held])
-            if not listed:
+            if name not in found:
                 found[name] = "unfinished"
         judged = {name: found[name] for name in required}
     else:
@@ -183,7 +187,12 @@ def review_merge(
 
 
 async def _review(
-    uow: UnitOfWork, repository: str, number: int, policy: GatePolicy
+    uow: UnitOfWork,
+    repository: str,
+    number: int,
+    policy: GatePolicy,
+    *,
+    statuses_as_read: bool = False,
 ) -> tuple[PullRequest, MergeReview] | None:
     pull = await uow.pull_request(repository, number)
     if pull is None or pull.state != "merged":
@@ -194,6 +203,7 @@ async def _review(
         await uow.github_resource(repository, COMMIT_STATUSES, pull.head_sha),
         await uow.github_resource(repository, THREADS, str(number)),
         policy,
+        statuses_as_read=statuses_as_read,
     )
 
 
@@ -274,7 +284,11 @@ async def retire_clean_outside_merges(uow: UnitOfWork, repository: str, policy: 
         item = await uow.active_item(OUTSIDE_GATE_MERGE, subject)
         if item is None or item.context.get("repository") != repository:
             continue
-        found = await _review(uow, repository, item.context["number"], policy)
+        number = item.context.get("number")
+        if type(number) is not int:
+            continue
+        # An item that has stood this long gets no new read: its statuses are as last read.
+        found = await _review(uow, repository, number, policy, statuses_as_read=True)
         if (
             found is not None
             and found[0].head_sha == item.context.get("head_sha")

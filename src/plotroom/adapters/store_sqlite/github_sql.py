@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.adapters.store_sqlite.lanes_sql import lanes_for_pulls
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
+    JUNIT_WAIT,
     MERGE_SHA_ATTEMPT_PREFIX,
     MERGE_SHA_EXHAUSTED,
     PULL_BACKFILL,
@@ -328,8 +329,9 @@ _DETAIL_TARGETS = """
       ON cursor.repository = pr.repository AND cursor.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete
 """
-_DETAIL_ORDER = """
-    ORDER BY COALESCE(cursor.as_of, ''), COALESCE(cursor.generation, 0), pr.number
+_DETAIL_ORDER_BY = "COALESCE(cursor.as_of, ''), COALESCE(cursor.generation, 0), pr.number"
+_DETAIL_ORDER = f"""
+    ORDER BY {_DETAIL_ORDER_BY}
     LIMIT :limit
 """
 ACTIVE_DETAIL_TARGETS = text(_DETAIL_TARGETS + "AND pr.state = 'open'" + _DETAIL_ORDER)
@@ -339,7 +341,11 @@ TERMINAL_DETAIL_TARGETS = text(
     AND pr.state IN ('closed', 'merged')
     AND (cursor.watermark IS NULL OR cursor.watermark != (pr.updated_at || ':' || pr.version))
     """
-    + _DETAIL_ORDER
+    # A PR read again only for an open JUnit read takes a slot no newer merge wants.
+    + f"""
+    ORDER BY COALESCE(cursor.watermark LIKE '{JUNIT_WAIT}%', 0), {_DETAIL_ORDER_BY}
+    LIMIT :limit
+    """
 )
 DETAIL_CAPACITY_EXCEEDED = text("""
     SELECT 1 FROM github_pull_requests

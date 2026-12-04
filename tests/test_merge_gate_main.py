@@ -765,7 +765,7 @@ async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attem
     assert observed.attributes["tip_unfinished"] == [7]
     snapshot = GateSnapshot(None, None, main_ci=replace(observed, as_of=NOW))
     assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "green"
-    rule = merge_gate._rule_main  # pyright: ignore[reportPrivateUsage]
+    rule = merge_gate._rule_main_tip  # pyright: ignore[reportPrivateUsage]
     assert rule(snapshot, POLICY, CHECKED_AT) is None  # the default is as before
     reason = rule(snapshot, replace(POLICY, wait_for_main_tip=True), CHECKED_AT)
     assert reason is not None
@@ -782,7 +782,26 @@ def test_a_red_main_stays_red_while_the_tip_runs() -> None:
     history = main(record(4, "failure", job(31, "failure"), sha=OTHER_SHA))
     history = replace(history, attributes={**history.attributes, "tip_unfinished": [7]})
     snapshot = GateSnapshot(None, None, main_ci=history)
-    rule = merge_gate._rule_main  # pyright: ignore[reportPrivateUsage]
-    reason = rule(snapshot, replace(POLICY, wait_for_main_tip=True), CHECKED_AT)
+    waiting = replace(POLICY, wait_for_main_tip=True)
+    reason = merge_gate._rule_main(snapshot, waiting, CHECKED_AT)  # pyright: ignore[reportPrivateUsage]
     assert reason is not None
     assert reason.code == "main_red"
+    # The tip rule never speaks for a main that is not green.
+    assert merge_gate._rule_main_tip(snapshot, waiting, CHECKED_AT) is None  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_an_older_run_of_the_tip_under_rerun_is_found_behind_its_success() -> None:
+    newer = run(7, "success")
+    rerun = {**run(6, None), "status": "queued", "run_attempt": 2}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/actions/runs/6/attempts/1"):
+            return httpx.Response(200, json=run(6, "success"))
+        runs = [newer, rerun, run(4, "success", OTHER_SHA)]
+        return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+    assert observed.attributes["tip_unfinished"] == [6]
+    assert [row.key for row in observed.records] == ["7/1"]

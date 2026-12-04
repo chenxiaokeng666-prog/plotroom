@@ -37,9 +37,9 @@ The cross-head filter in `src/plotroom/core/merge_flakes.py` (`_candidates`) dro
 1. **A workflow-channel annotation names no test**
    **Given** a failed check whose annotation is on the bare path `.github`, titled or not
    **When** flake candidates are derived across heads or on the same head
-   **Then** no candidate is opened for that annotation
+   **Then** no test candidate is opened for that annotation
 2. **A stated refusal reason is not a flake**
-   **Given** a job whose bare `.github` annotation states a reason of its own, and the job then passes on the same head
+   **Given** a job with a titled annotation on the bare path `.github`, no annotation that names a test, and a later pass on the same head
    **When** its checks are read
    **Then** no candidate opens, per test or per check
 3. **Candidates the current rules would not open close**
@@ -59,4 +59,4 @@ The cross-head filter in `src/plotroom/core/merge_flakes.py` (`_candidates`) dro
 ## Notes
 
 - Decision: 2026-12-04, filed and built on mgd43b's go-ahead: "file and build - use a single session for all of it".
-- Assumption: a title-less runner message "Process completed with exit code N." states no reason of its own; see the ticket on failed-then-passed checks.
+- Assumption: only a titled annotation on the bare path is a stated reason. A title-less one reads as the runner's own message; a gate job that refuses without a title is named in `ignore_checks`. Candidates found in the trial all had titles, since an untitled annotation could open none.

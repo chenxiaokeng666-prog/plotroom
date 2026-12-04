@@ -16,10 +16,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Only the mark goes; the detail pass reads these a few at a time and marks them again.
+    # The mark of an open JUnit read: the detail pass reads these a few at a time, after any
+    # newer merge, and marks them again.
     op.execute(
         """
-        UPDATE github_fetch_cursors SET watermark = ''
+        UPDATE github_fetch_cursors SET watermark = 'waiting-for-junit:0'
         WHERE EXISTS (
           SELECT 1 FROM github_pull_requests AS pr
           JOIN github_resources AS checks
@@ -35,4 +36,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass  # a cleared mark is only a read to repeat
+    pass  # a changed mark is only a read to repeat

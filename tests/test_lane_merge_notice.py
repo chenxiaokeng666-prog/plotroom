@@ -304,3 +304,17 @@ async def test_a_shared_workers_lane_is_told_through_an_item_naming_it(tmp_path:
         assert MERGE_SHA in item.context["text"]
         await ledger.execute("orchestrator", "lane_archive", "end", {"lane": "one"})
         assert await items_of(ledger, LANE_MERGED) == []
+
+
+async def test_an_imported_checklist_withdraws_the_proposal_of_the_work_before(
+    tmp_path: Path,
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await poll(ledger, observed("codex", 1, "open"))
+        await poll(ledger, observed("codex", 1, "merged", MERGE_SHA))
+        assert len(await items_of(ledger, ARCHIVE_PROPOSAL)) == 1
+        await poll(ledger, observed("codex", 2, "open"))
+        rows = {"lane": "lane-codex", "rows": CHECKLIST}
+        await ledger.execute("orchestrator", "checklist_import", "import", rows)
+        assert await items_of(ledger, ARCHIVE_PROPOSAL) == []

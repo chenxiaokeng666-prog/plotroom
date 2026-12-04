@@ -55,8 +55,10 @@ from plotroom.adapters.github.read import GitHubReadClient, obj, string
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
+    JUNIT_WAIT,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
+    REVIEW_WAIT,
     FetchCursor,
     FetchRetry,
     ObservedPull,
@@ -121,7 +123,6 @@ from plotroom.core.worker_ci import PULL_HEAD_SHA, owned_failing_jobs
 from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
-JUNIT_WAIT = "waiting-for-junit:"  # the detail mark of a merged PR still being read
 MAX_JUNIT_WAITS = 30
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
@@ -176,17 +177,21 @@ def _failing_streak(
     return {"since": since, "last_seen": now, **cause}
 
 
-async def _held_for_junit(
+async def _held_merged_mark(
     uow: UnitOfWork, pull: PullRequest, prior: FetchCursor | None, watermark: str
 ) -> str:
-    """The mark of a merged PR's detail read, withheld while a JUnit read of its head is open.
+    """The mark of a merged PR's detail read, withheld while something still waits for a read.
 
-    A mark takes a merged PR out of the poll for good, so one stamped before the reads were done
-    would leave a failed-then-passed check unseen. The reads get a bounded number of passes.
+    A mark takes a merged PR out of the poll for good. So it is withheld while the merge waits to
+    be judged, which ends within an hour, and while a JUnit read of its head is open, which gets
+    a bounded number of passes: a mark stamped before then would leave a failed-then-passed check
+    unseen.
     """
     held = prior is not None and prior.watermark.startswith(JUNIT_WAIT)
     if not watermark:
         return prior.watermark if prior is not None and held else watermark
+    if pull.number in pending_numbers(await uow.fetch_cursor(pull.repository, PENDING_REVIEWS)):
+        return REVIEW_WAIT
     checks = await uow.github_resource(pull.repository, CHECKS, pull.head_sha)
     if checks is None or not any(
         row.details.get("junit_state") in ("deferred", "retry_deferred", "unavailable")
@@ -752,8 +757,9 @@ class GitHubDetailPoller:
             if minimum_checks is not None and minimum_checks > 0
             else set[str]()
         )
-        if self.ledger.merge_gate_policy.required_checks:
-            # A merge waiting to be judged may owe a required check to a commit status.
+        policy = self.ledger.merge_gate_policy
+        if (minimum_checks is not None and minimum_checks > 0) or policy.required_checks:
+            # A merge waiting to be judged is judged by its commit statuses too.
             waiting = pending_numbers(
                 await self.ledger.fetch_cursor(api.repository, PENDING_REVIEWS)
             )
@@ -1034,7 +1040,7 @@ class GitHubDetailPoller:
                 f"{pull.updated_at}:{pull.version}" if complete and statuses_complete else ""
             )
             if pull.state == "merged":
-                watermark = await _held_for_junit(uow, pull, prior, watermark)
+                watermark = await _held_merged_mark(uow, pull, prior, watermark)
             await uow.save_fetch_cursor(
                 pull.repository,
                 scope,

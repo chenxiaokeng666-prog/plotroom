@@ -261,6 +261,8 @@ async def fetch_checks(
                 or any(same_head_recovery(failure, check) for failure in failures)
             ):
                 if not can_read:
+                    cause = "the check's app, suite, head or annotations could not be read"
+                    _say_failure(check, cached, cause)
                     _unverified_junit(check.details, evidence, passed=passed, state="unavailable")
                     continue
                 await _read_junit(
@@ -355,17 +357,7 @@ async def _read_junit(
         ValueError,
         TypeError,
     ) as exc:
-        cause = _lookup_failure(exc)
-        # A standing cause is said once; the row keeps it between the retries.
-        if cached is None or cached.details.get("junit_failure") != cause:
-            log.warning(
-                "JUnit lookup failed: check %s, head %s, %s",
-                check.fields["id"],
-                check.fields["head_sha"],
-                cause,
-                extra={"check_id": check.fields["id"], "cause": cause},
-            )
-        details["junit_failure"] = cause
+        _say_failure(check, cached, _lookup_failure(exc))
         details["junit_unavailable_remaining"] = JUNIT_UNAVAILABLE_REFRESHES
         _unverified_junit(details, evidence, passed=passed, state="unavailable")
         return
@@ -393,6 +385,20 @@ def _lookup_failure(exc: Exception) -> str:
     if frames := traceback.extract_tb(exc.__traceback__):
         said.append(f"at {Path(frames[-1].filename).name}:{frames[-1].lineno}")
     return ", ".join(said)
+
+
+def _say_failure(check: GitHubRecord, cached: GitHubRecord | None, cause: str) -> None:
+    """Keep why a check's JUnit could not be read. A standing cause is logged once: the row keeps
+    it between the retries."""
+    if cached is None or cached.details.get("junit_failure") != cause:
+        log.warning(
+            "JUnit lookup failed: check %s, head %s, %s",
+            check.fields["id"],
+            check.fields["head_sha"],
+            cause,
+            extra={"check_id": check.fields["id"], "cause": cause},
+        )
+    check.details["junit_failure"] = cause
 
 
 def _keep_failure_cause(details: Row, cached: GitHubRecord | None) -> None:
@@ -653,6 +659,7 @@ async def fetch_main_ci(
     workflow_ids: set[int] = set()
     seen_runs: set[int] = set()
     tip_unfinished: list[int] = []
+    decided = False  # the tip's success is found; only its other runs are still looked for
     async for row in api.pages(
         client,
         token,
@@ -661,6 +668,15 @@ async def fetch_main_ci(
         params={"branch": branch},
         verify_total=True,
     ):
+        if decided:
+            if row.get("head_sha") != sha:
+                break
+            if (
+                row.get("status") != "completed"
+                and _main_run_attribution(row, repository, branch) is True
+            ):
+                tip_unfinished.append(number(row["id"]))
+            continue
         record = _configured_run(row, repository, branch)
         if record is None:
             continue
@@ -695,7 +711,10 @@ async def fetch_main_ci(
         conclusion = record.fields["conclusion"]
         if conclusion in {"success", "startup_failure"}:
             records[key] = record
-            break
+            if record.fields["head_sha"] != sha:
+                break
+            decided = True  # an older run of the tip may be under rerun
+            continue
         cached = old.get(key)
         # A canceled run says something about main only while it is the tip's.
         canceled_tip = conclusion == "cancelled" and record.fields["head_sha"] == sha

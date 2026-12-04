@@ -34,10 +34,10 @@ After a lane's pull request merges, the lane reads `active` with no pull request
 
 ## Acceptance Criteria
 
-1. **A merged lane says so**
-   **Given** a lane whose pull request merged
-   **When** the lane is read
-   **Then** it names the merged pull request, until the lane reports new work as ready
+1. **A merged lane with a checklist says so**
+   **Given** a lane whose pull request merged with a checklist
+   **When** the board is read
+   **Then** it names the merged pull request while the lane holds that checklist
 2. **Archiving closes its notices**
    **Given** open merge notices of a lane
    **When** the lane is archived
@@ -64,4 +64,4 @@ After a lane's pull request merges, the lane reads `active` with no pull request
 ## Notes
 
 - Decision: 2026-12-04, filed and built on mgd43b's go-ahead: "file and build - use a single session for all of it".
-- Decision: the lane keeps its stored states; the merge is an added `merged_pr` field.
+- Decision: the lane keeps its stored states; the merge is an added `merged_pr` field, read from the lane's active checklist. A lane with no checklist gets the archive proposal of criterion 4 instead.
