@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-04)
+
+## What's Changed
+* fix: defects found in the 0.4.0 trial by @mgd43b in https://github.com/mgd43b/plotroom/pull/386
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.4.0...v0.4.1
+
 ## 0.4.0 (2026-12-04)
 
 ## What's Changed
