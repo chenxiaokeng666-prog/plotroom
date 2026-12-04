@@ -129,9 +129,9 @@ are listed and kept, and a job of one of main's own CI runs is never a worker's.
 open PR only when some worker owns it, within the same limits as red main's (at most 256 KiB from one download, the tail
 plus a window from the first failure, the same not-kept markers), so a PR no worker owns costs no
 GitHub request. When the current head's checks link a job to an open PR the session owns,
-`ci_log` explains if the check is ignored, the job finished without failing, a newer attempt
-superseded it, or the job is beyond the keep limit. If the job's completion or log is still
-pending in Plotroom, the response says to try again after the next GitHub read. Jobs that
+`ci_log` explains if the check is ignored, the job finished without failing, or the job
+was excluded from log retention. If the job's completion or log is still pending in
+Plotroom, the response says to try again after the next GitHub read. Jobs that
 Plotroom cannot link to an owned PR receive the same ownership refusal as jobs on another
 lane's PR or on red main, regardless of whether the job ID exists.
 Workers cannot read `prs` or `merge_gate`. The clerk and orchestrator read `pr_ci` for any PR and

@@ -356,7 +356,9 @@ async def failing_jobs_of(
     return _failing_jobs(pull, _pull_job_checks(pull, latest, main_runs), ignored)
 
 
-def _job_refusal(check: GitHubRecord, ignored: Collection[str]) -> LedgerError:
+def _job_refusal(
+    check: GitHubRecord, ignored: Collection[str], retention_reason: str
+) -> LedgerError:
     if check.fields["name"] in ignored:
         return LedgerError("forbidden", "This check is ignored by ignore_checks.")
     conclusion = check.fields.get("conclusion")
@@ -367,7 +369,7 @@ def _job_refusal(check: GitHubRecord, ignored: Collection[str]) -> LedgerError:
         )
     if not _failed(check):
         return LedgerError("forbidden", f"Job did not fail ({conclusion}).")
-    return LedgerError("forbidden", f"Only the first {MAX_JOBS} failed jobs of a PR are kept.")
+    return LedgerError("forbidden", retention_reason)
 
 
 async def read_owned_job_log(
@@ -412,13 +414,21 @@ async def read_owned_job_log(
                     )
                 return OwnedJobLog(True, kept)
             matched = next((check for check, check_job, _ in checks if check_job == job), None)
+            retention_reason = f"Only the first {MAX_JOBS} failed jobs of a PR are kept."
+            if matched is None:
+                matched = next(
+                    (
+                        check
+                        for check, check_job, _ in _pull_job_checks(
+                            pull, resource.records, main_runs
+                        )
+                        if check_job == job
+                    ),
+                    None,
+                )
+                retention_reason = "The recorded job was not selected for log retention."
             if matched is not None:
-                refusal = _job_refusal(matched, ignored)
-            elif any(
-                check_job == job
-                for _, check_job, _ in _pull_job_checks(pull, resource.records, main_runs)
-            ):
-                refusal = LedgerError("forbidden", "A newer attempt superseded this job.")
+                refusal = _job_refusal(matched, ignored, retention_reason)
     if refusal is not None:
         raise refusal
     if scope is not None:

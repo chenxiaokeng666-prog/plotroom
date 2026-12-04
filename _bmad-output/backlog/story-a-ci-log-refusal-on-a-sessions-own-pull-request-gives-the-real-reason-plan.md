@@ -37,6 +37,7 @@ context: []
 
 - Medium, patched. A rerun can supersede a canceled job while the complete snapshot still identifies its PR. Match the older job for a refusal, and keep using the latest checks for eligibility. The superseded-job regression failed before this patch.
 - Low, patched. The poller can exhaust download attempts. Make the missing-log retry conditional on collection still being pending.
+- Medium, patched after Kody review. The selection key can also group distinct jobs of the same name. Use the older check's recorded outcome or retention exclusion without inferring that a rerun occurred. Both regression cases failed before this patch.
 
 ## Verification
 

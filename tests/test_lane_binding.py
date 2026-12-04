@@ -429,12 +429,21 @@ async def test_owned_job_log_refusals_explain_why_without_exposing_foreign_jobs(
             assert "try again after the next github read." in str(error.value).lower()
 
 
-async def test_a_superseded_job_on_the_owned_head_can_be_identified(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("conclusion", "reason"),
+    [
+        ("cancelled", "Job did not fail (cancelled)."),
+        ("failure", "The recorded job was not selected for log retention."),
+    ],
+)
+async def test_an_older_same_name_check_can_be_identified_on_the_owned_head(
+    tmp_path: Path, conclusion: str, reason: str
+) -> None:
     async with open_ledger(tmp_path) as ledger:
         await seed(ledger, *two_lanes())
         await seed_pulls(ledger)
         attempts = (
-            check(41, "check", "cancelled", pulls=[5]),
+            check(41, "check", conclusion, pulls=[5]),
             check(42, "check", "failure", pulls=[5]),
         )
         checks = tuple(replace(row, details={**row.details, "app_id": 1}) for row in attempts)
@@ -445,9 +454,7 @@ async def test_a_superseded_job_on_the_owned_head_can_be_identified(tmp_path: Pa
             ),
         )
 
-        assert await refusal(ledger.read_job_log(AGENT, 41, checkout=IN_A)) == (
-            "A newer attempt superseded this job."
-        )
+        assert await refusal(ledger.read_job_log(AGENT, 41, checkout=IN_A)) == reason
         assert await refusal(ledger.read_job_log(AGENT, 41, checkout=IN_B)) == await refusal(
             ledger.read_job_log(AGENT, 999, checkout=IN_B)
         )
