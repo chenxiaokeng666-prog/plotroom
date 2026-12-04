@@ -276,6 +276,7 @@ async def test_an_older_client_of_a_worker_with_several_lanes_is_read_only(
                 ledger.execute(AGENT, command, target, LANE_COMMANDS[command](target))
             )
             assert "read-only until it reports a binding" in message
+            assert "pre-0.4.0 client: restart the session" in message
             assert "send a new request_id" not in message
         assert await ledger.head_seq() == head
 

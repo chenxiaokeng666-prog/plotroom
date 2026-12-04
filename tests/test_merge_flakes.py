@@ -1,6 +1,7 @@
 """Exercise flake evidence through the read poller and the durable project writer."""
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,11 +18,14 @@ from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
 from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
+from plotroom.core.item_sweep import sweep_settled_items
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import (
+    FLAKE_CANDIDATE,
     FLAKE_EVENT,
     MAIN_FLAKE_EVENT,
     MainPair,
+    _candidates,  # pyright: ignore[reportPrivateUsage]
     main_pairs,
     record_main_flakes,
     record_pull_flakes,
@@ -388,6 +392,7 @@ async def _recorded_pull_candidates(
     ]
 
 
+GATE_POLICY = GatePolicy(ignore_checks=("Gate",))
 POLICY = ("merge-policy", (_annotation_row(".github/workflows/ci.yml", "merge-policy"),))
 REAL = ("tests", (_annotation_row("tests/test_x.py", "test_x"),))
 
@@ -692,7 +697,9 @@ async def test_same_head_structured_recovery_evaluates_later_test_results(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_known_empty_failure_waits_for_successful_junit_resolution(legacy: bool) -> None:
+async def test_known_empty_failure_proves_nothing_until_the_pass_junit_resolves(
+    legacy: bool,
+) -> None:
     failure = GitHubRecord(
         "101",
         "check_run",
@@ -716,7 +723,9 @@ async def test_known_empty_failure_waits_for_successful_junit_resolution(legacy:
     uow.append.return_value = SimpleNamespace(created=False)
     await record_same_head(uow, REPO, checks)
     await record_main_flakes(uow, REPO, MainPair(failure, success), None)
-    uow.append.assert_not_awaited()
+    # The check's own failure and pass on one head is a candidate at once, but no main proof.
+    assert [call.args[0].kind for call in uow.append.await_args_list] == [FLAKE_EVENT] * 2
+    uow.reset_mock()
 
     resolved = replace(success, details={} if legacy else {"junit_miss_remaining": 4})
     await record_same_head(uow, REPO, replace(checks, records=(resolved,)))
@@ -731,3 +740,102 @@ async def test_known_empty_failure_waits_for_successful_junit_resolution(legacy:
     assert candidate.kind == FLAKE_EVENT
     assert "test_id" not in candidate.fields
     assert proof.kind == MAIN_FLAKE_EVENT
+
+
+RUNNER_EXIT = {"path": ".github", "test_id": "", "excerpt": "Process completed with exit code 1."}
+REFUSAL = {"path": ".github", "test_id": "", "excerpt": "main's latest CI run is red"}
+TITLED_REFUSAL = {"path": ".github", "test_id": "Gate", "excerpt": "main's latest CI run is red"}
+
+
+def _same_head_pair(
+    failure_details: dict[str, Any], success_details: dict[str, Any] | None = None
+) -> tuple[GitHubRecord, GitHubRecord]:
+    shared = {"app_id": 8, "suite_id": 7, "run_url": "https://example.test/run/101"}
+    failure = GitHubRecord(
+        "101",
+        "check_run",
+        {**status(101, "test", "failure"), "head_sha": FIRST},
+        details={**shared, "completed_at": 1, **failure_details},
+    )
+    success = GitHubRecord(
+        "102",
+        "check_run",
+        {**status(102, "test", "success"), "head_sha": FIRST},
+        details={**shared, "completed_at": 2, **(success_details or {})},
+    )
+    return failure, success
+
+
+@pytest.mark.parametrize(
+    ("failure_details", "success_details", "proven"),
+    [
+        ({"annotations": []}, {}, True),
+        ({"annotations": [RUNNER_EXIT]}, {}, False),
+        ({"annotations": [{"path": "tests/test_x.py", "test_id": "", "excerpt": "e"}]}, {}, False),
+        ({"junit_state": "unavailable"}, {}, False),
+        ({"junit_state": "deferred"}, {}, False),
+        ({"junit_state": "retry_deferred"}, {}, False),
+        ({"junit_state": "unavailable", "annotations": [RUNNER_EXIT]}, {}, False),
+        ({"annotations": []}, {"junit_state": "deferred"}, False),
+        ({"annotations": [RUNNER_EXIT]}, {"junit_state": "unavailable"}, False),
+    ],
+)
+def test_a_same_head_pass_with_no_named_test_is_a_check_candidate(
+    failure_details: dict[str, Any], success_details: dict[str, Any], proven: bool
+) -> None:
+    failure, success = _same_head_pair(failure_details, success_details)
+    candidates, fully_proven = _candidates(failure, success)
+    assert [(found.pattern, found.evidence) for found in candidates] == [("same_head_pass", None)]
+    # Opening a candidate is advice. Only what proved a main flake before still does.
+    assert fully_proven is proven
+
+
+@pytest.mark.parametrize("annotations", [[REFUSAL], [TITLED_REFUSAL], [RUNNER_EXIT, REFUSAL]])
+def test_a_stated_refusal_reason_is_never_a_candidate(annotations: list[dict[str, str]]) -> None:
+    failure, success = _same_head_pair({"annotations": annotations})
+    assert _candidates(failure, success) == ((), False)
+    assert _candidates(failure, None, number=1, changed_paths={"src/x.py"}) == ((), False)
+
+
+def test_a_gate_annotation_across_heads_is_not_a_candidate() -> None:
+    failure, _ = _same_head_pair({"annotations": [TITLED_REFUSAL]})
+    assert _candidates(failure, None, number=1, changed_paths={"src/x.py"}) == ((), False)
+
+
+def test_a_failure_whose_annotations_could_not_be_read_stays_unknown() -> None:
+    failure, success = _same_head_pair({})
+    assert _candidates(failure, success) == ((), False)
+
+
+@pytest.mark.parametrize(
+    ("context", "kept"),
+    [
+        ({"pattern": "pr_unchanged_test", "path": ".github"}, False),
+        ({"pattern": "same_head_pass", "path": ".github"}, False),
+        ({"pattern": "pr_unchanged_test", "path": ".github/workflows/ci.yml"}, False),
+        ({"pattern": "same_head_pass", "path": ".github/workflows/ci.yml"}, True),
+        ({"pattern": "pr_unchanged_test", "path": "tests/test_x.py"}, True),
+        ({"pattern": "same_head_pass"}, True),
+        ({"pattern": "same_head_pass", "check_name": "Gate"}, False),
+        ({"pattern": "pr_unchanged_test", "path": "tests/x.py", "check_name": "Gate"}, False),
+        ({"pattern": "main_unchanged_test_pass", "path": "tests/x.py", "check_name": "Gate"}, True),
+    ],
+)
+async def test_the_tick_closes_candidates_the_current_rules_would_not_open(
+    tmp_path: Path, context: dict[str, str], kept: bool
+) -> None:
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(github_repository=REPO), FixedClock())
+    ledger.start()
+    try:
+        row = {"check_name": "test", **context}
+        await ledger.run("system", lambda uow: uow.raise_item(FLAKE_CANDIDATE, "old", "clerk", row))
+        await ledger.run(
+            "system", partial(sweep_settled_items, repository=REPO, policy=GATE_POLICY)
+        )
+        _, items = await ledger.read_next("orchestrator", 0, 50)
+        assert [item.kind for item in items] == ([FLAKE_CANDIDATE] if kept else [])
+    finally:
+        await ledger.stop()
+        await store.close()

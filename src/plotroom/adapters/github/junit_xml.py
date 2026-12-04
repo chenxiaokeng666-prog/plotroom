@@ -20,6 +20,10 @@ SUITE_METADATA = {"properties", "system-out", "system-err"}
 RESULTS = {"failure": "failures", "error": "errors", "skipped": "skipped"}
 
 
+class JUnitEvidenceError(ValueError):
+    """Why a report could not be used. Raised with a fixed message, safe to log."""
+
+
 class _BoundedTree(ET.TreeBuilder):
     def __init__(self) -> None:
         super().__init__()
@@ -30,7 +34,7 @@ class _BoundedTree(ET.TreeBuilder):
         self.nodes += 1
         self.depth += 1
         if self.nodes > MAX_NODES or self.depth > MAX_DEPTH:
-            raise ValueError("JUnit XML exceeded its structural limits")
+            raise JUnitEvidenceError("JUnit XML exceeded its structural limits")
         return super().start(tag, attrs)
 
     def end(self, tag: str) -> ET.Element:
@@ -38,7 +42,7 @@ class _BoundedTree(ET.TreeBuilder):
         return super().end(tag)
 
     def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        raise ValueError("JUnit DTDs are not supported")
+        raise JUnitEvidenceError("JUnit DTDs are not supported")
 
 
 def _report(archive: bytes) -> ET.Element:
@@ -46,7 +50,7 @@ def _report(archive: bytes) -> ET.Element:
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             files = zipped.infolist()
             if len(files) != 1:
-                raise ValueError("JUnit archive must have exactly one member")
+                raise JUnitEvidenceError("JUnit archive must have exactly one member")
             member = files[0]
             if (
                 member.orig_filename != "junit.xml"
@@ -55,11 +59,11 @@ def _report(archive: bytes) -> ET.Element:
                 or member.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
                 or not 0 < member.file_size <= MAX_XML
             ):
-                raise ValueError("JUnit archive member is unsafe")
+                raise JUnitEvidenceError("JUnit archive member is unsafe")
             with zipped.open(member) as source:
                 document = source.read(MAX_XML + 1)
             if len(document) != member.file_size:
-                raise ValueError("JUnit archive member is incomplete")
+                raise JUnitEvidenceError("JUnit archive member is incomplete")
         # The target rejects DTDs before entity resolution and limits tree growth.
         parser = ET.XMLParser(target=_BoundedTree())  # noqa: S314
         return ET.fromstring(document.decode("utf-8", errors="strict"), parser=parser)  # noqa: S314
@@ -71,7 +75,7 @@ def _report(archive: bytes) -> ET.Element:
         zipfile.BadZipFile,
         zlib.error,
     ):
-        raise ValueError("JUnit archive or XML is invalid") from None
+        raise JUnitEvidenceError("JUnit archive or XML is invalid") from None
 
 
 def _field(value: str) -> bool:
@@ -97,27 +101,27 @@ def _case(element: ET.Element) -> tuple[tuple[str, str], ET.Element | None]:
         or not _field(name)
         or len(test_id) > MAX_FIELD
     ):
-        raise ValueError("JUnit testcase has no safe, stable identity")
+        raise JUnitEvidenceError("JUnit testcase has no safe, stable identity")
     outcomes = [child for child in element if child.tag in RESULTS]
     if len(outcomes) > 1 or any(
         child.tag not in RESULTS and child.tag not in SUITE_METADATA for child in element
     ):
-        raise ValueError("JUnit testcase has an unknown or ambiguous outcome")
+        raise JUnitEvidenceError("JUnit testcase has an unknown or ambiguous outcome")
     outcome = outcomes[0] if outcomes else None
     skipped = outcome is not None and outcome.tag == "skipped"
     statuses = (None, "run", "notrun") if skipped else (None, "run")
     results = (None, "completed", "suppressed") if skipped else (None, "completed")
     if element.get("status") not in statuses or element.get("result") not in results:
-        raise ValueError("JUnit testcase does not establish a completed result")
+        raise JUnitEvidenceError("JUnit testcase does not establish a completed result")
     return (path, test_id), outcome
 
 
 def _certify_counts(suite: ET.Element, counts: Counter[str]) -> None:
     for key in ("tests", "failures", "errors", "skipped"):
         if key in suite.attrib and suite.attrib[key] != str(counts[key]):
-            raise ValueError("JUnit suite counters do not match the testcases")
+            raise JUnitEvidenceError("JUnit suite counters do not match the testcases")
     if suite.get("disabled", "0") != "0":
-        raise ValueError("JUnit suite has tests without completed results")
+        raise JUnitEvidenceError("JUnit suite has tests without completed results")
 
 
 def _collect(
@@ -125,7 +129,7 @@ def _collect(
     cases: dict[tuple[str, str], ET.Element | None],
 ) -> Counter[str]:
     if suite.tag not in {"testsuite", "testsuites"}:
-        raise ValueError("JUnit report has an unknown suite")
+        raise JUnitEvidenceError("JUnit report has an unknown suite")
     counts: Counter[str] = Counter()
     for child in suite:
         if child.tag == "testsuite":
@@ -133,13 +137,13 @@ def _collect(
         elif child.tag == "testcase" and suite.tag == "testsuite":
             identity, outcome = _case(child)
             if identity in cases or len(cases) >= MAX_TESTS:
-                raise ValueError("JUnit report has duplicate or too many testcases")
+                raise JUnitEvidenceError("JUnit report has duplicate or too many testcases")
             cases[identity] = outcome
             counts["tests"] += 1
             if outcome is not None:
                 counts[RESULTS[outcome.tag]] += 1
         elif child.tag not in SUITE_METADATA:
-            raise ValueError("JUnit suite has unexpected data")
+            raise JUnitEvidenceError("JUnit suite has unexpected data")
     _certify_counts(suite, counts)
     return counts
 
@@ -149,9 +153,9 @@ def junit_evidence(archive: bytes, *, passed: bool) -> list[Row]:
     counts = _collect(_report(archive), cases)
     failed = counts["failures"] + counts["errors"]
     if bool(failed) == passed:
-        raise ValueError("JUnit report does not confirm its job result")
+        raise JUnitEvidenceError("JUnit report does not confirm its job result")
     if failed > MAX_FAILED_TESTS:
-        raise ValueError("JUnit report has too many failed testcases")
+        raise JUnitEvidenceError("JUnit report has too many failed testcases")
     evidence: list[Row] = []
     for (path, test_id), outcome in cases.items():
         if passed and outcome is None:

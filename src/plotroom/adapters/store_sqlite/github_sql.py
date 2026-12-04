@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Collection
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from sqlalchemy import text
@@ -101,6 +101,11 @@ PENDING_CHECKLIST_HEADS = text("""
     WHERE checklist.repository = :repository AND checklist.state = 'pending'
       AND pr.state = 'open' AND pr.complete
 """)
+MERGED_CHECKLISTS = text("""
+    SELECT checklist.lane, checklist.pr FROM json_each(:lanes) AS requested
+    JOIN lane_checklists AS checklist ON checklist.lane = requested.value
+    WHERE checklist.repository = :repository AND checklist.state = 'active'
+""")
 RETRY = text("""
     SELECT until, next_backoff FROM github_fetch_retries
     WHERE repository = :repository AND resource = :resource
@@ -175,8 +180,15 @@ async def project_lane_heads(
             {"repository": repository, "ready_lanes": json.dumps(ready_lanes)},
         )
         pending = {row.lane: (row.pr, row.head_sha) for row in headers}
+    # A checklist turns active when its PR merges, which leaves the lane no open PR to show.
+    ids = json.dumps([lane.id for lane in lanes])
+    rows = await connection.execute(MERGED_CHECKLISTS, {"repository": repository, "lanes": ids})
+    merged: dict[str, int] = {row.lane: row.pr for row in rows}
     return [
-        with_projected_pr(lane, *pending.get(lane.id, matches.get(lane.branch, (None, None))))
+        replace(
+            with_projected_pr(lane, *pending.get(lane.id, matches.get(lane.branch, (None, None)))),
+            merged_pr=merged.get(lane.id),
+        )
         for lane in lanes
     ]
 

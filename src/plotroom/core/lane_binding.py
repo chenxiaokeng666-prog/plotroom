@@ -53,7 +53,7 @@ class SessionScope:
 NO_REPORT = SessionScope(
     None,
     "this session reports no working tree and its worker has several lanes, so it is read-only "
-    "until it reports a binding",
+    "until it reports a binding (it is probably a pre-0.4.0 client: restart the session)",
     writes_only=True,
 )
 

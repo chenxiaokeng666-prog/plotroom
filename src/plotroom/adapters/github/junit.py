@@ -9,7 +9,7 @@ from ipaddress import ip_address
 import httpx
 
 from plotroom.adapters.github import GitHubUnavailable
-from plotroom.adapters.github.junit_xml import junit_evidence
+from plotroom.adapters.github.junit_xml import JUnitEvidenceError, junit_evidence
 from plotroom.adapters.github.read import GitHubReadClient, Row, number, obj, string
 
 MAX_ATTEMPTS = 5
@@ -40,7 +40,9 @@ class JUnitReader:
                 verify_total=True,
             )
             if more or len(runs) != 1 or number(runs[0]["check_suite_id"]) != suite:
-                raise ValueError("GitHub could not attribute the check suite to one Actions run")
+                raise JUnitEvidenceError(
+                    "GitHub could not attribute the check suite to one Actions run"
+                )
             self.runs[suite] = runs[0]
         return self.runs[suite]
 
@@ -58,9 +60,9 @@ class JUnitReader:
             ):
                 jobs.append(job)
                 if len(jobs) > MAX_JOBS:
-                    raise ValueError("Actions attempt exceeded the JUnit job limit")
+                    raise JUnitEvidenceError("Actions attempt exceeded the JUnit job limit")
             if len({number(job["id"]) for job in jobs}) != len(jobs):
-                raise ValueError("GitHub returned duplicate Actions jobs")
+                raise JUnitEvidenceError("GitHub returned duplicate Actions jobs")
             self.jobs[key] = jobs
         return self.jobs[key]
 
@@ -69,7 +71,7 @@ class JUnitReader:
         url = string(job["check_run_url"]).lower()
         check_id = url.removeprefix(prefix)
         if url == check_id or not re.fullmatch(r"[1-9][0-9]{0,18}", check_id):
-            raise ValueError("GitHub returned an invalid Actions job check link")
+            raise JUnitEvidenceError("GitHub returned an invalid Actions job check link")
         return number(int(check_id))
 
     async def _job(self, run: int, attempts: int, check: Row) -> tuple[int, str]:
@@ -89,10 +91,12 @@ class JUnitReader:
                     or job["status"] != "completed"
                     or job["conclusion"] != check["conclusion"]
                 ):
-                    raise ValueError("GitHub returned inconsistent Actions job evidence")
+                    raise JUnitEvidenceError("GitHub returned inconsistent Actions job evidence")
                 matches.append((attempt, name))
         if len(matches) != 1:
-            raise ValueError("GitHub could not attribute the check to one Actions attempt job")
+            raise JUnitEvidenceError(
+                "GitHub could not attribute the check to one Actions attempt job"
+            )
         return matches[0]
 
     async def evidence(self, check: Row, suite: int, *, passed: bool) -> list[Row] | None:
@@ -112,12 +116,12 @@ class JUnitReader:
             or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", head_name)
             or (head_name == project_name) != (head_id == repository_id)
         ):
-            raise ValueError("Actions run does not match the repository and check head")
+            raise JUnitEvidenceError("Actions run does not match the repository and check head")
         if head_id != repository_id:
             # The run is positively identified as using a foreign head.
             return None
         if attempts > MAX_ATTEMPTS:
-            raise ValueError("Actions run exceeded the JUnit attempt limit")
+            raise JUnitEvidenceError("Actions run exceeded the JUnit attempt limit")
         attempt, job_name = await self._job(run_id, attempts, check)
         name = f"plotroom-junit-{run_id}-{attempt}-{hashlib.sha256(job_name.encode()).hexdigest()}"
         artifacts, more = await self.api.page(
@@ -130,7 +134,7 @@ class JUnitReader:
             verify_total=True,
         )
         if more or len(artifacts) > 1:
-            raise ValueError("GitHub returned ambiguous JUnit artifacts")
+            raise JUnitEvidenceError("GitHub returned ambiguous JUnit artifacts")
         if not artifacts:
             return None
         artifact = artifacts[0]
@@ -147,11 +151,11 @@ class JUnitReader:
             or context["head_sha"] != sha
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
         ):
-            raise ValueError("GitHub returned inconsistent JUnit artifact metadata")
+            raise JUnitEvidenceError("GitHub returned inconsistent JUnit artifact metadata")
         location = await self.api.artifact_location(self.client, self.token, number(artifact["id"]))
         archive = await _download(_download_url(location, self.api.api_url), size)
         if f"sha256:{hashlib.sha256(archive).hexdigest()}" != digest:
-            raise ValueError("JUnit artifact digest did not match")
+            raise JUnitEvidenceError("JUnit artifact digest did not match")
         return junit_evidence(archive, passed=passed)
 
 
@@ -168,10 +172,10 @@ def _download_url(value: str, api_url: str, *, extra_hosts: str | None = None) -
     if any(ord(character) <= 32 or ord(character) >= 127 for character in value) or any(
         character in value for character in ("\\", "#")
     ):
-        raise ValueError("Invalid JUnit download location")
+        raise JUnitEvidenceError("Invalid JUnit download location")
     url = httpx.URL(value)
     if url.userinfo or url.scheme not in {"https", "http"}:
-        raise ValueError("Invalid JUnit download origin")
+        raise JUnitEvidenceError("Invalid JUnit download origin")
     if _loopback_origin(url, httpx.URL(api_url)):
         return url
     azure_blob = re.fullmatch(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net", url.host)
@@ -185,7 +189,7 @@ def _download_url(value: str, api_url: str, *, extra_hosts: str | None = None) -
         )
     ):
         return url
-    raise ValueError("Untrusted JUnit download origin")
+    raise JUnitEvidenceError("Untrusted JUnit download origin")
 
 
 async def _download(url: httpx.URL, size: int) -> bytes:

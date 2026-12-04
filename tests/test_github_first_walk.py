@@ -34,7 +34,6 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import (
     MERGE_OBSERVED,
     MERGE_VERDICT,
-    OUTSIDE_GATE_MERGE,
 )
 from plotroom.core.merge_gate import (
     GATE_AS_OF_IS,
@@ -43,6 +42,7 @@ from plotroom.core.merge_gate import (
     _projection_reason,  # pyright: ignore[reportPrivateUsage]
     evaluate_gate,
 )
+from plotroom.core.outside_merge import PENDING_REVIEWS, pending_numbers
 from plotroom.core.snapshot import render_snapshot
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -728,8 +728,10 @@ async def test_a_merge_seen_on_a_deferred_page_is_still_observed(
         # The PR's lane has no delivery route, so the orchestrator is also asked to tell it.
         assert sorted((i.kind, i.subject_ref.split("@")[0]) for i in outside) == [
             (LANE_MERGE_UNROUTED, f"{REPO}#2"),
-            (OUTSIDE_GATE_MERGE, f"{REPO}#2"),
         ]
+        # The merge went outside the gate: it waits to be judged by its checks.
+        waiting = await rig.ledger.fetch_cursor(REPO, PENDING_REVIEWS)
+        assert pending_numbers(waiting) == {2}
         paged_github.release.set()
         assert await polling
     finally:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -156,13 +157,34 @@ NOT_A_TEST = "not_a_test"  # no title, no usable path, or the workflow's own ann
 TEST_ID_SEPARATORS = ("::", " > ", " \u203a ")
 
 
+# The path of a workflow command that names no file: the runner's and the job's own channel.
+WORKFLOW_CHANNEL = ".github"
+# What the runner, or an action it runs, says of any failed step.
+_RUNNER_EXIT = re.compile(r"(?:Process completed|The process '.+' failed) with exit code \d+\.?")
+
+
+def _names_test(annotation: dict[str, str]) -> bool:
+    path = annotation["path"]
+    return path != WORKFLOW_CHANNEL and has_test_identity(path, annotation["test_id"])
+
+
+def _states_reason(annotation: dict[str, str]) -> bool:
+    """Whether the job put a message of its own on the workflow channel, such as a gate's
+    refusal. The runner's exit message says only that a step failed."""
+    if annotation["path"] != WORKFLOW_CHANNEL:
+        return False
+    return bool(annotation["test_id"]) or not _RUNNER_EXIT.fullmatch(
+        annotation.get("excerpt", "").strip()
+    )
+
+
 def classify_annotation(path: str, test_id: str, *, confirmed: bool = False) -> str:
     """Whether a failure annotation names a test.
 
     ``confirmed`` says that a source which names tests, such as a JUnit report, a passing-test
     notice or a failing test in the job's log, also names this path and title.
     """
-    if not has_test_identity(path, test_id) or path == ".github" or in_workflow_folder(path):
+    if not has_test_identity(path, test_id) or path == WORKFLOW_CHANNEL or in_workflow_folder(path):
         return NOT_A_TEST
     if confirmed or any(separator in test_id for separator in TEST_ID_SEPARATORS):
         return TEST
@@ -186,9 +208,12 @@ def _candidates(
     changed_paths: set[str] | None = None,
     require_test_pass: bool = False,
 ) -> tuple[tuple[Candidate, ...], bool]:
-    annotations = failure.details.get("annotations")
-    if annotations is None:
+    read: list[dict[str, str]] | None = failure.details.get("annotations")
+    # An unresolved JUnit read once discarded the annotations it was to complete. Without one,
+    # they could not be read at all, and nothing is known of the failure.
+    if read is None and not _junit_unresolved(failure):
         return (), False
+    annotations = read or []
     same_head = success is not None and failure.fields["head_sha"] == success.fields["head_sha"]
     if same_head:
         pattern = "same_head_pass"
@@ -196,15 +221,19 @@ def _candidates(
         pattern = "pr_unchanged_test" if number is not None else "main_unchanged_test_pass"
     else:
         return (), False
-    if not annotations:
+    if not any(_names_test(annotation) for annotation in annotations):
+        # With no test to speak of, only the check's own failure and pass on one head are left.
         if (
             success is None
             or not same_head
-            or _junit_unresolved(success)
             or not failure.details.get("run_url")
+            or any(_states_reason(annotation) for annotation in annotations)
         ):
             return (), False
-        return (Candidate(failure, pattern, None, success, number),), True
+        # A candidate is advice; a main flake proof lets main read green. Only an empty failure
+        # report that JUnit has nothing left to add to is proof.
+        proven = not (annotations or _junit_unresolved(failure) or _junit_unresolved(success))
+        return (Candidate(failure, pattern, None, success, number),), proven
     named_passed: set[tuple[str, str]] = (
         {(test["path"], test["test_id"]) for test in success.details.get("passed_tests", [])}
         if success is not None
@@ -224,7 +253,7 @@ def _candidates(
     result: list[Candidate] = []
     for annotation in annotations:
         path = annotation["path"]
-        if not has_test_identity(path, annotation["test_id"]):
+        if not _names_test(annotation):
             continue
         if not same_head and (
             changed_paths is None or path in changed_paths or in_workflow_folder(path)
@@ -240,6 +269,28 @@ def _candidates(
             Candidate(failure, pattern, {**annotation, "test_identity": identity}, success, number)
         )
     return tuple(result), len(result) == len(annotations)
+
+
+def _opens_now(context: dict[str, Any], ignored: frozenset[str]) -> bool:
+    """Whether the current rules would open a candidate with this item's evidence."""
+    if context["pattern"] != "main_unchanged_test_pass" and context.get("check_name") in ignored:
+        return False
+    path = context.get("path")
+    if path is None:
+        return True
+    if path == WORKFLOW_CHANNEL:
+        return False
+    return context["pattern"] == "same_head_pass" or not in_workflow_folder(path)
+
+
+async def retire_flake_candidates(uow: UnitOfWork, ignored_checks: Iterable[str]) -> None:
+    """Close the open candidates that an earlier version, or an earlier setting, opened and the
+    current rules would not."""
+    ignored = frozenset(ignored_checks)
+    for subject in sorted(await uow.active_item_subjects(FLAKE_CANDIDATE)):
+        item = await uow.active_item(FLAKE_CANDIDATE, subject)
+        if item is not None and not _opens_now(item.context, ignored):
+            await uow.retire_item(FLAKE_CANDIDATE, subject)
 
 
 async def _record_candidates(

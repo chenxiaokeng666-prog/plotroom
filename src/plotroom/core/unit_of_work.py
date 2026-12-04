@@ -559,6 +559,18 @@ class UnitOfWork:
             seq = await self.allocate_seq()
             await self.save_item(replace(item, state="closed", closed_seq=seq, seq=seq))
 
+    async def retire_item(self, kind: str, subject_ref: str) -> None:
+        """Close an acknowledgeable item whose reason to be looked at is gone.
+
+        The write an acknowledgement makes, for a condition the daemon can judge itself.
+        """
+        registered = self.item_kind(kind)
+        if registered.state_backed or not registered.acknowledgeable:
+            raise LedgerError("invalid", f"{kind!r} cannot be retired")
+        if (item := await self._tx.active_item(f"{kind}:{subject_ref}")) is not None:
+            seq = await self.allocate_seq()
+            await self.save_item(replace(item, state="closed", closed_seq=seq, seq=seq))
+
     async def append(self, event: NewEvent) -> AppendResult:
         """Validate, deduplicate, number and store ``event``.
 

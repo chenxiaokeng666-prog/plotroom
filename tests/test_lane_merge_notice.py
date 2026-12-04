@@ -12,10 +12,14 @@ from plotroom.app.config import load_config
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.core.actions import SWITCHBOARD_SEND, Action
 from plotroom.core.catalog import build_catalog
+from plotroom.core.checklists import ARCHIVE_PROPOSAL
 from plotroom.core.github import PULL_REQUESTS, ObservedPull, apply_pull_poll
+from plotroom.core.item_sweep import sweep_settled_items
 from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_OBSERVED
+from plotroom.core.merge_gate import GatePolicy
+from plotroom.core.merge_notices import LANE_MERGED
 from plotroom.core.trigger_actions import DeliveryRoute
 
 REPO = "sample/project"
@@ -203,3 +207,100 @@ async def test_a_pattern_lane_is_told_when_a_pr_on_its_pattern_merges(
         await poll(ledger, replace(pull, state="merged", merge_commit_sha=MERGE_SHA))
         assert await run_all(ledger, clock, sent) == 1
         assert sent[0].payload["body"].startswith("Pull request #9 of lane lane-pattern merged")
+
+
+CHECKLIST = [{"step": "Verify", "owner": "codex", "ref": "fixture:verify"}]
+
+
+async def items_of(ledger: Ledger, *kinds: str) -> list[Any]:
+    _, rows = await ledger.read_next("orchestrator", 0, 50)
+    return [row for row in rows if row.kind in kinds]
+
+
+async def test_a_merged_lane_with_an_open_checklist_names_the_merge(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await poll(ledger, observed("codex", 1, "open"))
+        ready = {"lane": "lane-codex", "pr": 1, "head_sha": "a" * 40, "checklist": CHECKLIST}
+        await ledger.execute("orchestrator", "lane_ready", "ready", ready)
+        await poll(ledger, observed("codex", 1, "merged", MERGE_SHA))
+        summary, _ = await ledger.snapshot_board("orchestrator")
+        lanes = summary[3]
+        [lane] = [lane for lane in lanes if lane.id == "lane-codex"]
+        assert lane.render()["merged_pr"] == 1
+        assert [lane.id for lane in lanes if "merged_pr" in lane.render()] == ["lane-codex"]
+        # The open checklist proposes the archive when it empties, not the merge.
+        assert await items_of(ledger, ARCHIVE_PROPOSAL) == []
+
+
+async def test_a_merge_with_no_checklist_proposes_the_archive_until_new_work(
+    tmp_path: Path,
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await poll(ledger, observed("codex", 1, "open"))
+        await poll(ledger, observed("codex", 1, "merged", MERGE_SHA))
+        [proposal] = await items_of(ledger, ARCHIVE_PROPOSAL)
+        assert proposal.context == {"lane": "lane-codex"}
+        await poll(ledger, observed("codex", 2, "open"))
+        ready = {"lane": "lane-codex", "pr": 2, "head_sha": "a" * 40}
+        await ledger.execute("orchestrator", "lane_ready", "again", ready)
+        assert await items_of(ledger, ARCHIVE_PROPOSAL) == []
+
+
+async def test_a_merge_beside_another_open_pr_of_the_lane_proposes_nothing(
+    tmp_path: Path,
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await poll(ledger, observed("codex", 1, "open"), observed("codex", 2, "open"))
+        await poll(ledger, observed("codex", 1, "merged", MERGE_SHA))
+        assert await items_of(ledger, ARCHIVE_PROPOSAL) == []
+
+
+async def test_archiving_a_lane_closes_its_merge_notice(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await poll(ledger, observed("unrouted", 3, "open"))
+        await poll(ledger, observed("unrouted", 3, "merged", MERGE_SHA))
+        assert len(await unrouted_items(ledger)) == 1
+        await ledger.execute("orchestrator", "lane_archive", "end", {"lane": "lane-unrouted"})
+        assert await unrouted_items(ledger) == []
+
+
+async def test_the_tick_closes_a_notice_left_for_an_archived_lane(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await start_lanes(ledger)
+        await ledger.execute("orchestrator", "lane_archive", "end", {"lane": "lane-unrouted"})
+        for subject, lane in (("gone", "lane-unrouted"), ("held", "lane-codex")):
+            await ledger.run(
+                "system",
+                lambda uow, subject=subject, lane=lane: uow.raise_item(
+                    LANE_MERGE_UNROUTED, subject, "orchestrator", {"lane": lane}
+                ),
+            )
+        await ledger.run(
+            "system", lambda uow: sweep_settled_items(uow, repository=REPO, policy=GatePolicy())
+        )
+        assert [item.subject_ref for item in await unrouted_items(ledger)] == ["held"]
+
+
+async def test_a_shared_workers_lane_is_told_through_an_item_naming_it(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        for name in ("one", "two"):
+            lane: dict[str, Any] = {
+                "lane": name,
+                "worker": "unrouted",
+                "branch": f"b-{name}",
+                "work_items": [],
+            }
+            await ledger.execute("orchestrator", "lane_start", name, lane)
+        await poll(ledger, observed("one", 1, "open"))
+        await poll(ledger, observed("one", 1, "merged", MERGE_SHA))
+        assert await unrouted_items(ledger) == []
+        _, rows = await ledger.read_next("worker:unrouted", 0, 50)
+        [item] = [row for row in rows if row.kind == LANE_MERGED]
+        assert (item.role, item.context["lane"]) == ("worker:unrouted", "one")
+        assert MERGE_SHA in item.context["text"]
+        await ledger.execute("orchestrator", "lane_archive", "end", {"lane": "one"})
+        assert await items_of(ledger, LANE_MERGED) == []

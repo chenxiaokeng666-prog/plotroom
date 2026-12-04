@@ -459,7 +459,11 @@ async def test_only_known_absence_or_annotations_preserve_fallback(
     elif fault == "annotations":
         assert details["annotations"][0]["test_id"] == "module::test_same"
     else:
-        assert "annotations" not in details
+        # The lookup failed: the annotations already read are kept, and the state says so.
+        assert details["annotations"] == []
+        assert details["junit_state"] == "unavailable"
+        assert details["junit_failure"]
+        assert "blob/" not in details["junit_failure"]
     assert "junit_evidence" not in details
     if fault in {"annotations", "legacy"}:
         assert not fixture.lookups
@@ -519,11 +523,12 @@ async def test_verified_misses_expire_and_malformed_report_projects_unknown(
             assert absent.records[0].details["annotations"] == []
             assert fixture.lookups == looked_up
         invalid = await fetch_checks(api, client, "fixture", FIRST, absent)
-        assert "annotations" not in invalid.records[0].details
+        assert invalid.records[0].details["junit_state"] == "unavailable"
+        assert invalid.records[0].details["annotations"] == []
         blob.bodies[101] = valid
         for _ in range(JUNIT_UNAVAILABLE_REFRESHES):
             invalid = await fetch_checks(api, client, "fixture", FIRST, invalid)
-            assert "annotations" not in invalid.records[0].details
+            assert invalid.records[0].details["junit_state"] == "unavailable"
             assert len(blob.downloads) == 1
         available = await fetch_checks(api, client, "fixture", FIRST, invalid)
         assert available.records[0].details["junit_evidence"] is True
@@ -672,7 +677,7 @@ async def test_partial_actions_failure_metadata_preserves_evidence_certainty(
         assert details["annotations"][0]["test_id"] == "module::test_same"
         assert "junit_state" not in details
     else:
-        assert "annotations" not in details
+        assert details["annotations"] == []  # what GitHub's annotations said stands
         assert details["junit_state"] == "unavailable"
     assert fixture.lookups == lookups
     assert not blob.downloads
@@ -687,7 +692,7 @@ async def test_shared_junit_budget_defers_other_heads_until_next_poll(blob: Arch
         deferred = await fetch_checks(api, client, "fixture", FAILED_MAIN, junit_budget=budget)
         assert read.records[0].details["junit_evidence"] is True
         assert deferred.complete
-        assert "annotations" not in deferred.records[0].details
+        assert deferred.records[0].details["annotations"] == []
         assert deferred.records[0].details["junit_state"] == "deferred"
         assert len(blob.downloads) == 1
         assert "suite/200" not in fixture.lookups
@@ -895,3 +900,19 @@ def test_only_allowed_download_origins(url: str) -> None:
 )
 def test_accepts_supported_download_origins(url: str) -> None:
     assert str(_download_url(url, "http://127.0.0.1:9000")) == url
+
+
+async def test_a_failed_lookup_is_logged_once_while_its_cause_stands(
+    blob: ArchiveServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    fixture = JUnitFixture(blob, "wrong_digest", single_check=True)
+    api = GitHubReadClient(blob.origin, REPO)
+    observed: GitHubResource | None = None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        for _ in range(2 * (JUNIT_UNAVAILABLE_REFRESHES + 1)):
+            observed = await fetch_checks(api, client, "fixture", FIRST, observed)
+    said = [r.getMessage() for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+    [message] = said
+    assert "check 101" in message
+    assert "JUnitEvidenceError, JUnit artifact digest did not match" in message
+    assert "/blob/" not in message

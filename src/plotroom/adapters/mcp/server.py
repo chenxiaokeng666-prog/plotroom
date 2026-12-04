@@ -540,6 +540,15 @@ def build_app(
         return ok({"event": result.event.id, "created": result.created})
 
     @server.tool()
+    async def ack_kind(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request], kind: str, request_id: str
+    ) -> dict[str, Any]:
+        """Acknowledge every open next item of one kind."""
+        if unavailable is not None:
+            return err("unavailable", unavailable)
+        return await execute_command(ctx, "ack_kind", request_id, {"kind": kind})
+
+    @server.tool()
     async def ack(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         item: str,

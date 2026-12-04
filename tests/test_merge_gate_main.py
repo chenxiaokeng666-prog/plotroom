@@ -745,3 +745,44 @@ def test_project_workflow_and_label_settings(tmp_path: Path) -> None:
     path.write_text(base + 'ci_workflow = "../ci.yml"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="ci_workflow must be a workflow filename or positive ID"):
         load_config(path, {})
+
+
+@pytest.mark.parametrize("attempt", [1, 2])
+async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attempt: int) -> None:
+    pending = {**run(7, None), "status": "queued", "run_attempt": attempt}
+    older = {**run(6, None, OTHER_SHA), "run_attempt": 1}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/actions/runs/7/attempts/1"):
+            return httpx.Response(200, json=run(7, "success"))
+        runs = [pending, older, run(4, "success", OTHER_SHA)]
+        return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+    # The older commit's unfinished run is not the tip's.
+    assert observed.attributes["tip_unfinished"] == [7]
+    snapshot = GateSnapshot(None, None, main_ci=replace(observed, as_of=NOW))
+    assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "green"
+    rule = merge_gate._rule_main  # pyright: ignore[reportPrivateUsage]
+    assert rule(snapshot, POLICY, CHECKED_AT) is None  # the default is as before
+    reason = rule(snapshot, replace(POLICY, wait_for_main_tip=True), CHECKED_AT)
+    assert reason is not None
+    assert (reason.code, reason.detail) == (
+        "main_tip_unfinished",
+        f"{BRANCH}'s tip {MAIN_SHA[:8]} has an unfinished CI run: 7",
+    )
+    # The verdict other readers use is the same with the setting on: only the gate waits.
+    waiting = replace(POLICY, wait_for_main_tip=True)
+    assert determine_main_verdict(snapshot, waiting, CHECKED_AT).kind == "green"
+
+
+def test_a_red_main_stays_red_while_the_tip_runs() -> None:
+    history = main(record(4, "failure", job(31, "failure"), sha=OTHER_SHA))
+    history = replace(history, attributes={**history.attributes, "tip_unfinished": [7]})
+    snapshot = GateSnapshot(None, None, main_ci=history)
+    rule = merge_gate._rule_main  # pyright: ignore[reportPrivateUsage]
+    reason = rule(snapshot, replace(POLICY, wait_for_main_tip=True), CHECKED_AT)
+    assert reason is not None
+    assert reason.code == "main_red"

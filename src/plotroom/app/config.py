@@ -856,6 +856,14 @@ def _merge_gate_policy(
         isinstance(name, str) and name for name in cast("list[Any]", ignored)
     ):
         raise ConfigError(f"{label}.ignore_checks must be a list of nonempty check names")
+    required = settings.get("required_checks", [])
+    if not isinstance(required, list) or not all(
+        isinstance(name, str) and name for name in cast("list[Any]", required)
+    ):
+        raise ConfigError(f"{label}.required_checks must be a list of nonempty check names")
+    wait_for_main_tip = settings.get("wait_for_main_tip", False)
+    if type(wait_for_main_tip) is not bool:
+        raise ConfigError(f"{label}.wait_for_main_tip must be a Boolean")
     workflow = None
     if "ci_workflow" in settings:
         raw_workflow = settings["ci_workflow"]
@@ -897,6 +905,8 @@ def _merge_gate_policy(
             merge_method=merge_method,
             controller_merges=controller_merges,
             kodus_review=_kodus_policy(label, repository, settings),
+            required_checks=tuple(cast("list[str]", required)),
+            wait_for_main_tip=wait_for_main_tip,
         )
     except OverflowError:
         raise ConfigError(f"{label}.poll_seconds is too large for the merge gate") from None

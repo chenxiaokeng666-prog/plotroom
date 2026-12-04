@@ -57,6 +57,7 @@ TOOL_NAMES = {
     "freeze",
     "unfreeze",
     "ack",
+    "ack_kind",
     "wait",
     "lane_start",
     "lane_update",
@@ -90,6 +91,7 @@ TOOL_NAMES = {
 }
 WRITER_TOOLS = {
     "ack",
+    "ack_kind",
     "freeze",
     "unfreeze",
     "claim",
@@ -604,6 +606,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         item = (await call("next"))["items"][0]
         assert (await call("wait", cursor=0, timeout=0))["item"] == item
         assert (await call("ack", item=item["id"]))["state"] == "snoozed"
+        swept = await call("ack_kind", kind="flake_candidate")
+        assert swept == {"kind": "flake_candidate", "acknowledged": 0}
         missing = await call("route_request", action_kind="inspect")
         assert missing["lane"] is None
         assert await call("route_request", action_kind="inspect") == missing
@@ -781,6 +785,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             **ROUTE_ARGUMENTS,
             "budget_open": BUDGET_ARGUMENTS.copy(),
             "ack": {"item": "fixture"},
+            "ack_kind": {"kind": "flake_candidate"},
             "brief": {"work_item": BRIEF_TICKET_REF, "worker": "fixture"},
             "search": {"text": "needle"},
             "merge_gate": {"pr": 1},
