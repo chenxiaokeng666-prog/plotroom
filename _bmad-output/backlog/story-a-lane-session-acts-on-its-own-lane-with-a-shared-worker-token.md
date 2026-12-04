@@ -46,14 +46,15 @@ Verify:
    - It uses its own cwd. When that is the main checkout, it uses its parent process's cwd instead.
    - The branch is resolved per call, or re-reported when it changes, not once at start.
 2. **The daemon binds the session to a lane.** On each call, the daemon matches the reported branch against the open lanes' `branch` or `branch_pattern`.
-   - If exactly one lane matches, the session acts as that lane's worker for that lane only.
+   - Only open lanes owned by the authenticated worker are candidates. The token's identity and role never change: a binding narrows what the session may do and never grants what the token does not.
+   - If exactly one of those lanes matches, the session acts for that lane only.
    - These cases bind no lane: a detached HEAD, the default branch, a session that resolves only to the main checkout, a branch two lanes match, and a directory that cannot be read.
    - Unbound sessions keep the shared worker's read-only board tools.
-3. **Worker tools are scoped to the bound lane.** `claim`, `release`, `lane_ready`, `lane_update`, `checklist_done`, `pr_ci` and `ci_log` act only on the bound lane.
+3. **Worker tools are scoped to the bound lane.** Every lane-scoped worker command acts only on the bound lane: `claim`, `release`, `lane_ready`, `lane_update`, `checklist_done`, `deploy_report`, `run_report`, `pr_ci`, `ci_log`, and any other that takes or implies a lane. Tests show each one refuses a sibling lane's target and leaves it unchanged.
    - A call about another lane, or from an unbound session, is refused with a reason that names the binding (branch and lane, or why none was bound), never the token.
    - Orchestrator-only and clerk-only tools stay refused.
-4. **Many lanes per worker.** The orchestrator can start many lanes under one worker when each is keyed by a distinct branch or branch pattern. Overlapping keys are refused at `lane_start`.
-5. **Compatibility.** A proxy that reports no working tree (an older client) keeps today's behavior. A per-lane worker token keeps working as today.
+4. **Many lanes per worker.** The orchestrator can start many lanes under one worker when each is keyed by a distinct branch or branch pattern. Overlapping keys are refused at `lane_start`. Every path that today finds "the worker's lane" (for example `worker_lane`, and routing a budget stop through `_worker_owns_lane`) looks the lane up by id and confirms it is active and owned by the worker, so nothing reaches only the first of several lanes.
+5. **Compatibility.** A per-lane worker token keeps working as today. A session that reports no working tree (an older client) may write to a lane only when its worker has exactly one active lane, as today. When its worker has several, the session is read-only until it reports a binding, and a refusal says so.
 6. **Codex approvals.** The docs list the tool names a worker session needs, so a repository can pre-approve them in `.codex/config.toml` under `approval_policy = "never"`.
 7. **Acceptance test.** Two sessions on different branches, both connected with the same worker token:
    - each claims, runs `lane_ready` and reads `pr_ci` and `ci_log` for its own lane only;
