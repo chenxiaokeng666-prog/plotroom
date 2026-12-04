@@ -597,20 +597,26 @@ async def fetch_main_ci(
             records[key] = record
             break
         cached = old.get(key)
-        if (
-            cached is not None
+        # A canceled run says something about main only while it is the tip's.
+        canceled_tip = conclusion == "cancelled" and record.fields["head_sha"] == sha
+        kept = (
+            cached
+            if cached is not None
             and cached.fact == record.fact
             and _same_completed_attempt(cached, record, attempt)
             and cached.details.get("jobs_complete") is True
-        ):
-            record = cached
-        elif conclusion not in {"cancelled", "skipped"}:
+            else None
+        )
+        if kept is not None and not (canceled_tip and _unfinished(kept)):
+            record = kept
+        elif canceled_tip or conclusion not in {"cancelled", "skipped"}:
             try:
                 jobs = await _workflow_jobs(api, client, token, run_id, attempt, verify_total=True)
             except GitHubRateLimited:
                 raise
             except GitHubUnavailable, httpx.RequestError, KeyError, TypeError, ValueError:
-                record = replace(record, details={**record.details, "jobs_complete": False})
+                # A cut-off run's earlier list still says what had failed.
+                record = kept or replace(record, details={**record.details, "jobs_complete": False})
             else:
                 record = replace(
                     record,
@@ -675,6 +681,11 @@ def _configured_run(row: Row, repository: str, branch: str) -> GitHubRecord | No
             "main_branch_run": True,
         },
     )
+
+
+def _unfinished(run: GitHubRecord) -> bool:
+    """Whether a kept job list still had a job running when it was read."""
+    return any(job["status"] != "completed" for job in run.fields["jobs"])
 
 
 def _same_completed_attempt(

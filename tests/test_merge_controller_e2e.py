@@ -1082,6 +1082,12 @@ async def test_red_main_holds_except_fix_and_main_flake_does_not_freeze(
         (proof,) = await events(daemon, MAIN_FLAKE_EVENT)
         assert proof.fields["head_sha"] == flake["context"]["head_sha"]
         assert proof.fields["check_id"] == flake["context"]["check_id"]
+        # The flake no longer holds main red, but the tip's only run was canceled.
+        (reason,) = (await call(clerk, "merge_gate", pr=ordinary.number))["reasons"]
+        assert reason["code"] == "main_no_verdict"
+        assert "the tip has no completed CI verdict (run 23 canceled" in reason["detail"]
+        repository.runs = [Run(24, "success", MAIN, LATER), passed, failed, older_green]
+        await repository.refresh()
         assert (await call(clerk, "merge_gate", pr=ordinary.number))["verdict"] == "MERGE"
         assert not (await call(orch, "next")).get("freezes")
 

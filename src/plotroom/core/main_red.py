@@ -1,5 +1,7 @@
 """One item when main's latest completed CI run goes red: the run, failing jobs, tests, excerpts.
 
+A second item says when the tip has no completed CI verdict because its run was canceled.
+
 It builds on epic 4. The deciding run is the one the merge gate's main verdict names, so a red
 run whose failures are all proven flakes is not reported and an older red run still is. The tests
 come from the check evidence (annotations or JUnit) the poller already keeps for the run's head.
@@ -45,6 +47,13 @@ MAIN_RED_ITEM = ItemKind(
         'Read a failing job\'s log at its failure with ci_log(job=..., at="failure")',
         "Fix main or start a lane for the fix; the merge gate refuses while main is red",
     ),
+)
+MAIN_UNVERIFIED = "main_unverified"
+MAIN_UNVERIFIED_ITEM = ItemKind(
+    MAIN_UNVERIFIED,
+    5,
+    True,
+    ("Rerun the canceled CI run of main's tip; main is not green until a run of it completes",),
 )
 EXCERPT_LINES = 3
 EXCERPT_LINE_WIDTH = 200
@@ -240,6 +249,29 @@ def root_cause(
     return cause
 
 
+async def _report_unverified_tip(uow: UnitOfWork, repository: str, verdict: MainVerdict) -> None:
+    """Hold one item while the tip's CI was canceled with no verdict.
+
+    Its context holds only what identifies the run: a changed context would reopen an
+    acknowledged item.
+    """
+    run = verdict.unverified
+    wanted = run_key(run) if run is not None else None
+    for subject in await uow.active_item_subjects(MAIN_UNVERIFIED):
+        if subject != wanted:
+            await uow.clear_item(MAIN_UNVERIFIED, subject)
+    if run is None:
+        return
+    context = {
+        "repository": repository,
+        "branch": verdict.branch,
+        "run": run.fields["id"],
+        "attempt": run.fields["attempt"],
+        "head_sha": run.fields["head_sha"],
+    }
+    await uow.raise_item(MAIN_UNVERIFIED, run_key(run), "orchestrator", context)
+
+
 async def report_red_main(
     uow: UnitOfWork,
     repository: str,
@@ -248,15 +280,23 @@ async def report_red_main(
     checks: GitHubResource | None,
     logs: dict[int, dict[str, Any]],
 ) -> None:
-    """Open, update or clear the one red-main item. Idempotent for a run already reported."""
+    """Open, update or clear the one red-main item. Idempotent for a run already reported.
+
+    The unverified-tip item follows the same verdict.
+    """
     verdict, flakes = await decide_main(uow, repository, main_ci, policy)
     run = verdict.run
+    if verdict.kind == "unreadable":
+        return  # no usable verdict: leave any open item as it is
+    await _report_unverified_tip(uow, repository, verdict)
+    if verdict.unverified is not None and verdict.kind == "none":
+        return  # nothing has shown main fixed, so an open red-main item stays
     if verdict.kind in ("green", "none"):  # none: every failure is a proven flake
         for subject in await uow.active_item_subjects(MAIN_RED):
             await _clear_automatically(uow, repository, subject)
         return
-    if verdict.kind != "red" or run is None:
-        return  # no usable verdict: leave any open item as it is
+    if run is None:
+        return
     key = run_key(run)
     for subject in await uow.active_item_subjects(MAIN_RED):
         if subject != key:

@@ -9,6 +9,7 @@ from typing import Any, cast
 import httpx
 
 from plotroom.adapters.github import (
+    GitHubHTTPError,
     GitHubRateLimited,
     GitHubRefused,
     GitHubServerError,
@@ -95,8 +96,11 @@ def _merge_oid(value: Any) -> str | None:
     return oid
 
 
-class GitHubNotFound(GitHubUnavailable):
+class GitHubNotFound(GitHubHTTPError):
     """A configured GitHub read endpoint did not return its resource."""
+
+    def __init__(self, endpoint: str) -> None:
+        super().__init__(404, endpoint, "GitHub resource is unavailable")
 
 
 @dataclass(frozen=True)
@@ -179,14 +183,15 @@ class GitHubReadClient:
                 )
             ):
                 raise GitHubRateLimited(response.headers)
-            if response.status_code == 404:
-                raise GitHubNotFound("GitHub resource is unavailable")
-            if response.status_code in (401, 403):
-                raise GitHubRefused(response.status_code, httpx.URL(url).path)
-            if response.status_code >= 500:
-                raise GitHubServerError(f"GitHub read returned HTTP {response.status_code}")
             if response.status_code != 200:
-                raise GitHubUnavailable(f"GitHub read returned HTTP {response.status_code}")
+                path = httpx.URL(url).path
+                if response.status_code == 404:
+                    raise GitHubNotFound(path)
+                if response.status_code in (401, 403):
+                    raise GitHubRefused(response.status_code, path)
+                if response.status_code >= 500:
+                    raise GitHubServerError(response.status_code, path)
+                raise GitHubHTTPError(response.status_code, path)
             try:
                 return json.loads(body), response
             except ValueError:

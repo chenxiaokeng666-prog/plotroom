@@ -132,6 +132,9 @@ def render_snapshot(
             board["freezes"] = {"deploy": {"reason_omitted": True}}
     if not _fits(board, budget):
         raise LedgerError("unavailable", "snapshot summary exceeds the configured token budget")
+    if github is not None and github.failing:
+        first_lane = lane_details[lane_offset : lane_offset + 1] if lane_details else []
+        _add_failing(board, github.failing, page, first_lane, budget)
     if lane_details:
         for index, lane in enumerate(lane_details[lane_offset:], start=lane_offset):
             board["next_lane_offset"] = index + 1
@@ -161,6 +164,33 @@ def render_snapshot(
         if not unreadable:
             del cast("dict[str, Any]", board["github"])["unreadable"]
     return board
+
+
+def _add_failing(
+    board: dict[str, Any],
+    entries: tuple[dict[str, Any], ...],
+    page: list[dict[str, Any]],
+    first_lane: list[Lane],
+    budget: int,
+) -> None:
+    """List the failing reads of the default branch ahead of lanes and items.
+
+    They say why every merge is refused, and the items that refusal opens would crowd them out.
+    A tight board keeps each read's name and start, and room for the first lane's row.
+    """
+    summary = cast("dict[str, Any]", board["github"])
+    listed: list[dict[str, Any]] = []
+    summary["failing"] = listed
+    page.extend({"id": lane.id, "details_omitted": True} for lane in first_lane)
+    for entry in entries:
+        _add(board, listed, {"resource": entry["resource"], "since": entry["since"]}, budget)
+    for index, (entry, short) in enumerate(zip(entries, list(listed), strict=False)):
+        listed[index] = entry
+        if not _fits(board, budget):
+            listed[index] = short
+    page.clear()
+    if not listed:
+        del summary["failing"]
 
 
 def render_next(

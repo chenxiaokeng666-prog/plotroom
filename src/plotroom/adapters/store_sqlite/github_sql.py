@@ -23,7 +23,16 @@ from plotroom.core.github import (
     PullBackfill,
     PullRequest,
 )
-from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource, refusal_reason
+from plotroom.core.github_projection import (
+    LABELS,
+    MAIN,
+    MAIN_CI,
+    GitHubRecord,
+    GitHubResource,
+    main_failure_reason,
+    refusal_reason,
+    standing_failure_since,
+)
 from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.merge_lane import owning_lane
 from plotroom.core.pulls import PullListing
@@ -224,6 +233,37 @@ UNREADABLE = text("""
 """)
 
 
+# The default branch's two rows, while their read has failed. The poller rewrites a failing row
+# every cycle, so ``observed_since`` drops one that nothing reads any more, as for refusals.
+FAILING_MAIN = text("""
+    SELECT resource, attributes FROM github_resources
+    WHERE repository = :repository AND resource IN (:main, :main_ci) AND scope = ''
+      AND NOT complete AND (:observed_since IS NULL OR as_of >= :observed_since)
+    ORDER BY resource
+""")
+
+
+async def _failing_main(
+    connection: AsyncConnection, repository: str, observed_since: str | None
+) -> tuple[dict[str, Any], ...]:
+    rows = await connection.execute(
+        FAILING_MAIN,
+        {
+            "repository": repository,
+            "main": MAIN,
+            "main_ci": MAIN_CI,
+            "observed_since": observed_since,
+        },
+    )
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        resource = GitHubResource((), complete=False, attributes=json.loads(row.attributes))
+        if (since := standing_failure_since(resource)) is not None:
+            reason = main_failure_reason(row.resource, since)
+            entries.append({"resource": row.resource, "since": since, "reason": reason})
+    return tuple(entries)
+
+
 async def summary(
     connection: AsyncConnection, repository: str, refusals_since: str | None = None
 ) -> GitHubSummary:
@@ -248,6 +288,7 @@ async def summary(
         cursor.as_of if cursor is not None else None,
         unreadable,
         PullBackfill.decode(marker.watermark) if marker is not None else None,
+        failing=await _failing_main(connection, repository, refusals_since),
     )
 
 

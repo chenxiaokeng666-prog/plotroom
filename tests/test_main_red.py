@@ -37,16 +37,19 @@ API = "https://api.github.com"
 NOW = "2026-11-30T12:00:00.000000Z"
 HEAD = "a" * 40
 LOG_HOST = "https://results-receiver.actions.githubusercontent.com"
+OLDER = "b" * 40
+UNVERIFIED = "main_unverified"
+PASSED = [{"id": 8, "name": "lint", "status": "completed", "conclusion": "success"}]
 
 
 def run_record(
-    conclusion: str, *, run: int = 100, jobs: list[dict[str, Any]] | None = None
+    conclusion: str, *, run: int = 100, jobs: list[dict[str, Any]] | None = None, head: str = HEAD
 ) -> GitHubRecord:
     fields = {
         "id": run,
         "status": "completed",
         "conclusion": conclusion,
-        "head_sha": HEAD,
+        "head_sha": head,
         "attempt": 1,
         "jobs": jobs
         if jobs is not None
@@ -170,9 +173,9 @@ def serve_logs(
     return httpx.MockTransport(handle)
 
 
-async def items(ledger: Ledger) -> list[Any]:
+async def items(ledger: Ledger, kind: str = MAIN_RED) -> list[Any]:
     _, rows = await ledger.read_next("orchestrator", 0, 50)
-    return [row for row in rows if row.kind == MAIN_RED]
+    return [row for row in rows if row.kind == kind]
 
 
 async def test_red_run_opens_one_item_with_tests_excerpts_and_readable_logs(
@@ -270,7 +273,7 @@ async def test_an_unreadable_log_still_opens_the_item_and_a_later_poll_adds_it(
         await store.close()
 
 
-async def test_green_clears_the_item_and_flakes_and_canceled_runs_do_not_report(
+async def test_green_clears_the_item_and_flakes_and_older_canceled_runs_do_not_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store = await build(tmp_path)
@@ -283,7 +286,8 @@ async def test_green_clears_the_item_and_flakes_and_canceled_runs_do_not_report(
             await poller(ledger, monkeypatch).poll(client)
             assert await items(ledger) == []
 
-            await seed(ledger, run_record("cancelled", run=102), run_record("success", run=101))
+            older = run_record("cancelled", run=102, head=OLDER)
+            await seed(ledger, older, run_record("success", run=101))
             await poller(ledger, monkeypatch).poll(client)
             assert await items(ledger) == []
 
@@ -301,6 +305,84 @@ async def test_green_clears_the_item_and_flakes_and_canceled_runs_do_not_report(
             await seed(ledger, run_record("failure", run=103))
             await poller(ledger, monkeypatch).poll(client)
             assert await items(ledger) == []
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_canceled_tip_run_with_a_failed_job_is_red_and_its_log_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        passed = run_record("success", run=101, head=OLDER)
+        await seed(ledger, run_record("cancelled", run=102), passed)
+        seen: list[int] = []
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        assert (item.subject_ref, item.context["conclusion"]) == ("102/1", "cancelled")
+        assert [(job["id"], job["log_kept"]) for job in item.context["jobs"]] == [(7, True)]
+        assert seen == [7]
+        assert (await ledger.read_job_log("orchestrator", 7))["text"] == LOG
+        assert await items(ledger, UNVERIFIED) == []  # a red tip has its verdict
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_tip_with_only_canceled_runs_says_so_and_leaves_red_main_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger, store = await build(tmp_path)
+    try:
+        red = run_record("failure", run=100, head=OLDER)
+        canceled = run_record("cancelled", run=102, jobs=PASSED)
+        passed = run_record("success", run=101, head=OLDER)
+        async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [])) as client:
+            runner = poller(ledger, monkeypatch)
+            await seed(ledger, red)
+            await runner.poll(client)
+            [opened] = await items(ledger)
+
+            # The older commit is still red: the gate stays red and both items are open.
+            await seed(ledger, canceled, red)
+            await runner.poll(client)
+            assert [item.subject_ref for item in await items(ledger)] == ["100/1"]
+            [unverified] = await items(ledger, UNVERIFIED)
+            assert unverified.subject_ref == "102/1"
+            assert unverified.role == "orchestrator"
+            assert unverified.context == {
+                "repository": REPO,
+                "branch": "main",
+                "run": 102,
+                "attempt": 1,
+                "head_sha": HEAD,
+            }
+
+            # An older green does not verify the tip, and does not clear red main either.
+            await seed(ledger, canceled, passed)
+            await runner.poll(client)
+            assert [item.id for item in await items(ledger)] == [opened.id]
+            assert [item.id for item in await items(ledger, UNVERIFIED)] == [unverified.id]
+            await ledger.execute("orchestrator", "ack", "ack-unverified", {"item": unverified.id})
+            await runner.poll(client)
+            assert [
+                item.id for item in await items(ledger, UNVERIFIED) if item.state == "open"
+            ] == []
+
+            # Evidence that cannot be judged leaves both items as they are.
+            await seed(ledger, passed, as_of="2026-11-30T11:00:00.000000Z")
+            await runner.poll(client)
+            assert [item.id for item in await items(ledger)] == [opened.id]
+            await seed(ledger, run_record("success", run=103), canceled, passed)
+            await runner.poll(client)
+            assert await items(ledger) == []
+            assert await items(ledger, UNVERIFIED) == []
+            await seed(ledger, run_record("cancelled", run=104, jobs=PASSED), passed)
+            await runner.poll(client)
+            [fresh] = await items(ledger, UNVERIFIED)
+            assert (fresh.subject_ref, fresh.state) == ("104/1", "open")
     finally:
         await ledger.stop()
         await store.close()
