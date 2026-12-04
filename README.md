@@ -327,6 +327,7 @@ is still at 0.1.1 and pins the 0.1.1 image.
 | [OpenRouter spend](docs/openrouter-spend.md) | Metering a run's spend against its cap |
 | [Releasing and publishing](docs/releasing.md) | Maintainers: releasing to PyPI and GHCR, and publishing the Helm chart |
 | [Auto-merge and the Merge gate](docs/auto-merge.md) | How this repository's own PRs reach `main` |
+| [Contributing](CONTRIBUTING.md) | The checks CI runs, the parallel test run, and finding slow and hung tests |
 
 ## How it's built
 

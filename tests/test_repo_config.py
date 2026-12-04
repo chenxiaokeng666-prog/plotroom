@@ -2,14 +2,20 @@
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
+import tomllib
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import yaml
+
+from patience import HANG_GUARD
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIONS_APP = 15368
@@ -65,6 +71,79 @@ def test_strict_policy_comes_with_the_update_behind_workflow() -> None:
     assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     assert checkout["with"]["sparse-checkout"] == "scripts/update_behind.sh"
     assert "pull_request_target" not in workflow[True]
+
+
+def check_job() -> dict[str, Any]:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    return cast("dict[str, Any]", workflow["jobs"]["check"])
+
+
+def ci_test_step() -> dict[str, Any]:
+    return next(s for s in check_job()["steps"] if s.get("name") == "Tests")
+
+
+def ini_overrides(command: list[str]) -> dict[str, str]:
+    """The ``-o name=value`` settings on a pytest command line."""
+    pairs = [value for flag, value in pairwise(command) if flag == "-o"]
+    return dict(pair.split("=", 1) for pair in pairs)
+
+
+def test_ci_runs_the_tests_in_parallel_and_lists_the_slowest() -> None:
+    command = shlex.split(ci_test_step()["run"])
+    assert command[:3] == ["uv", "run", "pytest"]
+    assert command[command.index("-n") + 1] == "auto"
+    assert command[command.index("--dist") + 1] == "worksteal"
+    assert "--durations=25" in command
+
+
+def test_a_hung_test_is_ended_after_the_hang_guard_and_a_hung_step_before_the_job() -> None:
+    job, step = check_job(), ci_test_step()
+    settings = ini_overrides(shlex.split(step["run"]))
+    assert settings["faulthandler_exit_on_timeout"] == "true"
+    per_test = float(settings["faulthandler_timeout"])
+    # The guard as CI sees it: patience.py's base, scaled by what ci.yml sets and by nothing in
+    # the environment of whoever runs this test.
+    base = HANG_GUARD / float(os.environ.get("PLOTROOM_TEST_PATIENCE", "1"))
+    env = {**job.get("env", {}), **step.get("env", {})}
+    guard = base * float(env.get("PLOTROOM_TEST_PATIENCE", "1"))
+    assert per_test >= 2 * guard  # a wait that reaches its guard still fails with its own message
+    assert job["timeout-minutes"] == 15
+    assert per_test < step["timeout-minutes"] * 60 < job["timeout-minutes"] * 60
+
+
+def test_a_plain_local_run_stays_serial_with_no_per_test_limit() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    options = project["tool"]["pytest"]["ini_options"]
+    assert shlex.split(options["addopts"]) == ["-ra"]
+    assert not [name for name in options if name.startswith("faulthandler")]
+
+
+def test_the_ci_options_end_a_hung_test_and_name_it(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text("[pytest]\nasyncio_mode = auto\n")
+    (tmp_path / "test_hung.py").write_text(
+        "import asyncio\nimport time\n\n\n"
+        "def test_sync() -> None:\n    time.sleep(3600)\n\n\n"
+        "async def test_awaiting() -> None:\n    await asyncio.Event().wait()\n"
+    )
+    # ci.yml's own options, with two workers and a one-second limit
+    options = shlex.split(ci_test_step()["run"])[3:]
+    options[options.index("-n") + 1] = "2"
+    options = [
+        "faulthandler_timeout=1" if option.startswith("faulthandler_timeout=") else option
+        for option in options
+    ]
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *options],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD,
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    for name in ("test_sync", "test_awaiting"):
+        assert f"crashed while running 'test_hung.py::{name}'" in run.stdout, run.stdout
 
 
 # A stand-in `gh` that answers from JSON files in $GH_FIXTURES and runs the script's own --jq
