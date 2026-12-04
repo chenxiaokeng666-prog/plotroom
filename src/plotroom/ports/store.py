@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from plotroom.core.checklists import Checklist
     from plotroom.core.goal_projection import GoalFacts, StoredGoal
     from plotroom.core.human_queue import Decision
+    from plotroom.core.log_retention import KeptLog
     from plotroom.core.merge_gate import GateSnapshot
     from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
     from plotroom.core.triggers import Trigger
@@ -197,6 +198,27 @@ class Transaction(Protocol):
     async def github_resource(
         self, repository: str, resource: str, scope: str = ""
     ) -> GitHubResource | None: ...
+
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        """The pull requests, of any state, whose head is one of ``heads``."""
+        ...
+
+    async def last_job_log(self, repository: str) -> str:
+        """The scope that sorts last among the kept job logs, or empty when there is none."""
+        ...
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        """The kept job logs with a scope after ``after`` and up to ``until``, in scope order,
+        without their text."""
+        ...
+
+    async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None: ...
+
+    async def delete_job_log(self, repository: str, scope: str) -> None: ...
 
     async def fetch_cursor(self, repository: str, resource: str) -> FetchCursor | None: ...
 

@@ -812,6 +812,12 @@ async def test_dry_and_live_gate_agree_on_all_six_rules(
         await assert_live_verdict(daemon, red, dry)
 
 
+def unpolled(verdict: Row) -> Row:
+    """The verdict without its list poll input: a pinned recheck reads GitHub itself, and has none."""
+    inputs = [entry for entry in verdict["inputs"] if entry["name"] != "pull_list_poll"]
+    return {**verdict, "inputs": inputs}
+
+
 async def assert_live_verdict(daemon: Daemon, pull: Pull, dry: Row) -> None:
     live = [
         event.fields
@@ -819,7 +825,15 @@ async def assert_live_verdict(daemon: Daemon, pull: Pull, dry: Row) -> None:
         if event.fields["number"] == pull.number and event.fields["head_sha"] == pull.head
     ]
     assert live, pull.number
-    assert {key: live[-1][key] for key in dry} == dry
+    assert {key: live[-1][key] for key in dry if key != "inputs"} == {
+        key: value for key, value in dry.items() if key != "inputs"
+    }
+    # The event keeps the inputs as the verdict was first recorded: one read again since is newer,
+    # and one an early refusal did not wait for may not have been read yet.
+    recorded = {entry["name"]: entry["as_of"] for entry in live[-1]["inputs"]}
+    current = {entry["name"]: entry["as_of"] for entry in dry["inputs"]}
+    assert recorded.keys() <= current.keys()
+    assert all(recorded[name] <= current[name] for name in recorded)
     assert dry["head_sha"] == pull.head
     assert dry["as_of"] is not None
 
@@ -863,7 +877,9 @@ async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(
         await repository.refresh()
         [offer] = await next_items(clerk, "merge_ready")
         pins = offer["context"]["merge_gate"]
-        assert await call(clerk, "merge_gate", **pins) == await call(clerk, "merge_gate", pr=1)
+        pinned = await call(clerk, "merge_gate", **pins)
+        assert "pull_list_poll" not in [entry["name"] for entry in pinned["inputs"]]
+        assert pinned == unpolled(await call(clerk, "merge_gate", pr=1))
 
         repository.statuses[pull.head] = [legacy(4, "pending")]
         assert (await call(clerk, "merge_gate", pr=1))["verdict"] == "MERGE"
@@ -871,7 +887,7 @@ async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(
         assert authoritative["reasons"][0]["code"] == "checks_pending"
         await repository.refresh()
         dry = await call(clerk, "merge_gate", pr=1)
-        assert dry == authoritative
+        assert unpolled(dry) == authoritative
         await assert_live_verdict(daemon, pull, dry)
         assert await next_items(clerk, "merge_ready") == []
 
@@ -883,7 +899,7 @@ async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(
         assert denied["reasons"][0]["code"] == "commit_statuses_unreadable"
         await repository.refresh()
         dry = await call(clerk, "merge_gate", pr=1)
-        assert dry == denied
+        assert unpolled(dry) == denied
         await assert_live_verdict(daemon, pull, dry)
         assert await next_items(clerk, "merge_ready") == []
 

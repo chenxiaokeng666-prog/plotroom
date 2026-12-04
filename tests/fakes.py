@@ -56,6 +56,8 @@ from plotroom.core.goal_projection import (
 from plotroom.core.human_queue import Decision
 from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.ledger import Ledger
+from plotroom.core.log_retention import KeptLog
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item, visible
 from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
@@ -313,6 +315,16 @@ class _MemoryTransaction:
             if entry.lane != lane or (globs is not None and entry.glob not in globs)
         }
 
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        self._live()
+        return tuple(
+            pull
+            for _, pull in sorted(self.pulls.items())
+            if pull.repository == repository and pull.head_sha in heads
+        )
+
     async def open_pulls(self, repository: str) -> tuple[PullRequest, ...]:
         self._live()
         return tuple(
@@ -363,6 +375,40 @@ class _MemoryTransaction:
     ) -> GitHubResource | None:
         self._live()
         return copy.deepcopy(self.github_resources.get((repository, resource, scope)))
+
+    async def last_job_log(self, repository: str) -> str:
+        scopes = (
+            scope
+            for repo, kind, scope in self.github_resources
+            if (repo, kind) == (repository, JOB_LOGS)
+        )
+        return max(scopes, default="")
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        logs = sorted(
+            (scope, kept)
+            for (repo, kind, scope), kept in self.github_resources.items()
+            if (repo, kind) == (repository, JOB_LOGS) and after < scope <= until
+        )
+        return tuple(
+            KeptLog(
+                scope,
+                kept.attributes.get("pull_head_sha"),
+                kept.attributes.get("run"),
+                kept.as_of,
+            )
+            for scope, kept in logs[:limit]
+        )
+
+    async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None:
+        key = repository, JOB_LOGS, scope
+        if (kept := self.github_resources.get(key)) is not None:
+            self.github_resources[key] = replace(kept, as_of=unreachable_since)
+
+    async def delete_job_log(self, repository: str, scope: str) -> None:
+        self.github_resources.pop((repository, JOB_LOGS, scope), None)
 
     async def save_github_resource(
         self, repository: str, resource: str, scope: str, result: GitHubResource
