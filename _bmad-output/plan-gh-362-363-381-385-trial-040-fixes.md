@@ -97,6 +97,15 @@ Pass 1: the quick lens (10 findings) and a second opinion on the same tree (2 fi
 | 11 | The tick could not close earlier outside-gate items, whose statuses predate the merge | medium | patch | The sweep judges statuses as last read. |
 | 12 | An untitled runner message on `.github` suppressed the check candidate | low | patch | Only a titled annotation there is a stated reason. |
 
+Pass 2: the pull request's review (4 threads). medium 3, false 1.
+
+| # | Finding | Verdict | Route | Evidence and action |
+|---|---------|---------|-------|---------------------|
+| 13 | An unfinished tip run listed behind another commit's success was missed | medium | patch | With the setting on, the tip's runs are asked for by its commit; evidence that never asked is refused. |
+| 14 | Migration 0029 requeues merged PRs whose JUnit reads resolved | false | reject | `junit_state` is written only for deferred, retry_deferred and unavailable reads; a resolved record has no such key, and the escaped text inside a value does not match. A case was added to the migration test. |
+| 15 | A status that succeeded after the merge hid a pending or failed one | medium | patch | Each report keeps its time, and a context is judged by its latest at the merge. |
+| 16 | Each tick re-read every standing outside-merge item | medium | patch | A tick judges the next 20, around and around. |
+
 ## Verification
 
 **Commands:**

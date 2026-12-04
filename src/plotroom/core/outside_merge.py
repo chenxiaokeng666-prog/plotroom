@@ -10,7 +10,7 @@ here, in the project's store, until that read arrives.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -49,6 +49,8 @@ REVIEW_FIELDS = (
 PENDING_REVIEWS = "merge_reviews"  # the fetch cursor that holds the merges waiting to be judged
 # How long a merge waits for readable evidence before a person is asked to look instead.
 REVIEW_DEADLINE = timedelta(hours=1)
+SWEEP_BATCH = 20  # standing items a tick judges again, so a backlog does not fill each tick
+SWEEP_PLACE = "outside_merge_sweep"  # the fetch cursor that holds where the sweep left off
 
 type Outcome = Literal[
     "passed", "checks_failed", "checks_unfinished", "threads_unresolved", "unreadable"
@@ -144,7 +146,12 @@ def review_merge(
         and statuses.complete
         and statuses.attributes.get("head_sha") == pull.head_sha
     ):
-        reported = commit_status_buckets(statuses)
+        # The list holds every report: a context is judged by its latest at the merge, so a
+        # success reported afterward hides nothing. A report with no recorded time counts.
+        by_then = tuple(
+            row for row in statuses.records if row.details.get("created_at", merged) <= merged
+        )
+        reported = commit_status_buckets(replace(statuses, records=by_then))
     current = reported is not None and (statuses_as_read or _read_since(statuses, merged))
     # The statuses are read for a waiting merge where the gate reads them: with ``min_checks``.
     if not current and not policy.required_checks and policy.min_checks is not None:
@@ -278,9 +285,28 @@ async def review_pending_merges(uow: UnitOfWork, repository: str, policy: GatePo
         await _save(uow, repository, cursor, held)
 
 
+async def _next_batch(uow: UnitOfWork, repository: str) -> list[str]:
+    subjects = sorted(await uow.active_item_subjects(OUTSIDE_GATE_MERGE))
+    if len(subjects) <= SWEEP_BATCH:
+        return subjects
+    cursor = await uow.fetch_cursor(repository, SWEEP_PLACE)
+    after = "" if cursor is None else cursor.watermark
+    later = [subject for subject in subjects if subject > after]
+    batch = (later + [subject for subject in subjects if subject <= after])[:SWEEP_BATCH]
+    generation = 1 if cursor is None else cursor.generation + 1
+    await uow.save_fetch_cursor(
+        repository, SWEEP_PLACE, FetchCursor(batch[-1], format_time(uow.now()), generation)
+    )
+    return batch
+
+
 async def retire_clean_outside_merges(uow: UnitOfWork, repository: str, policy: GatePolicy) -> None:
-    """Close the open items, such as an earlier version's, whose merge went past nothing."""
-    for subject in sorted(await uow.active_item_subjects(OUTSIDE_GATE_MERGE)):
+    """Close the open items, such as an earlier version's, whose merge went past nothing.
+
+    A tick judges the next ``SWEEP_BATCH`` of them, around and around: each costs several reads,
+    and few have anything new to say.
+    """
+    for subject in await _next_batch(uow, repository):
         item = await uow.active_item(OUTSIDE_GATE_MERGE, subject)
         if item is None or item.context.get("repository") != repository:
             continue

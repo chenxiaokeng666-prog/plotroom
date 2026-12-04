@@ -694,15 +694,16 @@ def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) ->
     if not policy.wait_for_main_tip or snapshot.main_ci is None:
         return None
     runs = snapshot.main_ci.attributes.get(TIP_UNFINISHED)
-    if not runs:
+    if runs == []:
         return None
     verdict = determine_main_verdict(snapshot, policy, now)
     if verdict.kind != "green":
         return None  # a red main waived by the fix label does not wait for itself
+    tip = f"{verdict.branch}'s tip {(verdict.head_sha or '')[:8]}"
+    if runs is None:  # evidence read before the setting was on
+        return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has not been asked for unfinished CI runs")
     named = ", ".join(str(run) for run in cast("list[int]", runs))
-    tip = (verdict.head_sha or "")[:8]
-    detail = f"{verdict.branch}'s tip {tip} has an unfinished CI run: {named}"
-    return GateReason(MAIN_TIP_UNFINISHED, detail)
+    return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has an unfinished CI run: {named}")
 
 
 STALE_CI = "stale_ci"

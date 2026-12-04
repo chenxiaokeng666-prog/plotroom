@@ -79,7 +79,8 @@ async def test_the_upgrade_reads_merged_prs_with_an_open_junit_read_again(tmp_pa
     try:
         await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
         with closing(sqlite3.connect(store.path)) as db, db:
-            for number, junit in ((1, '{"junit_state": "deferred"}'), (2, "{}")):
+            resolved = '{"junit_evidence": true, "excerpt": "no \\"junit_state\\" here"}'
+            for number, junit in ((1, '{"junit_state": "deferred"}'), (2, resolved)):
                 head = str(number) * 40
                 db.execute(
                     "INSERT INTO github_pull_requests (repository, number, branch, head_sha, "

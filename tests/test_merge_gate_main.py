@@ -752,15 +752,27 @@ async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attem
     pending = {**run(7, None), "status": "queued", "run_attempt": attempt}
     older = {**run(6, None, OTHER_SHA), "run_attempt": 1}
 
+    asked: list[str | None] = []
+
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/actions/runs/7/attempts/1"):
             return httpx.Response(200, json=run(7, "success"))
+        head = request.url.params.get("head_sha")
+        asked.append(head)
         runs = [pending, older, run(4, "success", OTHER_SHA)]
+        if head is not None:
+            runs = [row for row in runs if row["head_sha"] == head]
         return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(API, REPO)
-        observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+        unasked = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+        assert "tip_unfinished" not in unasked.attributes
+        assert asked == [None]  # without the setting, no further request
+        observed = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, None, main(), name_unfinished_tip=True
+        )
+    assert asked[-1] == MAIN_SHA
     # The older commit's unfinished run is not the tip's.
     assert observed.attributes["tip_unfinished"] == [7]
     snapshot = GateSnapshot(None, None, main_ci=replace(observed, as_of=NOW))
@@ -790,18 +802,85 @@ def test_a_red_main_stays_red_while_the_tip_runs() -> None:
     assert merge_gate._rule_main_tip(snapshot, waiting, CHECKED_AT) is None  # pyright: ignore[reportPrivateUsage]
 
 
-async def test_an_older_run_of_the_tip_under_rerun_is_found_behind_its_success() -> None:
-    newer = run(7, "success")
-    rerun = {**run(6, None), "status": "queued", "run_attempt": 2}
-
+@pytest.mark.parametrize(
+    "history",
+    [
+        # An older run of the tip under rerun, behind the tip's newer success.
+        (run(7, "success"), {**run(6, None), "status": "queued", "run_attempt": 2}),
+        # The branch went back to a built commit: another commit's success is listed first.
+        (run(7, "success", OTHER_SHA), {**run(6, None), "status": "queued", "run_attempt": 2}),
+    ],
+)
+async def test_an_unfinished_tip_run_is_found_behind_a_success(
+    history: tuple[dict[str, Any], ...],
+) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/actions/runs/6/attempts/1"):
             return httpx.Response(200, json=run(6, "success"))
-        runs = [newer, rerun, run(4, "success", OTHER_SHA)]
+        head = request.url.params.get("head_sha")
+        runs = [row for row in history if head is None or row["head_sha"] == head]
         return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(API, REPO)
-        observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+        observed = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, None, main(), name_unfinished_tip=True
+        )
     assert observed.attributes["tip_unfinished"] == [6]
     assert [row.key for row in observed.records] == ["7/1"]
+
+
+def test_the_setting_refuses_evidence_that_never_asked_for_the_tips_runs() -> None:
+    snapshot = GateSnapshot(None, None, main_ci=main(record(4, "success")))
+    waiting = replace(POLICY, wait_for_main_tip=True)
+    rule = merge_gate._rule_main_tip  # pyright: ignore[reportPrivateUsage]
+    reason = rule(snapshot, waiting, CHECKED_AT)
+    assert reason is not None
+    assert reason.code == "main_tip_unfinished"
+    assert rule(snapshot, POLICY, CHECKED_AT) is None
+
+
+@pytest.mark.parametrize("waits", [False, True])
+async def test_the_poller_asks_for_the_tips_runs_only_when_the_gate_waits(
+    tmp_path: Path, waits: bool
+) -> None:
+    fixture = Fixture()
+    asked: list[str | None] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path != f"/actions/workflows/{WORKFLOW}/runs":
+            return fixture.handle(request)
+        head = request.url.params.get("head_sha")
+        asked.append(head)
+        return httpx.Response(200, json={"total_count": 1, "workflow_runs": [run(2, "success")]})
+
+    store = SqliteStore("fixture", tmp_path)
+    await store.migrate()
+    clock = FixedClock(CHECKED_AT)
+    policy = replace(POLICY, wait_for_main_tip=waits)
+    ledger = Ledger(
+        store,
+        build_catalog(github_repository=REPO),
+        clock,
+        github_repository=REPO,
+        merge_gate_policy=policy,
+    )
+    ledger.start()
+    poller = GitHubDetailPoller(
+        ledger,
+        clock,
+        GitHubReadClient(API, REPO),
+        LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+        ci_workflow=WORKFLOW,
+    )
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await poller.poll(client)
+        held = await ledger.github_resource(REPO, MAIN_CI)
+        assert held is not None
+        assert held.attributes.get("tip_unfinished") == ([] if waits else None)
+        assert (MAIN_SHA in asked) is waits
+    finally:
+        await ledger.stop()
+        await store.close()

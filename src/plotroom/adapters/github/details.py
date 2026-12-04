@@ -357,7 +357,15 @@ class GitHubDetailPoller:
             return None
         api, token = self.api, await self.credential.token()
         observed_at = format_time(self.clock.now())
-        main_ci = await fetch_main_ci(api, client, token, workflow, snapshot.main_ci, None)
+        main_ci = await fetch_main_ci(
+            api,
+            client,
+            token,
+            workflow,
+            snapshot.main_ci,
+            None,
+            name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+        )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
         main = GitHubResource(
@@ -697,7 +705,15 @@ class GitHubDetailPoller:
             main_ci = await self._refresh(
                 MAIN_CI,
                 "",
-                lambda previous: fetch_main_ci(api, client, token, workflow, previous, main),
+                lambda previous: fetch_main_ci(
+                    api,
+                    client,
+                    token,
+                    workflow,
+                    previous,
+                    main,
+                    name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+                ),
             )
         issues = (
             None

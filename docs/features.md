@@ -152,7 +152,8 @@ canceled run stop counting once a newer commit is the tip.
 
 So by default, while the tip's run is queued or running, an older commit's success reads green.
 With `wait_for_main_tip = true`, `merge_gate` refuses instead, with `main_tip_unfinished` and the
-run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. This is
+run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. The
+tip's runs are asked for by its commit, one more request a poll. This is
 asked last, of a PR that nothing else refuses, so it hides no other reason. It is
 off by default because a repository that merges often has an unfinished tip run much of the time.
 A tip with no run at all is not waited for: it may be a commit CI never runs on. Only the gate
@@ -366,8 +367,11 @@ Without it, every check that existed at the merge counts except those in `ignore
 that started only after the merge does not. If your branch protection requires only some checks,
 name them, or an optional check still running at an auto-merge opens an item.
 
-Items left open by an earlier version close on the next tick when the cached evidence shows a
-`passed` merge. The orchestrator can acknowledge all the open items of one kind with
+A commit status is judged by its latest report at the merge, so a success reported afterward
+hides nothing.
+
+Items left open by an earlier version close when the cached evidence shows a `passed` merge; each
+tick judges the next 20 open items. The orchestrator can acknowledge all the open items of one kind with
 `ack_kind(kind, request_id)`.
 
 ## Lane briefs

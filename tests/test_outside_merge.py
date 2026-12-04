@@ -12,6 +12,7 @@ import pytest
 
 from fakes import FixedClock
 from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
+from plotroom.adapters.github.commit_statuses import fetch_commit_statuses
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
@@ -31,7 +32,7 @@ from plotroom.core.item_sweep import sweep_settled_items
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import OUTSIDE_GATE_MERGE
 from plotroom.core.merge_gate import GatePolicy
-from plotroom.core.outside_merge import MERGE_REVIEWED, review_merge
+from plotroom.core.outside_merge import MERGE_REVIEWED, SWEEP_BATCH, review_merge
 from test_github_details import API, FIRST, LATER, NOW, Fixture, status
 from test_github_details import REPO as FIXTURE_REPO
 
@@ -490,3 +491,73 @@ async def test_the_poller_judges_a_merge_made_outside_the_gate(
     finally:
         await ledger.stop()
         await store.close()
+
+
+@pytest.mark.parametrize(
+    ("then", "outcome"),
+    [("pending", "checks_unfinished"), ("failure", "checks_failed"), ("success", "passed")],
+)
+def test_a_status_is_judged_as_it_stood_at_the_merge(then: str, outcome: str) -> None:
+    # GitHub lists every report, newest first: this success came after the merge.
+    rows = tuple(
+        GitHubRecord(
+            str(n),
+            "commit_status",
+            {"id": n, "context": "Review", "state": state, "creator_id": 1},
+            details={"created_at": AT + offset},
+        )
+        for n, state, offset in ((2, "success", 30), (1, then, -30))
+    )
+    attributes = {"repository": REPO, "head_sha": HEAD}
+    held = GitHubResource(rows, attributes=attributes, as_of=AFTER)
+    assert review_merge(PULL, checks(*GREEN), held, threads(), GatePolicy(1)).outcome == outcome
+    late = replace(held, records=rows[:1])
+    required = GatePolicy(required_checks=("Review",))
+    assert review_merge(PULL, checks(), late, threads(), required).outcome == "checks_unfinished"
+
+
+async def test_the_status_reader_keeps_when_each_report_was_made() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        row = {
+            "id": 1,
+            "context": "Review",
+            "state": "success",
+            "creator": {"id": 1},
+            "url": f"https://api.github.com/repos/{REPO}/statuses/{HEAD}",
+            "created_at": "2026-11-30T10:00:00Z",
+        }
+        return httpx.Response(200, json=[row])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient("https://api.github.com", REPO)
+        held = await fetch_commit_statuses(api, client, "fixture", HEAD)
+    assert held.records[0].details == {"created_at": AT}
+
+
+async def test_the_tick_judges_a_backlog_a_batch_at_a_time(tmp_path: Path) -> None:
+    clock = FixedClock(MERGED + timedelta(minutes=5))
+    policy = GatePolicy()
+    async with open_ledger(tmp_path, clock, policy) as ledger:
+        await merge(ledger)
+        await read_evidence(ledger, run(1, "Gate"))
+        clean = {"repository": REPO, "number": 7, "head_sha": HEAD, "merge_sha": MERGE_SHA}
+        # A full batch that stays open sorts ahead of the clean items behind it.
+        held = [(f"a{n:02}", {**clean, "number": 8}) for n in range(SWEEP_BATCH)]
+        held += [(f"b{n}", clean) for n in range(3)]
+        for subject, context in held:
+            await ledger.run(
+                "system",
+                lambda uow, subject=subject, context=context: uow.raise_item(
+                    OUTSIDE_GATE_MERGE, subject, "orchestrator", context
+                ),
+            )
+
+        async def tick() -> int:
+            await ledger.run(
+                "system", lambda uow: sweep_settled_items(uow, repository=REPO, policy=policy)
+            )
+            return len(await outside_items(ledger))
+
+        assert await tick() == SWEEP_BATCH + 3
+        assert await tick() == SWEEP_BATCH
+        assert await tick() == SWEEP_BATCH

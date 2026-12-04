@@ -638,7 +638,14 @@ async def fetch_main_ci(
     workflow: str,
     previous: GitHubResource | None,
     main: GitHubResource | None,
+    *,
+    name_unfinished_tip: bool = False,
 ) -> GitHubResource:
+    """The configured workflow's completed history on the default branch.
+
+    ``name_unfinished_tip`` also names the runs of the tip still queued or running, for a gate
+    that waits for them: one more request.
+    """
     branch, sha = (
         (main.attributes["branch"], main.attributes["head_sha"])
         if main is not None
@@ -658,8 +665,6 @@ async def fetch_main_ci(
     records: dict[str, GitHubRecord] = {}
     workflow_ids: set[int] = set()
     seen_runs: set[int] = set()
-    tip_unfinished: list[int] = []
-    decided = False  # the tip's success is found; only its other runs are still looked for
     async for row in api.pages(
         client,
         token,
@@ -668,15 +673,6 @@ async def fetch_main_ci(
         params={"branch": branch},
         verify_total=True,
     ):
-        if decided:
-            if row.get("head_sha") != sha:
-                break
-            if (
-                row.get("status") != "completed"
-                and _main_run_attribution(row, repository, branch) is True
-            ):
-                tip_unfinished.append(number(row["id"]))
-            continue
         record = _configured_run(row, repository, branch)
         if record is None:
             continue
@@ -691,8 +687,6 @@ async def fetch_main_ci(
             raise ValueError("GitHub returned inconsistent workflow evidence")
         seen_runs.add(run_id)
         if record.fields["status"] != "completed":
-            if record.fields["head_sha"] == sha:
-                tip_unfinished.append(run_id)
             if attempt == 1:
                 continue
             # The list replaces a run's last attempt as soon as its rerun is queued.
@@ -711,10 +705,7 @@ async def fetch_main_ci(
         conclusion = record.fields["conclusion"]
         if conclusion in {"success", "startup_failure"}:
             records[key] = record
-            if record.fields["head_sha"] != sha:
-                break
-            decided = True  # an older run of the tip may be under rerun
-            continue
+            break
         cached = old.get(key)
         # A canceled run says something about main only while it is the tip's.
         canceled_tip = conclusion == "cancelled" and record.fields["head_sha"] == sha
@@ -755,9 +746,44 @@ async def fetch_main_ci(
         if len(records) == MAIN_CI_WINDOW:
             break
     attributes: Row = {"branch": branch, "head_sha": sha, "workflow": workflow}
-    if tip_unfinished:
-        attributes[TIP_UNFINISHED] = tip_unfinished
+    if name_unfinished_tip:
+        attributes[TIP_UNFINISHED] = await _unfinished_tip_runs(
+            api, client, token, workflow, branch, sha
+        )
     return GitHubResource(tuple(records.values()), attributes=attributes)
+
+
+async def _unfinished_tip_runs(
+    api: GitHubReadClient,
+    client: httpx.AsyncClient,
+    token: str,
+    workflow: str,
+    branch: str,
+    sha: str,
+) -> list[int]:
+    """The configured workflow's runs of the tip that are queued or running.
+
+    Asked for by the tip's commit: the history above ends at the newest success, and a run of the
+    tip can be listed behind runs of other commits, as when the branch returns to a built commit.
+    A run whose origin cannot be established counts.
+    """
+    found: list[int] = []
+    async for row in api.pages(
+        client,
+        token,
+        f"/actions/workflows/{quote(workflow, safe='')}/runs",
+        key="workflow_runs",
+        params={"branch": branch, "head_sha": sha},
+        verify_total=True,
+    ):
+        if string(row["head_sha"]) != sha:
+            raise ValueError("GitHub returned a run for a different head")
+        if (
+            string(row["status"]) != "completed"
+            and _main_run_attribution(row, api.repository.lower(), branch) is not False
+        ):
+            found.append(number(row["id"]))
+    return found
 
 
 def _main_run_attribution(row: Row, repository: str, branch: str) -> bool | None:
