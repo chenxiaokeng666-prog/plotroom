@@ -19,6 +19,34 @@ is advisory: a person or a clerk session does the merge. A refusal someone can a
 the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
 `freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
 advice: it does not stop anyone from merging outside the gate.
+
+*How old a verdict's evidence is:* `as_of` is the oldest observation among the verdict's inputs.
+It is not the age of all of them, and an input is counted whether or not a rule got to it: a
+verdict refused by an early rule still counts the later rules' inputs. `as_of_input` names the
+input `as_of` comes from, `inputs` lists each input's `name` and its own observation time
+(`as_of`), oldest first, and `as_of_is` says the same in words. The names are, in the order that
+settles a tie:
+
+- `pull_request`: the pull request's own row. It is rewritten only when the pull request changes
+  or a full walk of the list reaches it (one polling cycle in 60), so it is often the oldest by
+  far while everything else is fresh.
+- `pull_list_poll`: the last poll of the pull request list, which confirms that row is current.
+- `checks`: the head's check runs.
+- `commit_statuses`: the head's commit statuses.
+- `review_threads`: the PR's review threads.
+- `main_ci`: the CI runs of the default branch.
+- `labels`: the PR's labels.
+- `main`: the default branch itself.
+- `comparison`: the comparison of the PR with the default branch.
+- `pull_text`: the PR's body and commit messages.
+- `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
+
+An input that has not been observed is left out. A `merge_gate` call with `expected_head_sha` or
+`expected_main_sha` that would say `MERGE` reads GitHub again first. A verdict judged on that read
+has inputs with the read's time and no `pull_list_poll`; one that refuses on what the store holds
+instead, because something changed during the read, lists the stored inputs. The recorded verdict
+event keeps these fields as they were when the verdict was first reached.
+
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name
@@ -59,6 +87,22 @@ full log's own line numbers (counting lines that end in a newline). The failing 
 lines that were kept, so a page that starts at `failure_offset` shows the first failure and the
 lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was
 left out.
+
+*How long a job log is kept:* for as long as its job can still be looked at, and 24 hours more. A
+log stays while its job is on the current head of an open pull request, whoever owns it, or
+belongs to a `main_red` item that has not cleared, acknowledged or not. Once neither holds (the
+head moved, the PR closed or merged, or the item cleared), the log is deleted after a grace period
+of 24 hours; if it becomes reachable again first, the 24 hours start over the next time. Until it
+is deleted, `ci_log` still returns it to the callers its access rules allow: the clerk and
+orchestrator, and no longer a worker whose PR has moved on. The sweep that deletes logs runs once
+in every polling cycle, one cut short by a rate-limit cooldown or a failed read included. It costs
+no GitHub request and looks at 50 logs at a time. A round goes through the logs there were when it
+began, so with many kept logs one is deleted some cycles after its 24 hours are over. The 24 hours
+are counted from the first sweep that finds the log unreachable, including for logs kept before
+this rule, or from GitHub's latest change to a pull request still at the log's head, so that one
+reopened and closed again between two looks starts them over. A head pushed away and back again
+between two looks can pass unseen. The store reuses the space a deleted log frees, so it and
+its backups stop growing with old logs; the files do not shrink.
 
 *What a worker may read of CI:* a worker token fixes its own PR's CI without a clerk token's write
 tools. `pr_ci(pr)` gives a PR's check runs at its current head: each check's name, status and

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +37,7 @@ from plotroom.core.github import FetchCursor, FetchRetry, PullRequest
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.goal_projection import StoredGoal
 from plotroom.core.lanes import Lane
+from plotroom.core.log_retention import KeptLog
 from plotroom.core.next_items import Item
 from plotroom.core.search_sources import event_record
 from plotroom.ports.search import (
@@ -403,6 +404,25 @@ class SqliteTransaction:
         self, repository: str, resource: str, scope: str, result: GitHubResource
     ) -> None:
         await github_sql.save_github_resource(self._live(), repository, resource, scope, result)
+
+    async def pulls_at_heads(
+        self, repository: str, heads: Collection[str]
+    ) -> tuple[PullRequest, ...]:
+        return await github_sql.pulls_at_heads(self._live(), repository, heads)
+
+    async def last_job_log(self, repository: str) -> str:
+        return await github_sql.last_job_log(self._live(), repository)
+
+    async def kept_job_logs(
+        self, repository: str, after: str, until: str, limit: int
+    ) -> tuple[KeptLog, ...]:
+        return await github_sql.kept_job_logs(self._live(), repository, after, until, limit)
+
+    async def mark_job_log(self, repository: str, scope: str, unreachable_since: str) -> None:
+        await github_sql.mark_job_log(self._live(), repository, scope, unreachable_since)
+
+    async def delete_job_log(self, repository: str, scope: str) -> None:
+        await github_sql.delete_job_log(self._live(), repository, scope)
 
     async def fetch_cursor(self, repository: str, resource: str) -> FetchCursor | None:
         return await github_sql.fetch_cursor(self._live(), repository, resource)
