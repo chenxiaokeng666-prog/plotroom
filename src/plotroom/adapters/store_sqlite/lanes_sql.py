@@ -93,6 +93,7 @@ async def branch_lanes(connection: AsyncConnection, branch: str) -> list[Lane]:
 
 async def save_lane(connection: AsyncConnection, lane: Lane) -> None:
     fields = asdict(lane)
+    del fields["merged_pr"]  # derived from the checklist when the board is read
     fields["work_items"] = json.dumps(lane.work_items)
     await connection.execute(_SAVE, fields)
 

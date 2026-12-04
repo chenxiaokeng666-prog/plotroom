@@ -116,6 +116,8 @@ skip_label = "skip-merge"
 merge_method = "merge"
 controller_merges = false
 authorized_label_logins = ["maintainer"]
+# required_checks = ["test", "Merge gate"]
+# wait_for_main_tip = true
 ```
 
 `min_checks` has no default. An ignored check still holds the gate while
@@ -147,6 +149,17 @@ cancels those routinely.
 
 A tip with no completed run yet leaves the older verdict in place, so the failed jobs of a
 canceled run stop counting once a newer commit is the tip.
+
+So by default, while the tip's run is queued or running, an older commit's success reads green.
+With `wait_for_main_tip = true`, `merge_gate` refuses instead, with `main_tip_unfinished` and the
+run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. The
+tip's runs are asked for by its commit, one more request a poll. This is
+asked last, of a PR that nothing else refuses, so it hides no other reason. It is
+off by default because a repository that merges often has an unfinished tip run much of the time.
+A tip with no run at all is not waited for: it may be a commit CI never runs on. Only the gate
+waits; the `main_red` and `main_unverified` items judge completed runs as before, and the wait
+opens no `merge_refusal` item. A red main still reads as red, so the fix label
+still works.
 
 An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label
@@ -277,6 +290,10 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
 - **Fail, then pass on the same head** (`same_head_pass`). The check failed, and a later attempt
   on the same head passed. A check named in `ignore_checks` opens no such candidate, so a policy
   job that a workflow re-runs on the same head after main turns green stays out of the queue.
+  When no annotation of the failure names a test, one candidate stands for the whole check: also
+  when its only annotation is the runner's `Process completed with exit code 1.`, and when a JUnit
+  read of the failure or of the pass is deferred or unavailable. Test names that such a read finds
+  later are not added to it. A candidate opened while a read is open proves nothing about main.
 - **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a
   file the PR does not change. An annotation whose path is under `.github/` is never a candidate,
   with no setting. Naming the check in `ignore_checks` keeps all of that check's candidates on the
@@ -285,6 +302,19 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
 - **Across main commits** (`main_unchanged_test_pass`). A test that failed on one main commit,
   passed on a later one and that the earlier change did not touch. An annotation under `.github/`
   is never a candidate here either; `ignore_checks` is not consulted.
+
+An annotation on the bare path `.github` is a workflow command that names no file. It never names
+a test, so it makes no test candidate in any of the three ways. A titled one, such as a gate's
+`::error title=Merge gate::` refusal, is the job's stated reason: with no test named beside it, the
+check opens no candidate at all. One with no title reads as the runner's own message (its exit
+code, a lost runner, a timeout), so the check-level candidate still opens; name a gate job that
+refuses without a title in `ignore_checks`. On each tick, open candidates that these rules or the
+current `ignore_checks` would not open are closed.
+
+A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. A failed
+lookup keeps the annotations already read, and the daemon logs why once per standing cause. When a
+rerun on the default branch passes, the attempt before it is read, so a failure that no poll saw
+still reaches these rules.
 
 A candidate that comes from an annotation records `test_identity` when it opens, which says how sure
 Plotroom is that the annotation names a test; a later confirmation does not change a recorded
@@ -311,6 +341,38 @@ An ignored check still holds the merge gate while pending, and `ignore_checks` a
 failing check from refusing the gate. When a policy job still appears as a candidate, check that
 the name matches the job as GitHub lists it exactly, and read its `pattern`: only
 `main_unchanged_test_pass` does not consult `ignore_checks`.
+
+### Merges made outside the gate
+
+A merge is `gated` when a `merge_ready` item is open for its head as the merge is observed. Every
+other merge is `outside_gate`. With `controller_merges = true` each one opens an
+`outside_gate_merge` item at once.
+
+With `controller_merges = false` people and GitHub's auto-merge do the merging, and auto-merge
+usually lands before the next poll, so an item opens only for a merge that passed over something.
+Once the PR's checks and review threads have been read after the merge, it is judged and a
+`core.merge_reviewed` event records the outcome:
+
+- `checks_failed`: a check's latest run completed by the merge had failed.
+- `checks_unfinished`: a check had not finished by the merge, or a rerun of it was under way, or
+  fewer than `min_checks` had reported.
+- `threads_unresolved`: a review thread is unresolved. GitHub keeps no record of thread state at
+  the merge, so this is what the read after the merge found.
+- `unreadable`: the evidence could not be read within an hour of the merge being observed.
+- `passed`: none of these. No item opens.
+
+`required_checks` names the check runs or commit status contexts that count, as GitHub lists them;
+a named check that never reported counts as unfinished, and `ignore_checks` does not remove it.
+Without it, every check that existed at the merge counts except those in `ignore_checks`; a job
+that started only after the merge does not. If your branch protection requires only some checks,
+name them, or an optional check still running at an auto-merge opens an item.
+
+A commit status is judged by its latest report at the merge, so a success reported afterward
+hides nothing.
+
+Items left open by an earlier version close when the cached evidence shows a `passed` merge; each
+tick judges the next 20 open items. The orchestrator can acknowledge all the open items of one kind with
+`ack_kind(kind, request_id)`.
 
 ## Lane briefs
 
@@ -387,7 +449,12 @@ tool uses the declared ref. Open active steps block `lane_archive`. The last
 completion opens one archive proposal and emits a `core.checklist_empty` event.
 An orchestrator's `checklist_empty` predicate also matches a current active
 checklist whose last step has already closed. An explicitly empty checklist
-opens an archive proposal as soon as its PR merges.
+opens an archive proposal as soon as its PR merges. So does the merge of a lane's PR when the
+lane has no checklist, no dropped checklist to follow up and no other open PR; `lane_ready` for
+new work clears the proposal.
+
+After the merge the lane is `active` again with no open PR. While it holds the checklist, the
+board gives the merged PR as `merged_pr`.
 
 ## Operator goals
 

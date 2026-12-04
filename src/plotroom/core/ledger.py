@@ -494,6 +494,7 @@ class Ledger:
                 branch_updates=self._fixture_branch_updates,
                 observations_only=deferred,
                 delivery_routes=self._catalog.delivery_routes,
+                shared_workers=self._catalog.shared_workers,
             )
 
     async def _evaluate_triggers(self, tx: Transaction) -> None:

@@ -58,7 +58,7 @@ from plotroom.core.intake import (
     TURN_FIELDS,
     TURN_REPORT,
 )
-from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED_ITEM
+from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED_ITEM, LANE_MERGED_ITEM
 from plotroom.core.lanes import (
     LANE_WAITING,
     archive_lane,
@@ -86,7 +86,7 @@ from plotroom.core.merge_flakes import (
     FLAKE_FIELDS,
     MAIN_FLAKE_EVENT,
 )
-from plotroom.core.next_items import ItemKind, ack, owns_ack
+from plotroom.core.next_items import ItemKind, ack, ack_kind, owns_ack
 from plotroom.core.operator_goals import set_goal
 from plotroom.core.outbox import complete_outbox, lease_outbox
 from plotroom.core.reports import DEPLOY_ARGS, DEPLOY_FIELDS, DEPLOY_STATUS, deploy_report
@@ -177,6 +177,15 @@ def build_catalog(
     catalog.register_item(BUDGET_ITEM)
     catalog.commands.register(
         Command(
+            "ack_kind",
+            (FieldSpec("kind", "str"),),
+            ack_kind,
+            record_if=lambda result: result["acknowledged"] > 0,
+        ),
+        rules=(WriterRule("orchestrator"),),
+    )
+    catalog.commands.register(
+        Command(
             "ack",
             (FieldSpec("item", "str"), FieldSpec("outcome", "str", required=False)),
             ack,
@@ -232,6 +241,7 @@ def build_catalog(
     catalog.register_item(MAIN_RED_ITEM)
     catalog.register_item(MAIN_UNVERIFIED_ITEM)
     catalog.register_item(LANE_MERGE_UNROUTED_ITEM)
+    catalog.register_item(LANE_MERGED_ITEM)
     catalog.register_item(
         ItemKind(
             CHECKLIST_DROPPED,

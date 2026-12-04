@@ -23,6 +23,7 @@ COMMIT_STATUS_BUCKETS = {
 MAIN = "main_runs"
 MAIN_CI = "main_ci"
 MAIN_CI_WINDOW = 30
+TIP_UNFINISHED = "tip_unfinished"  # main CI: the tip's runs still queued or running
 THREADS = "review_threads"
 KODUS_REVIEW = "kodus_review"
 FILES = "pull_files"

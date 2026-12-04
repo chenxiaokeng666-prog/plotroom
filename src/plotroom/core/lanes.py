@@ -18,6 +18,7 @@ from plotroom.core.checklists import (
 )
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.lane_binding import overlapping_keys
+from plotroom.core.merge_notices import retire_merge_notices
 from plotroom.core.roles import OwnershipView
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.work_items import refresh_idle_workers
@@ -83,6 +84,7 @@ class Lane:
     checklist: Checklist | None = None
     imported_channel: str | None = None
     imported_trigger_id: str | None = None
+    merged_pr: int | None = None  # on the board: the merged PR whose checklist the lane holds
 
     def with_checklist(self, checklist: Checklist | None) -> Lane:
         if checklist is None or checklist.state == "invalidated":
@@ -107,6 +109,8 @@ class Lane:
             "head_sha": self.head_sha,
             "branch_pattern": self.branch_pattern,
         }
+        if self.merged_pr is not None:
+            result["merged_pr"] = self.merged_pr
         if self.checklist is not None:
             result["checklist"] = self.checklist.render()
         if self.imported_channel is not None:
@@ -250,6 +254,7 @@ async def ready_lane(
         if pr is None or pr.number != args["pr"] or pr.head_sha != args["head_sha"]:
             raise await _projection_mismatch(uow, repository, lane, args, pr)
     await declare_checklist(uow, lane, repository, args)
+    await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
     return await _save(
         uow, replace(lane, state="ready", waiting_on=None, pr=args["pr"], head_sha=args["head_sha"])
     )
@@ -355,6 +360,7 @@ async def archive_lane(
     await uow.delete_claims(lane.id)
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)
     await uow.clear_item(CHECKLIST_DROPPED, lane.id)
+    await retire_merge_notices(uow)
     await refresh_idle_workers(uow, workers)
     return result
 
@@ -387,6 +393,7 @@ async def checklist_import(
         {"pr": pull.number, "head_sha": pull.head_sha, "checklist": args["rows"]},
     )
     await uow.save_lane(replace(lane, state="ready", pr=pull.number, head_sha=pull.head_sha))
+    await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
     imported = await uow.find_checklist(lane.id)
     if imported is None:
         raise RuntimeError("a declared checklist must exist in the writer transaction")

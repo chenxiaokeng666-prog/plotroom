@@ -55,8 +55,10 @@ from plotroom.adapters.github.read import GitHubReadClient, obj, string
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
+    JUNIT_WAIT,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
+    REVIEW_WAIT,
     FetchCursor,
     FetchRetry,
     ObservedPull,
@@ -115,11 +117,13 @@ from plotroom.core.merge_flakes import (
 )
 from plotroom.core.merge_gate import GateSnapshot
 from plotroom.core.merge_overlap import PULL_COMPARISON, bind_overlap_labels
+from plotroom.core.outside_merge import PENDING_REVIEWS, pending_numbers
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.core.worker_ci import PULL_HEAD_SHA, owned_failing_jobs
 from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
+MAX_JUNIT_WAITS = 30
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
 MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
@@ -171,6 +175,31 @@ def _failing_streak(
     standing = recorded_failure(previous)
     since = standing["since"] if standing is not None else now
     return {"since": since, "last_seen": now, **cause}
+
+
+async def _held_merged_mark(
+    uow: UnitOfWork, pull: PullRequest, prior: FetchCursor | None, watermark: str
+) -> str:
+    """The mark of a merged PR's detail read, withheld while something still waits for a read.
+
+    A mark takes a merged PR out of the poll for good. So it is withheld while the merge waits to
+    be judged, which ends within an hour, and while a JUnit read of its head is open, which gets
+    a bounded number of passes: a mark stamped before then would leave a failed-then-passed check
+    unseen.
+    """
+    held = prior is not None and prior.watermark.startswith(JUNIT_WAIT)
+    if not watermark:
+        return prior.watermark if prior is not None and held else watermark
+    if pull.number in pending_numbers(await uow.fetch_cursor(pull.repository, PENDING_REVIEWS)):
+        return REVIEW_WAIT
+    checks = await uow.github_resource(pull.repository, CHECKS, pull.head_sha)
+    if checks is None or not any(
+        row.details.get("junit_state") in ("deferred", "retry_deferred", "unavailable")
+        for row in checks.records
+    ):
+        return watermark
+    used = int(prior.watermark.rsplit(":", 1)[1]) if prior is not None and held else 0
+    return watermark if used >= MAX_JUNIT_WAITS else f"{JUNIT_WAIT}{used + 1}"
 
 
 class _KodusReviewBudgetExhausted(Exception):
@@ -328,7 +357,15 @@ class GitHubDetailPoller:
             return None
         api, token = self.api, await self.credential.token()
         observed_at = format_time(self.clock.now())
-        main_ci = await fetch_main_ci(api, client, token, workflow, snapshot.main_ci, None)
+        main_ci = await fetch_main_ci(
+            api,
+            client,
+            token,
+            workflow,
+            snapshot.main_ci,
+            None,
+            name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+        )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
         main = GitHubResource(
@@ -668,7 +705,15 @@ class GitHubDetailPoller:
             main_ci = await self._refresh(
                 MAIN_CI,
                 "",
-                lambda previous: fetch_main_ci(api, client, token, workflow, previous, main),
+                lambda previous: fetch_main_ci(
+                    api,
+                    client,
+                    token,
+                    workflow,
+                    previous,
+                    main,
+                    name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+                ),
             )
         issues = (
             None
@@ -728,6 +773,13 @@ class GitHubDetailPoller:
             if minimum_checks is not None and minimum_checks > 0
             else set[str]()
         )
+        policy = self.ledger.merge_gate_policy
+        if (minimum_checks is not None and minimum_checks > 0) or policy.required_checks:
+            # A merge waiting to be judged is judged by its commit statuses too.
+            waiting = pending_numbers(
+                await self.ledger.fetch_cursor(api.repository, PENDING_REVIEWS)
+            )
+            status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
         recoveries = main_recovery_check_ids(history)
         junit_budget = JUnitBudget()
         junit_start = self._junit_offset % max(1, len(targets))
@@ -1003,6 +1055,8 @@ class GitHubDetailPoller:
             watermark = (
                 f"{pull.updated_at}:{pull.version}" if complete and statuses_complete else ""
             )
+            if pull.state == "merged":
+                watermark = await _held_merged_mark(uow, pull, prior, watermark)
             await uow.save_fetch_cursor(
                 pull.repository,
                 scope,

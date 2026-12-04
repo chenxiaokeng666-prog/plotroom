@@ -1,6 +1,6 @@
 """Durable merge decisions and work items derived from a committed project view."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, replace
 from hashlib import sha256
 from shlex import join
@@ -13,6 +13,7 @@ from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import recorded_refusal
 from plotroom.core.lane_merge_notice import notify_lane_merged
 from plotroom.core.merge_gate import (
+    MAIN_TIP_UNFINISHED,
     GatePolicy,
     GateSnapshot,
     GateVerdict,
@@ -25,6 +26,13 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.merge_lane import MergeLaneIndex
 from plotroom.core.next_items import ItemKind
+from plotroom.core.outside_merge import (
+    MERGE_REVIEWED,
+    OUTSIDE_GATE_MERGE,
+    REVIEW_FIELDS,
+    queue_merge_review,
+    review_pending_merges,
+)
 from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.core.unit_of_work import UnitOfWork
 
@@ -37,7 +45,6 @@ MERGE_STAGED = "core.merge_staged"
 MERGE_READY = "merge_ready"
 MERGE_REFUSAL = "merge_refusal"
 DUPLICATE_PR = "duplicate_lane_pr"
-OUTSIDE_GATE_MERGE = "outside_gate_merge"
 
 PULL_FIELDS = (
     FieldSpec("repository", "str"),
@@ -65,6 +72,7 @@ MERGE_EVENTS = {
     MERGE_REFUSAL_REPORTED: (*PULL_FIELDS, FieldSpec("reason", "object")),
     MERGE_REFUSAL_DELIVERED: (*PULL_FIELDS, FieldSpec("recipient", "str")),
     MERGE_STAGED: (*PULL_FIELDS, FieldSpec("main_sha", "str"), FieldSpec("method", "str")),
+    MERGE_REVIEWED: REVIEW_FIELDS,
 }
 ACTIVE_MERGE_ITEMS = (MERGE_READY, MERGE_REFUSAL, DUPLICATE_PR)
 MERGE_ITEMS = (
@@ -81,7 +89,7 @@ MERGE_ITEMS = (
     ItemKind(DUPLICATE_PR, 10, True, ("Resolve the overlapping open pull requests",)),
     ItemKind(OUTSIDE_GATE_MERGE, 10, False, ("Inspect the merge observed outside the gate",)),
 )
-_QUIET_REFUSALS = {"checks_pending", "checks_below_minimum"}
+_QUIET_REFUSALS = {"checks_pending", "checks_below_minimum", MAIN_TIP_UNFINISHED}
 _EVIDENCE_GAPS = {"checks_unreadable", "pr_unavailable"}
 _UNREAD_PREFIX = "could not read"  # The gate's wording when no provider refusal is recorded.
 
@@ -96,6 +104,8 @@ async def observe_merge(
     *,
     transition: bool,
     routes: Mapping[str, DeliveryRoute],
+    shared_workers: Collection[str] = (),
+    controller_merges: bool = False,
 ) -> None:
     observation_key = f"{pull.repository}#{pull.number}@{pull.head_sha}"
     pending = await uow.find_event("core", MERGE_OBSERVATION_PENDING, observation_key)
@@ -135,9 +145,14 @@ async def observe_merge(
         NewEvent("core", MERGE_OBSERVED, key, context, f"MERGED #{pull.number} ({classification})")
     )
     if receipt.created:
-        await notify_lane_merged(uow, pull, receipt.event, pull.merge_commit_sha, routes)
+        await notify_lane_merged(
+            uow, pull, receipt.event, pull.merge_commit_sha, routes, shared_workers
+        )
         if classification == "outside_gate":
-            await uow.raise_item(OUTSIDE_GATE_MERGE, key, "orchestrator", context)
+            if controller_merges:  # the controller was to merge it, so another hand is news
+                await uow.raise_item(OUTSIDE_GATE_MERGE, key, "orchestrator", context)
+            else:  # merging outside the gate is the configured way: only what it passed over is
+                await queue_merge_review(uow, pull.repository, key, context)
 
 
 async def log_verdict(
@@ -317,6 +332,7 @@ async def reconcile_merge_controller(
     branch_updates: bool,
     observations_only: bool = False,
     delivery_routes: Mapping[str, DeliveryRoute] | None = None,
+    shared_workers: Collection[str] = (),
 ) -> None:
     """Record merge observations, then reconcile each affected pull request's gate and items.
 
@@ -326,9 +342,18 @@ async def reconcile_merge_controller(
     for number in sorted(uow.merge_observations):
         pull, transition = uow.merge_observations[number]
         if pull.repository == repository:
-            await observe_merge(uow, pull, transition=transition, routes=delivery_routes or {})
+            await observe_merge(
+                uow,
+                pull,
+                transition=transition,
+                routes=delivery_routes or {},
+                shared_workers=shared_workers,
+                controller_merges=policy.controller_merges,
+            )
     if observations_only:
         return
+    if not policy.controller_merges:
+        await review_pending_merges(uow, repository, policy)
     numbers = set(uow.merge_pull_numbers)
     pulls = None
     if uow.all_merge_pulls or uow.merge_check_heads or len(numbers) > 1:

@@ -198,6 +198,7 @@ async def test_explicit_ready_follows_its_pull_when_another_opens_on_the_branch(
         **pending,
         "state": "active",
         "checklist": {**pending["checklist"], "state": "active"},
+        "merged_pr": observed.number,
     }
     summary, _ = await ledger.snapshot_board("orchestrator")
     (row,) = summary[3]

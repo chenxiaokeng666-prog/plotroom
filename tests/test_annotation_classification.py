@@ -297,7 +297,6 @@ async def candidates(rows: list[dict[str, Any]], passed: list[str] | None = None
         ({**VITEST_ROW, "title": "test_y"}, [], UNCONFIRMED),  # bare, fail then pass: still opens
         ({**VITEST_ROW, "title": "test_y"}, ["test_y"], TEST),  # a pass notice confirms it
         (RUFF_ROW, [], UNCONFIRMED),
-        (MERGE_GATE_ROW, [], NOT_A_TEST),  # a policy job's retry on the same head still opens
     ],
 )
 async def test_a_same_head_fail_then_pass_opens_a_candidate_and_records_the_identity(
@@ -309,9 +308,12 @@ async def test_a_same_head_fail_then_pass_opens_a_candidate_and_records_the_iden
     assert event.fields["test_identity"] == recorded
 
 
-@pytest.mark.parametrize(
-    "row", [VITEST_ROW, RUFF_ROW, MERGE_GATE_ROW, {**VITEST_ROW, "title": "t"}]
-)
+async def test_a_gate_jobs_stated_reason_is_no_candidate_even_after_a_pass_on_its_head() -> None:
+    assert await candidates([MERGE_GATE_ROW]) == []
+    assert not job_report(JOB, checks_with(MERGE_GATE_ROW), None).get("tests")
+
+
+@pytest.mark.parametrize("row", [VITEST_ROW, RUFF_ROW, {**VITEST_ROW, "title": "t"}])
 async def test_both_readers_classify_an_annotation_the_same_way(row: dict[str, Any]) -> None:
     # No log and no pass notice on either side, so the only evidence is the annotation itself.
     (event,) = await candidates([row])

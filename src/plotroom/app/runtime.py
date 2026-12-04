@@ -27,6 +27,7 @@ from plotroom.core.branch_updates import (
 )
 from plotroom.core.budgets import BUDGET_ITEM, record_budget_observations
 from plotroom.core.events import Event, NewEvent, format_time
+from plotroom.core.item_sweep import sweep_settled_items
 from plotroom.core.lanes import holds_lane
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_READY
@@ -147,6 +148,11 @@ class ProjectRuntime:
             await uow.retire_stale_outbox()
             await refresh_idle_workers(uow, self.workers)
             await self.ledger.watchers.reconcile(uow)
+            await sweep_settled_items(
+                uow,
+                repository=self.ledger.github_repository,
+                policy=self.ledger.merge_gate_policy,
+            )
             uow.all_merge_pulls = True
 
         await self.ledger.run("system", tick)

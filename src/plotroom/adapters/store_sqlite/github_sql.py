@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Collection
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from sqlalchemy import text
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.adapters.store_sqlite.lanes_sql import lanes_for_pulls
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
+    JUNIT_WAIT,
     MERGE_SHA_ATTEMPT_PREFIX,
     MERGE_SHA_EXHAUSTED,
     PULL_BACKFILL,
@@ -101,6 +102,11 @@ PENDING_CHECKLIST_HEADS = text("""
     WHERE checklist.repository = :repository AND checklist.state = 'pending'
       AND pr.state = 'open' AND pr.complete
 """)
+MERGED_CHECKLISTS = text("""
+    SELECT checklist.lane, checklist.pr FROM json_each(:lanes) AS requested
+    JOIN lane_checklists AS checklist ON checklist.lane = requested.value
+    WHERE checklist.repository = :repository AND checklist.state = 'active'
+""")
 RETRY = text("""
     SELECT until, next_backoff FROM github_fetch_retries
     WHERE repository = :repository AND resource = :resource
@@ -175,8 +181,15 @@ async def project_lane_heads(
             {"repository": repository, "ready_lanes": json.dumps(ready_lanes)},
         )
         pending = {row.lane: (row.pr, row.head_sha) for row in headers}
+    # A checklist turns active when its PR merges, which leaves the lane no open PR to show.
+    ids = json.dumps([lane.id for lane in lanes])
+    rows = await connection.execute(MERGED_CHECKLISTS, {"repository": repository, "lanes": ids})
+    merged: dict[str, int] = {row.lane: row.pr for row in rows}
     return [
-        with_projected_pr(lane, *pending.get(lane.id, matches.get(lane.branch, (None, None))))
+        replace(
+            with_projected_pr(lane, *pending.get(lane.id, matches.get(lane.branch, (None, None)))),
+            merged_pr=merged.get(lane.id),
+        )
         for lane in lanes
     ]
 
@@ -316,8 +329,9 @@ _DETAIL_TARGETS = """
       ON cursor.repository = pr.repository AND cursor.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete
 """
-_DETAIL_ORDER = """
-    ORDER BY COALESCE(cursor.as_of, ''), COALESCE(cursor.generation, 0), pr.number
+_DETAIL_ORDER_BY = "COALESCE(cursor.as_of, ''), COALESCE(cursor.generation, 0), pr.number"
+_DETAIL_ORDER = f"""
+    ORDER BY {_DETAIL_ORDER_BY}
     LIMIT :limit
 """
 ACTIVE_DETAIL_TARGETS = text(_DETAIL_TARGETS + "AND pr.state = 'open'" + _DETAIL_ORDER)
@@ -327,7 +341,11 @@ TERMINAL_DETAIL_TARGETS = text(
     AND pr.state IN ('closed', 'merged')
     AND (cursor.watermark IS NULL OR cursor.watermark != (pr.updated_at || ':' || pr.version))
     """
-    + _DETAIL_ORDER
+    # A PR read again only for an open JUnit read takes a slot no newer merge wants.
+    + f"""
+    ORDER BY COALESCE(cursor.watermark LIKE '{JUNIT_WAIT}%', 0), {_DETAIL_ORDER_BY}
+    LIMIT :limit
+    """
 )
 DETAIL_CAPACITY_EXCEEDED = text("""
     SELECT 1 FROM github_pull_requests

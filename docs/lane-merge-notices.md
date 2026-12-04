@@ -16,6 +16,14 @@ A worker with no route cannot be told. Plotroom opens a `lane_merge_unrouted` it
 orchestrator instead, naming the lane, the worker, the pull request and the message text. Send
 the text yourself, then add a route so later merges reach the worker.
 
+A route names a worker, so for a worker that is `shared` or holds several lanes none can reach one
+lane. With no route, Plotroom opens a `lane_merged` item of that worker instead, naming the lane.
+The session bound to the lane reads it with `next` or `wait` and acknowledges it, and the
+orchestrator sees it too.
+
+Archiving a lane closes its `lane_merge_unrouted` and `lane_merged` items. Those left open for a
+lane archived earlier close on the next tick.
+
 ## Configure the routes
 
 A route is a property of the worker in the project's table. Use `switchboard_address` for a

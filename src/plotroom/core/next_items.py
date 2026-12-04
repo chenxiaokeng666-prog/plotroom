@@ -81,3 +81,16 @@ async def ack(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
         updated = replace(item, state="closed", seq=seq, closed_seq=seq)
     await uow.save_item(updated)
     return {"item": item.id, "state": updated.state, "changed": True}
+
+
+async def ack_kind(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    """Acknowledge every open item of one kind, each as ``ack`` would."""
+    kind = uow.item_kind(args["kind"])
+    if not kind.acknowledgeable:
+        raise LedgerError("conflict", "this item requires reconciliation before it can be cleared")
+    count = 0
+    for subject in sorted(await uow.active_item_subjects(kind.name)):
+        item = await uow.active_item(kind.name, subject)
+        if item is not None and (await ack(uow, {"item": item.id}))["changed"]:
+            count += 1
+    return {"kind": kind.name, "acknowledged": count}

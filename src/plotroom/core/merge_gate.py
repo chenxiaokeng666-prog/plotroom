@@ -23,6 +23,7 @@ from plotroom.core.github_projection import (
     MAIN_CI_WINDOW,
     PULL_TEXT,
     THREADS,
+    TIP_UNFINISHED,
     GitHubRecord,
     GitHubResource,
     checks_for_head,
@@ -56,9 +57,9 @@ type MainVerdictKind = Literal["green", "red", "none", "unreadable"]
 _PENDING_STATUSES = frozenset(
     {"expected", "in_progress", "pending", "queued", "requested", "waiting"}
 )
-_PASS_CONCLUSIONS = frozenset({"success", "neutral", "cancelled", "skipped"})
-_FAIL_CONCLUSIONS = frozenset({"action_required", "error", "failure", "timed_out"})
-_MAIN_JOB_CONCLUSIONS = _PASS_CONCLUSIONS | _FAIL_CONCLUSIONS | {"stale", "startup_failure"}
+PASS_CONCLUSIONS = frozenset({"success", "neutral", "cancelled", "skipped"})
+FAIL_CONCLUSIONS = frozenset({"action_required", "error", "failure", "timed_out"})
+_MAIN_JOB_CONCLUSIONS = PASS_CONCLUSIONS | FAIL_CONCLUSIONS | {"stale", "startup_failure"}
 # Match the clerk's word boundary and literal space with ASCII keyword case folding.
 _CLOSING_KEYWORD = re.compile(
     r"(?ai:\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)) #[0-9]+"
@@ -85,6 +86,10 @@ class GatePolicy:
     merge_method: Literal["merge", "squash", "rebase"] = "merge"
     controller_merges: bool = False
     kodus_review: KodusReviewPolicy | None = None
+    # The checks a merge made outside the gate is judged by; empty means every one not ignored.
+    required_checks: tuple[str, ...] = ()
+    # Refuse while a run of the CI workflow for the default branch's tip is queued or running.
+    wait_for_main_tip: bool = False
 
 
 @dataclass(frozen=True)
@@ -293,9 +298,9 @@ def _check_buckets(checks: GitHubResource, head_sha: str) -> list[tuple[str, str
             return None
         elif conclusion == "stale":
             bucket = "pending"
-        elif conclusion in _PASS_CONCLUSIONS:
+        elif conclusion in PASS_CONCLUSIONS:
             bucket = "pass"
-        elif conclusion in _FAIL_CONCLUSIONS:
+        elif conclusion in FAIL_CONCLUSIONS:
             bucket = "fail"
         else:
             return None
@@ -303,7 +308,7 @@ def _check_buckets(checks: GitHubResource, head_sha: str) -> list[tuple[str, str
     return buckets
 
 
-def _commit_status_buckets(statuses: GitHubResource) -> list[tuple[str, str]] | None:
+def commit_status_buckets(statuses: GitHubResource) -> list[tuple[str, str]] | None:
     # The provider lists statuses newest first. Keep other creators' reports
     # even when they reuse a context name.
     latest: dict[tuple[str, int], tuple[str, str]] = {}
@@ -362,7 +367,7 @@ def _rule_checks(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> G
         return unreadable
     if not fresh(statuses.as_of, now, policy.max_age):
         return GateReason("commit_statuses_stale", "commit status evidence is stale")
-    status_buckets = _commit_status_buckets(statuses)
+    status_buckets = commit_status_buckets(statuses)
     if status_buckets is None:
         return unreadable
     check_names = {name for name, _ in buckets}
@@ -676,6 +681,31 @@ def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> Gat
     )
 
 
+MAIN_TIP_UNFINISHED = "main_tip_unfinished"
+
+
+def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
+    """With ``wait_for_main_tip``, a green from completed runs waits for the tip's own.
+
+    Asked only of a pull request nothing else refuses, so that it hides no other reason. Only the
+    gate waits: the red-main item and the other readers of the verdict keep judging completed
+    runs.
+    """
+    if not policy.wait_for_main_tip or snapshot.main_ci is None:
+        return None
+    runs = snapshot.main_ci.attributes.get(TIP_UNFINISHED)
+    if runs == []:
+        return None
+    verdict = determine_main_verdict(snapshot, policy, now)
+    if verdict.kind != "green":
+        return None  # a red main waived by the fix label does not wait for itself
+    tip = f"{verdict.branch}'s tip {(verdict.head_sha or '')[:8]}"
+    if runs is None:  # evidence read before the setting was on
+        return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has not been asked for unfinished CI runs")
+    named = ", ".join(str(run) for run in cast("list[int]", runs))
+    return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has an unfinished CI run: {named}")
+
+
 STALE_CI = "stale_ci"
 
 
@@ -934,5 +964,7 @@ def evaluate_gate(
         )
         return verdict("REFUSE", reason)
     if (reason := _rule_kodus_review(snapshot, policy, now)) is not None:
+        return verdict("REFUSE", reason)
+    if (reason := _rule_main_tip(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
     return verdict("MERGE")
