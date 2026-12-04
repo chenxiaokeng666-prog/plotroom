@@ -41,7 +41,10 @@ jobs:
       - name: Core dependency check
         run: uv run python tests/depcheck.py
       - name: Tests
-        run: uv run pytest
+        timeout-minutes: 12
+        run: >-
+          uv run pytest -n auto --dist worksteal --durations=25
+          -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
 
   image:
     runs-on: ubuntu-latest
