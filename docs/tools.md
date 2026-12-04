@@ -19,6 +19,30 @@ is advisory: a person or a clerk session does the merge. A refusal someone can a
 the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
 `freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
 advice: it does not stop anyone from merging outside the gate.
+
+*How old a verdict's evidence is:* `as_of` is the oldest observation among the verdict's inputs.
+It is not the age of all of them, and an input is counted whether or not a rule got to it: a
+verdict refused by an early rule still counts the later rules' inputs. `as_of_input` names the
+input `as_of` comes from, `inputs` lists each input's `name` and its own observation time
+(`as_of`), oldest first, and `as_of_is` says the same in words. The names are, in the order that
+settles a tie:
+
+- `pull_request`: the pull request's own row. It is rewritten only when the pull request changes
+  or a full walk of the list reaches it (one polling cycle in 60), so it is often the oldest by
+  far while everything else is fresh.
+- `pull_list_poll`: the last poll of the pull request list, which confirms that row is current.
+- `checks` and `commit_statuses`: the check runs and commit statuses of the head.
+- `review_threads`, `labels` and `pull_text`: the PR's review threads, its labels, and its body
+  and commit messages.
+- `main_ci` and `main`: the CI runs of the default branch, and the default branch itself.
+- `comparison`: the comparison of the PR with the default branch.
+- `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
+
+An input that has not been observed is left out. A `merge_gate` call with `expected_head_sha` or
+`expected_main_sha` that would say `MERGE` reads GitHub again first; when that read succeeds, its
+inputs carry the read's time and have no `pull_list_poll`. The recorded verdict event keeps the same fields as they were
+when the verdict was first reached.
+
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name
