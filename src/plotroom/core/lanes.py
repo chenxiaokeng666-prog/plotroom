@@ -1,14 +1,19 @@
 """Persistent lane lifecycle and worker ownership."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.checklists import (
     ARCHIVE_PROPOSAL,
+    CHECKLIST_DROPPED,
     Checklist,
+    HeadMove,
     activate_checklist,
+    carried_forward,
     complete_checklist_step,
     declare_checklist,
+    drop_checklist,
     invalidate_checklist,
 )
 from plotroom.core.events import LedgerError, NewEvent
@@ -24,17 +29,40 @@ LANE_WAITING = "lane_waiting"
 PROJECTION_REFUSAL = "the PR and head must match the open GitHub projection"
 
 
-class HeadMismatch(LedgerError):
-    """The projection holds another head for the PR than the one given.
+class ProjectionRefusal(LedgerError):
+    """``lane_ready`` refused because of what the projection holds."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("conflict", message)
+
+
+class HeadNotProjected(ProjectionRefusal):
+    """The projection lacks the given head: it holds another one for the PR, or has no row for it.
 
     The projection trails a push by up to a poll, so the head given may be right. The ledger
-    asks GitHub, outside the transaction, and adds to the message only what that read confirms.
+    asks GitHub, outside the transaction, and accepts only what that read confirms. ``mismatch``
+    is true when the projection holds the PR at another head. ``supersedes`` names the lane
+    whose checklist the call replaces.
     """
 
-    def __init__(self, message: str, *, pr: int, given: str) -> None:
-        super().__init__("conflict", message)
+    def __init__(
+        self,
+        message: str,
+        *,
+        repository: str,
+        branch: str,
+        pr: int,
+        given: str,
+        mismatch: bool,
+        supersedes: str | None,
+    ) -> None:
+        super().__init__(message)
+        self.repository = repository
+        self.branch = branch
         self.pr = pr
         self.given = given
+        self.mismatch = mismatch
+        self.supersedes = supersedes
 
 
 @dataclass(frozen=True)
@@ -205,8 +233,18 @@ async def _projection_mismatch(
     held = await uow.pull_request(repository, number)
     as_of = cursor.as_of if cursor is not None else held.as_of if held is not None else None
     when = f" as of {as_of}" if as_of is not None else ""
+    lacking = partial(
+        HeadNotProjected,
+        repository=repository,
+        branch=lane.branch,
+        pr=number,
+        given=given,
+        supersedes=lane.id if "checklist" in args else None,
+    )
     if held is None:
         seen = f"the projection has no PR #{number}{when}"
+        if cursor is not None:  # before the first list poll ends, a missing row says nothing
+            return lacking(f"{PROJECTION_REFUSAL}: {seen}", mismatch=False)
     elif held.state != "open":
         seen = f"the projection holds PR #{number} as {held.state}{when}"
     elif open_pull is not None and open_pull.number != number:
@@ -222,11 +260,18 @@ async def _projection_mismatch(
             f"{PROJECTION_REFUSAL}: the projection holds head {held.head_sha} for PR #{number}"
             f"{when}, not the given {given}"
         )
-        return HeadMismatch(message, pr=number, given=given)
-    return LedgerError("conflict", f"{PROJECTION_REFUSAL}: {seen}")
+        return lacking(message, mismatch=True)
+    return ProjectionRefusal(f"{PROJECTION_REFUSAL}: {seen}")
 
 
-async def refresh_ready_lanes(uow: UnitOfWork, repository: str, branch: str) -> None:
+async def refresh_ready_lanes(
+    uow: UnitOfWork, repository: str, branch: str, merges: frozenset[HeadMove] = frozenset()
+) -> None:
+    """Follow the projection in the branch's ready lanes.
+
+    ``merges`` are the head moves confirmed to only merge the default branch; see
+    ``carried_forward``.
+    """
     lanes = await uow.branch_lanes(branch)
     for lane in lanes:
         if lane.state != "ready":
@@ -236,6 +281,10 @@ async def refresh_ready_lanes(uow: UnitOfWork, repository: str, branch: str) -> 
             if checklist.repository != repository:
                 continue
             projected = await uow.pull_request(repository, checklist.pr)
+            if (moved := carried_forward(checklist, projected, merges)) is not None:
+                checklist, lane = moved, replace(lane, pr=moved.pr, head_sha=moved.head_sha)
+                await uow.save_checklist(checklist)
+                await _save(uow, lane)
             state = (
                 projected.state if projected is not None and checklist.matches(projected) else None
             )
@@ -244,7 +293,7 @@ async def refresh_ready_lanes(uow: UnitOfWork, repository: str, branch: str) -> 
             if state == "merged":
                 await activate_checklist(uow, checklist)
             else:
-                await invalidate_checklist(uow, checklist)
+                await drop_checklist(uow, checklist, projected)
         else:
             if len(lanes) != 1:
                 continue  # The legacy lane binding requires an unambiguous branch.
@@ -267,6 +316,7 @@ async def archive_lane(
     await uow.retire_stale_outbox()
     await uow.delete_claims(lane.id)
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)
+    await uow.clear_item(CHECKLIST_DROPPED, lane.id)
     await refresh_idle_workers(uow, workers)
     return result
 

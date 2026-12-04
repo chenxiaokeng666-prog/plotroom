@@ -327,13 +327,15 @@ async def test_a_head_mismatch_note_does_not_spend_a_hold(
         monkeypatch.setattr(details_module, "monotonic", lambda: elapsed[0])
         await run_cycles(monkeypatch, r, 2, nothing)
         asked = len(r.provider.paths)
-        assert await r.details.read_pull_head(4, "2" * 40) is None
+        assert await r.details.read_open_pull(4, "2" * 40) is None
         assert len(r.provider.paths) == asked  # waits under the floor, as the docs say
         r.clock.advance(RESET_IN + 5)  # a fresh hour, and the cache entry has aged out:
         elapsed[0] += details_module.PULL_HEAD_CACHE_SECONDS + 1
         r.provider.remaining = 5000
         # the very lookup that waited reads now
-        assert await r.details.read_pull_head(4, "2" * 40) == "1" * 40
+        read = await r.details.read_open_pull(4, "2" * 40)
+        assert read is not None
+        assert read.head_sha == "1" * 40
         assert len(r.provider.paths) == asked + 1
 
 
@@ -544,7 +546,9 @@ async def test_the_spend_log_tells_scheduled_and_on_demand_reads_apart(
             yield r.client
 
         monkeypatch.setattr(details_module, "repository_client", client)
-        assert await r.details.read_pull_head(4, "2" * 40) == "1" * 40
+        read = await r.details.read_open_pull(4, "2" * 40)
+        assert read is not None
+        assert read.head_sha == "1" * 40
         await run_cycles(monkeypatch, r, 1, nothing)
         line = next(m for m in caplog.messages if "poll cycle made" in m)
         assert "on demand since the last cycle: read_pull_head 1" in line

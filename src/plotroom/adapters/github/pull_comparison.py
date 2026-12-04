@@ -34,7 +34,7 @@ def _unreadable(cause: str, head_sha: str, main_tip: str) -> GitHubResource:
     )
 
 
-async def _compare(
+async def compare_commits(
     api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
 ) -> Row:
     # `page` and `per_page` page the commits; the file list rides on the first page only.
@@ -49,7 +49,7 @@ async def _compare(
 async def _net_paths(
     api: GitHubReadClient, client: httpx.AsyncClient, token: str, base: str, head: str
 ) -> list[str]:
-    comparison = await _compare(api, client, token, base, head)
+    comparison = await compare_commits(api, client, token, base, head)
     if comparison["status"] != "ahead":
         raise ComparisonUnreadable("not_ahead")
     if obj(comparison["merge_base_commit"])["sha"] != base:
@@ -128,7 +128,7 @@ async def _file_pair(
 ) -> Row:
     if pr_head == main_tip:
         return {"merge_base": main_tip, "pull_paths": [], "main_paths": []}
-    compared = await _compare(api, client, token, pr_head, main_tip)
+    compared = await compare_commits(api, client, token, pr_head, main_tip)
     merge_base = string(obj(compared["merge_base_commit"])["sha"])
     if not full_sha(merge_base):
         raise ValueError("GitHub returned an invalid merge base")

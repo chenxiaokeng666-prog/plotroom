@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from plotroom.core.events import FieldSpec, LedgerError, NewEvent, validate_fields
 
 if TYPE_CHECKING:
-    from plotroom.core.github import PullRequest
+    from plotroom.core.github import ObservedPull, PullRequest
     from plotroom.core.lanes import Lane
     from plotroom.core.unit_of_work import UnitOfWork
 
 CHECKLIST_ARG = FieldSpec("checklist", "array", required=False)
 ARCHIVE_PROPOSAL = "archive_lane"
+CHECKLIST_DROPPED = "checklist_dropped"
 CHECKLIST_EMPTY = "core.checklist_empty"
 CHECKLIST_EMPTY_FIELDS = (FieldSpec("lane", "str"), FieldSpec("version", "int"))
 _STEP_FIELDS = (FieldSpec("step", "str"), FieldSpec("owner", "str"), FieldSpec("ref", "str"))
@@ -59,6 +61,86 @@ class Checklist:
         )
 
 
+@dataclass(frozen=True)
+class HeadMove:
+    """A pending checklist's pull request seen at a head other than the checklist's."""
+
+    pr: int
+    before: str
+    after: str
+
+
+async def moved_checklist_heads(
+    uow: UnitOfWork,
+    repository: str,
+    pulls: Iterable[ObservedPull],
+    *,
+    superseded: str | None = None,
+) -> tuple[HeadMove, ...]:
+    """The head moves these observations would put to the pending checklists of ready lanes.
+
+    The ``superseded`` lane is left out: its checklist is being replaced.
+    """
+    heads = {
+        pull.number: pull.head_sha
+        for pull in pulls
+        if pull.state in ("open", "merged") and pull.head_repository == repository
+    }
+    if not heads:
+        return ()
+    moves: dict[HeadMove, None] = {}
+    for lane in await uow.active_lanes():
+        if lane.state != "ready" or lane.id == superseded:
+            continue
+        checklist = await uow.find_checklist(lane.id)
+        if checklist is None or checklist.state != "pending" or checklist.repository != repository:
+            continue
+        head = heads.get(checklist.pr)
+        if head is not None and head != checklist.head_sha:
+            moves[HeadMove(checklist.pr, checklist.head_sha, head)] = None
+    return tuple(moves)
+
+
+def carried_forward(
+    checklist: Checklist, pull: PullRequest | None, merges: frozenset[HeadMove]
+) -> Checklist | None:
+    """The checklist at the pull's new head, when that head only merges the default branch.
+
+    ``merges`` holds the moves GitHub confirmed as such before this transaction. One applies only
+    while the checklist is still at its old head and the pull is at its new one.
+    """
+    if (
+        pull is None
+        or pull.state not in ("open", "merged")
+        or HeadMove(checklist.pr, checklist.head_sha, pull.head_sha) not in merges
+    ):
+        return None
+    moved = replace(checklist, head_sha=pull.head_sha)
+    return moved if moved.matches(pull) else None
+
+
+async def drop_checklist(uow: UnitOfWork, checklist: Checklist, pull: PullRequest | None) -> None:
+    """Invalidate a pending checklist its pull no longer matches; a moved head leaves an item."""
+    await invalidate_checklist(uow, checklist)
+    if pull is None or pull.head_sha == checklist.head_sha:
+        return
+    await uow.raise_item(
+        CHECKLIST_DROPPED,
+        checklist.lane,
+        "orchestrator",
+        {
+            "lane": checklist.lane,
+            "pr": checklist.pr,
+            "head_sha": checklist.head_sha,
+            "new_head_sha": pull.head_sha,
+            "steps": [
+                {"step": step.step, "owner": step.owner, "ref": step.ref}
+                for step in checklist.steps
+            ],
+        },
+    )
+
+
 def _parse_steps(rows: list[Any]) -> tuple[ChecklistStep, ...]:
     steps: list[ChecklistStep] = []
     for row in rows:
@@ -92,6 +174,7 @@ async def declare_checklist(
     steps = _parse_steps(args["checklist"])
     if repository is None:
         raise LedgerError("conflict", "a READY checklist requires a GitHub projection")
+    await uow.clear_item(CHECKLIST_DROPPED, lane.id)
     version = current.version if current is not None else 0
     pending = Checklist(
         lane.id, version, repository, lane.branch, args["pr"], args["head_sha"], "pending", steps

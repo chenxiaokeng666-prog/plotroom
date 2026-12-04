@@ -6,6 +6,7 @@ import asyncio
 import copy
 import math
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -16,6 +17,7 @@ from plotroom.core.actions import ACTION_PAGE_SIZE, Action, QueuedAction
 from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
 from plotroom.core.briefs import BRIEF, BriefSettings
 from plotroom.core.catalog import Catalog
+from plotroom.core.checklists import HeadMove, invalidate_checklist, moved_checklist_heads
 from plotroom.core.claims import PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, Claim, sync_items
 from plotroom.core.commands import COMMAND_APPENDER, command_kind
 from plotroom.core.events import (
@@ -38,10 +40,11 @@ from plotroom.core.github import (
     PullRequest,
     apply_pull_page,
     apply_pull_poll,
+    apply_pull_read,
     save_pull_backfill,
 )
 from plotroom.core.github_projection import GitHubResource
-from plotroom.core.lanes import HeadMismatch
+from plotroom.core.lanes import HeadNotProjected, ProjectionRefusal
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
@@ -141,8 +144,12 @@ class Ledger:
         self.confirm_merge_gate: Callable[[GateSnapshot], Awaitable[GateSnapshot | None]] | None = (
             None
         )
-        # The head GitHub reports for an open PR now, or None when it cannot say.
-        self.read_pull_head: Callable[[int, str], Awaitable[str | None]] | None = None
+        # An open PR as GitHub reports it now, or None when it cannot say. The second argument
+        # is the head asked about.
+        self.read_open_pull: Callable[[int, str], Awaitable[ObservedPull | None]] | None = None
+        # Whether the second head only merges the default branch into the first; False when
+        # it does anything else or GitHub cannot say.
+        self.read_head_merge: Callable[[str, str], Awaitable[bool]] | None = None
         self._fixture_merge_enabled = fixture_merge_enabled
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
@@ -296,8 +303,11 @@ class Ledger:
         as_of: str,
     ) -> bool:
         return await self._commit_pull_observation(
-            lambda uow: apply_pull_poll(uow, repository, baseline, pulls, as_of),
+            lambda uow, merges: apply_pull_poll(
+                uow, repository, baseline, pulls, as_of, merges=merges
+            ),
             repository,
+            pulls,
             as_of,
             saves_cursor=True,
         )
@@ -320,7 +330,7 @@ class Ledger:
         one change for all of them, so a waiting client wakes once rather than once per item.
         """
 
-        async def commit_page(uow: UnitOfWork) -> bool:
+        async def commit_page(uow: UnitOfWork, merges: frozenset[HeadMove]) -> bool:
             if first:
                 self._first_walk_open = not final
             if first and final:
@@ -336,11 +346,13 @@ class Ledger:
                 initial=first,
                 cursor=cursor,
                 progress=progress,
+                merges=merges,
             )
 
         return await self._commit_pull_observation(
             commit_page,
             repository,
+            pulls,
             as_of,
             saves_cursor=cursor is not None,
             quiet_refresh=first,
@@ -364,21 +376,51 @@ class Ledger:
 
         await self.run("system", clear)
 
+    async def _confirmed_head_merges(
+        self, repository: str, pulls: tuple[ObservedPull, ...], *, superseded: str | None = None
+    ) -> frozenset[HeadMove]:
+        """The moved checklist heads GitHub confirms only merge the default branch.
+
+        The lanes are read in their own writer input and GitHub is asked after it, so no read
+        holds a transaction. A move that cannot be confirmed is left out.
+        """
+        read = self.read_head_merge
+        if read is None or not pulls:
+            return frozenset()
+
+        async def find(tx: Transaction) -> tuple[HeadMove, ...]:
+            uow = UnitOfWork(tx, self._catalog.events, self._clock, role="system")
+            return await moved_checklist_heads(uow, repository, pulls, superseded=superseded)
+
+        async def confirm(move: HeadMove) -> HeadMove | None:
+            with suppress(Exception):  # unreadable, so it counts as any other change
+                if await read(move.before, move.after):
+                    return move
+            return None
+
+        moves = await self._writer.enqueue(find, notify=False)
+        confirmed = await asyncio.gather(*(confirm(move) for move in moves))
+        return frozenset(move for move in confirmed if move is not None)
+
     async def _commit_pull_observation(
         self,
-        apply: Callable[[UnitOfWork], Awaitable[bool]],
+        apply: Callable[[UnitOfWork, frozenset[HeadMove]], Awaitable[bool]],
         repository: str,
+        pulls: tuple[ObservedPull, ...],
         as_of: str,
         *,
         saves_cursor: bool,
         quiet_refresh: bool = False,
     ) -> bool:
+        # Taken before the head reads: a rate limit one of them records outlives this commit.
         error_revision = self._github_error_revision
+        merges = await self._confirmed_head_merges(repository, pulls)
         refresh: asyncio.Future[None] | None = None
 
         async def commit_observation(uow: UnitOfWork) -> bool:
-            committed = await apply(uow)
-            if committed and saves_cursor:
+            committed = await apply(uow, merges)
+            # An error reported since the revision was taken keeps its health marker.
+            if committed and saves_cursor and self._github_error_revision == error_revision:
                 await uow.save_fetch_cursor(
                     repository, SNAPSHOT_HEALTH, self._snapshot_health_cursor(None, as_of)
                 )
@@ -548,7 +590,10 @@ class Ledger:
         upstream_id = f"{role}:{request_id}"
 
         async def in_transaction(
-            tx: Transaction, *, check_only: bool = False
+            tx: Transaction,
+            *,
+            check_only: bool = False,
+            prepare: Callable[[UnitOfWork], Awaitable[None]] | None = None,
         ) -> CommandResult | None:
             uow = UnitOfWork(
                 tx,
@@ -588,6 +633,8 @@ class Ledger:
                 return CommandResult(receipt["result"], True)
             if check_only:
                 return None
+            if prepare is not None:
+                await prepare(uow)
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
@@ -635,25 +682,62 @@ class Ledger:
                 return replay
         try:
             committed = await self._writer.submit(in_transaction)
-        except HeadMismatch as mismatch:
-            raise await self._explain_head_mismatch(mismatch) from None
+        except HeadNotProjected as refusal:
+            try:
+                projection = await self._read_unprojected_head(refusal)
+            except LedgerError:
+                # A concurrent request may have committed this receipt during the read.
+                replay = await self._writer.submit(partial(in_transaction, check_only=True))
+                if replay is None:
+                    raise
+                return replay
+            try:
+                # The read row and the command commit together, so a refusal leaves neither.
+                committed = await self._writer.submit(partial(in_transaction, prepare=projection))
+            except ProjectionRefusal:
+                # What the second run saw includes the rolled-back row.
+                raise LedgerError("conflict", refusal.message) from None
         assert committed is not None
         return committed
 
-    async def _explain_head_mismatch(self, mismatch: HeadMismatch) -> LedgerError:
-        """Add to the refusal what a fresh read of the PR confirms; say nothing it does not."""
-        read = self.read_pull_head
-        try:
-            current = await read(mismatch.pr, mismatch.given) if read is not None else None
-        except Exception:
-            current = None
-        if current is None:
-            return LedgerError("conflict", mismatch.message)
-        if current == mismatch.given:
-            note = "GitHub has the given head, so the projection is behind; retry after a poll"
-        else:
-            note = f"GitHub's head for the PR is {current}, so the given head is not its head"
-        return LedgerError("conflict", f"{mismatch.message}; {note}")
+    async def _read_unprojected_head(
+        self, refusal: HeadNotProjected
+    ) -> Callable[[UnitOfWork], Awaitable[None]]:
+        """Read the PR the projection lacks; return how to project it, or raise the refusal.
+
+        Only a fresh read showing the PR open, from the repository, on the lane's branch and at
+        the given head confirms it. The refusal says nothing a read did not show.
+        """
+        read = self.read_open_pull
+        pull = None
+        if read is not None:
+            with suppress(Exception):  # no answer, so the refusal stays as it is
+                pull = await read(refusal.pr, refusal.given)
+        if pull is not None and refusal.mismatch and pull.head_sha != refusal.given:
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub's head for the PR is {pull.head_sha}, "
+                "so the given head is not its head",
+            )
+        if pull is None or (
+            pull.state,
+            pull.number,
+            pull.head_repository,
+            pull.branch,
+            pull.head_sha,
+        ) != ("open", refusal.pr, refusal.repository, refusal.branch, refusal.given):
+            raise LedgerError("conflict", refusal.message)
+        as_of = format_time(self._clock.now())
+        merges = await self._confirmed_head_merges(
+            refusal.repository, (pull,), superseded=refusal.supersedes
+        )
+
+        async def project(uow: UnitOfWork) -> None:
+            if refusal.supersedes is not None:  # replaced by this call, so no dropped item
+                await invalidate_checklist(uow, await uow.find_checklist(refusal.supersedes))
+            await apply_pull_read(uow, refusal.repository, pull, as_of, merges=merges)
+
+        return project
 
     async def head_seq(self) -> int:
         """The last allocated ``seq``. Reads committed state, not through the writer."""

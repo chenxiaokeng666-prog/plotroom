@@ -186,9 +186,9 @@ default_tools_approval_mode = "approve"
   would connect with the first one's role.
 - **One lane per worker.** The orchestrator starts a lane for a worker with `lane_start`, and a
   worker has at most one at a time (a second start is refused with `worker already has a lane`).
-  `lane_ready` is refused unless Plotroom's GitHub projection shows the lane's PR open at exactly
-  that head, so call it after the push has shown up; the refusal names the head the projection
-  holds and says when GitHub confirms the projection is behind. A lane whose PR merged stays open
+  `lane_ready` is refused unless the lane's PR is open at exactly that head, as Plotroom's GitHub
+  projection shows it or a fresh read of GitHub confirms in the same call; a refusal says what the
+  projection holds. A lane whose PR merged stays open
   until its post-merge steps are recorded. `lane_archive` then ends it and frees the worker for the
   next lane.
 - **Every role sees every tool.** Each call is checked against the caller's role, and anything

@@ -77,7 +77,11 @@ GitHub request. Everything else is `forbidden` for a worker, with one message wh
 PR exists: a PR or job it does not own, a red-main job, `prs` and `merge_gate`. The clerk and
 orchestrator read `pr_ci` for any PR and `ci_log` for any kept log.
 
-**Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. After that
+**Keep promises.** `lane_ready` attaches a post-merge checklist to a PR and its head. It accepts a
+head the poll has not seen yet when a fresh read of GitHub confirms it. While the checklist is
+pending, a new head that only merges the default branch into the old one (an update-behind merge)
+keeps it; any other head change drops it and gives the orchestrator a `checklist_dropped` item with
+the steps ([post-merge checklists](features.md#post-merge-checklists)). After the checklist's
 head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
 fires once or every time a condition comes true, such as a PR merging, main going green with its
 images built, or a checklist emptying. It can message a worker, notify the orchestrator, mark a
