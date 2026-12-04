@@ -1,5 +1,7 @@
 """A kept job log is deleted once nothing can reach it, after a grace period."""
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -8,11 +10,12 @@ import httpx
 import pytest
 
 from fakes import FixedClock
-from plotroom.adapters.github.details import DETAILS
+from plotroom.adapters import github as github_module
+from plotroom.adapters.github import GitHubPoller, LocalGitHubCredential, PullRequestFetcher
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
 from plotroom.core.events import format_time
-from plotroom.core.github import FetchRetry, PullRequest
+from plotroom.core.github import PULL_REQUESTS, FetchRetry, PullRequest
 from plotroom.core.github_projection import MAIN_CI, GitHubResource
 from plotroom.core.ledger import Ledger
 from plotroom.core.log_retention import LOG_GRACE, SWEEP_BATCH, KeptLog, sweep_job_logs
@@ -22,6 +25,7 @@ from plotroom.core.next_items import ack
 from plotroom.core.unit_of_work import UnitOfWork
 from test_main_red import run_record
 from test_worker_ci import (
+    API,
     CHECKS_AT_HEAD,
     HEAD,
     NOW,
@@ -56,7 +60,45 @@ def closed(number: int, branch: str, head: str = HEAD) -> PullRequest:
     return replace(pull(number, branch, head), state="closed")
 
 
-async def test_the_poll_deletes_the_log_of_a_closed_pull_request_after_the_grace_period(
+class Turned(Exception):
+    """Ends the poll loop where it would sleep."""
+
+
+async def daemon_cycle(ledger: Ledger, clock: FixedClock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One turn of the daemon's own poll loop, in a cooldown, where any request fails the test."""
+    until = format_time(clock.now() + timedelta(hours=1))
+    await ledger.run(
+        "system", lambda uow: uow.save_fetch_retry(REPO, PULL_REQUESTS, FetchRetry(until, 60))
+    )
+
+    def request(sent: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"a request was sent: {sent.url}")
+
+    @asynccontextmanager
+    async def client(*_: object) -> AsyncGenerator[httpx.AsyncClient]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as made:
+            yield made
+
+    async def turned(_: float) -> None:
+        raise Turned
+
+    poller_ = GitHubPoller(
+        ledger,
+        clock,
+        REPO,
+        LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+        PullRequestFetcher(API, REPO),
+        60,
+    )
+    with monkeypatch.context() as patched:
+        patched.setattr(github_module, "repository_client", client)
+        patched.setattr(github_module, "_sleep", turned)
+        with pytest.raises(Turned):
+            await poller_.run()
+    await ledger.run("system", lambda uow: uow.save_fetch_retry(REPO, PULL_REQUESTS, None))
+
+
+async def test_the_daemon_deletes_the_log_of_a_closed_pull_request_after_the_grace_period(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store, clock = await build(tmp_path)
@@ -71,15 +113,15 @@ async def test_the_poll_deletes_the_log_of_a_closed_pull_request_after_the_grace
         details = poller(ledger, monkeypatch)
         async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
             await details.poll(client)
-            await seed(ledger, pulls=(closed(5, "feature/w"),))
-            await details.poll(client)
-            clock.advance(timedelta(hours=23).total_seconds())
-            await details.poll(client)
-            # Still within the grace period: the clerk reads it, the worker no longer may.
-            assert (await ledger.read_job_log("clerk", 12))["job"] == 12
-            assert await refused(ledger.read_job_log("worker:w", 12)) == "forbidden"
-            clock.advance(timedelta(hours=2).total_seconds())
-            await details.poll(client)
+        await seed(ledger, pulls=(closed(5, "feature/w"),))
+        await daemon_cycle(ledger, clock, monkeypatch)
+        clock.advance(timedelta(hours=23).total_seconds())
+        await daemon_cycle(ledger, clock, monkeypatch)
+        # Still within the grace period: the clerk reads it, the worker no longer may.
+        assert (await ledger.read_job_log("clerk", 12))["job"] == 12
+        assert await refused(ledger.read_job_log("worker:w", 12)) == "forbidden"
+        clock.advance(timedelta(hours=2).total_seconds())
+        await daemon_cycle(ledger, clock, monkeypatch)
         assert await refused(ledger.read_job_log("clerk", 12)) == "not_found"
         async with httpx.AsyncClient(transport=serve_logs(monkeypatch, seen)) as client:
             await details.poll(client)
@@ -178,6 +220,7 @@ async def test_a_red_main_log_stays_until_the_item_clears_and_the_grace_period_p
             await keep(ledger, "800", run="99/1")  # neither
             await sweep(ledger)
             clock.advance(PAST_GRACE)
+            await sweep(ledger)
             await details.poll(client)
             assert set(await kept(ledger)) == {"7", "900"}
 
@@ -189,14 +232,16 @@ async def test_a_red_main_log_stays_until_the_item_clears_and_the_grace_period_p
 
             await ledger.run("system", acknowledge)
             clock.advance(PAST_GRACE)
+            await sweep(ledger)
             await details.poll(client)
             assert set(await kept(ledger)) == {"7", "900"}
 
             await main_runs("success", 101)
             await details.poll(client)  # clears the item
-            await details.poll(client)
+            await sweep(ledger)
             assert (await ledger.read_job_log("clerk", 7))["text"] == "boom"
             clock.advance(PAST_GRACE)
+            await sweep(ledger)
             await details.poll(client)
         assert await kept(ledger) == {}
         assert seen == [7]
@@ -205,7 +250,7 @@ async def test_a_red_main_log_stays_until_the_item_clears_and_the_grace_period_p
         await store.close()
 
 
-async def test_each_sweep_looks_at_one_batch_and_gets_round_to_every_log(tmp_path: Path) -> None:
+async def test_each_sweep_looks_at_one_batch_and_reaches_every_log(tmp_path: Path) -> None:
     ledger, store, clock = await build(tmp_path)
     try:
         jobs = [str(1000 + n) for n in range(2 * SWEEP_BATCH + 5)]
@@ -228,31 +273,6 @@ async def test_each_sweep_looks_at_one_batch_and_gets_round_to_every_log(tmp_pat
         await sweep(ledger)
         clock.advance(PAST_GRACE)
         await sweep(ledger)
-        assert await kept(ledger) == {}
-    finally:
-        await ledger.stop()
-        await store.close()
-
-
-async def test_the_poll_sweeps_through_a_cooldown_without_a_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ledger, store, clock = await build(tmp_path)
-    try:
-        await keep(ledger, "12", run="501", pull_head_sha=HEAD)
-        until = format_time(datetime.fromisoformat(NOW) + timedelta(hours=1))
-        await ledger.run(
-            "system", lambda uow: uow.save_fetch_retry(REPO, DETAILS, FetchRetry(until, 60))
-        )
-
-        def request(sent: httpx.Request) -> httpx.Response:
-            raise AssertionError(f"a request was sent: {sent.url}")
-
-        details = poller(ledger, monkeypatch)
-        async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as client:
-            await details.poll(client)
-            clock.advance(PAST_GRACE)
-            await details.poll(client)
         assert await kept(ledger) == {}
     finally:
         await ledger.stop()

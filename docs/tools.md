@@ -31,17 +31,21 @@ settles a tie:
   or a full walk of the list reaches it (one polling cycle in 60), so it is often the oldest by
   far while everything else is fresh.
 - `pull_list_poll`: the last poll of the pull request list, which confirms that row is current.
-- `checks` and `commit_statuses`: the check runs and commit statuses of the head.
-- `review_threads`, `labels` and `pull_text`: the PR's review threads, its labels, and its body
-  and commit messages.
-- `main_ci` and `main`: the CI runs of the default branch, and the default branch itself.
+- `checks`: the head's check runs.
+- `commit_statuses`: the head's commit statuses.
+- `review_threads`: the PR's review threads.
+- `main_ci`: the CI runs of the default branch.
+- `labels`: the PR's labels.
+- `main`: the default branch itself.
 - `comparison`: the comparison of the PR with the default branch.
+- `pull_text`: the PR's body and commit messages.
 - `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
 
 An input that has not been observed is left out. A `merge_gate` call with `expected_head_sha` or
-`expected_main_sha` that would say `MERGE` reads GitHub again first; when that read succeeds, its
-inputs carry the read's time and have no `pull_list_poll`. The recorded verdict event keeps the same fields as they were
-when the verdict was first reached.
+`expected_main_sha` that would say `MERGE` reads GitHub again first. A verdict judged on that read
+has inputs with the read's time and no `pull_list_poll`; one that refuses on what the store holds
+instead, because something changed during the read, lists the stored inputs. The recorded verdict
+event keeps these fields as they were when the verdict was first reached.
 
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
@@ -90,10 +94,10 @@ belongs to a `main_red` item that has not cleared, acknowledged or not. Once nei
 head moved, the PR closed or merged, or the item cleared), the log is deleted after a grace period
 of 24 hours; if it becomes reachable again first, the 24 hours start over the next time. Until it
 is deleted, `ci_log` still returns it to the callers its access rules allow: the clerk and
-orchestrator, and no longer a worker whose PR has moved on. The sweep that deletes logs runs with
-each poll, costs no GitHub request and looks at 50 logs at a time, in turn, so with many kept logs
-one is deleted some polls after its 24 hours are over, and a reopening shorter than one turn can
-pass unseen. The 24 hours are counted from the first sweep that finds the log unreachable,
+orchestrator, and no longer a worker whose PR has moved on. The sweep that deletes logs runs once
+in every polling cycle, one cut short by a rate-limit cooldown or a failed read included. It costs
+no GitHub request and looks at 50 logs at a time, in turn, so with many kept logs one is deleted
+some cycles after its 24 hours are over, and a reopening shorter than one turn can pass unseen. The 24 hours are counted from the first sweep that finds the log unreachable,
 including for logs kept before this rule. The store reuses the space a deleted log frees, so it and
 its backups stop growing with old logs; the files do not shrink.
 

@@ -3,14 +3,14 @@ title: 'Delete kept job logs nobody can reach'
 type: bugfix
 ticket: '11'
 created: '2026-12-03'
-status: in-progress
+status: built
 baseline_revision: '5ee4f35c9ab3cb3605672c7642bc17ec51afc8d5'
 route: full
 route_source: auto
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -46,6 +46,7 @@ context: []
 
 ## Code Map
 
+- `src/plotroom/adapters/github/__init__.py` -- `GitHubPoller.run` is the daemon's loop; it calls the detail poll only after a committed list poll.
 - `src/plotroom/adapters/github/details.py` -- `GitHubDetailPoller.poll` returns early under a cooldown; `_read_job_log` saves `GitHubResource((), attributes=...)` with empty `as_of`; PR logs carry `pull_head_sha`, red-main logs `run` = `id/attempt`. Not `_refresh` (another lane).
 - `src/plotroom/core/main_red.py` -- `JOB_LOGS`, `MAIN_RED`; the item's subject is the run key, its context lists `jobs[].id`; acknowledged items are `snoozed`, still active.
 - `src/plotroom/core/unit_of_work.py`, `src/plotroom/ports/store.py`, `src/plotroom/adapters/store_sqlite/{github_sql,ledger_sql}.py` -- resource port; no delete exists. `github_resources` primary key is (repository, resource, scope).
@@ -57,7 +58,7 @@ context: []
 - [x] `tests/test_log_retention.py` -- drive `GitHubDetailPoller.poll` first, run red on the defect; then the matrix
 - [x] `src/plotroom/core/log_retention.py` -- the grace period, batch size and sweep
 - [x] store port, unit of work and SQLite -- page kept logs (scope and small fields only, after a cursor, limited), mark one, delete one resource
-- [x] `src/plotroom/adapters/github/details.py` -- run the sweep at the start of `poll`
+- [x] `src/plotroom/adapters/github/__init__.py` -- run the sweep once in every cycle of `GitHubPoller.run`
 - [x] `docs/tools.md` -- retention rule and grace period
 
 **Acceptance Criteria:**
@@ -70,9 +71,21 @@ Approval: the checkpoint's approval came from the coordinator's brief (it approv
 
 Before the change, `test_the_poll_deletes_the_log_of_a_closed_pull_request_after_the_grace_period`, which drives only the existing poller and ledger, failed: `ci_log` still returned the log 25 hours after its PR closed.
 
+After review, `test_the_daemon_deletes_the_log_of_a_closed_pull_request_after_the_grace_period`, which turns the daemon's own loop through a cooldown, failed with the sweep inside the detail poll and passed once the loop ran it.
+
 ## Plan Change Log
 
+- Review pass 1: the Code Map missed that the daemon calls the detail poll only after a committed list poll, so a sweep inside it never ran under a cooldown, against the matrix. Amended the Code Map and the task: the sweep runs in `GitHubPoller.run`. Avoids a sweep that stops for as long as GitHub reads do. Amended in place rather than reverted and re-derived: the change is the one call's location. KEEP the reachability rules, the rotation and the mark on `as_of`.
+
 ## Review Triage Log
+
+Pass 1, quick lens, both plans in one review. This ticket's rows: high 0, medium 1, low 2, false 0, maybe-false 0.
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| The sweep does not run during a cooldown in the wired daemon | medium | bad_plan | `GitHubPoller.run` calls `after_pull` only when `poll` committed, and `poll` returns False in a cooldown. The sweep moved into the loop. |
+| A log reachable again between two visits keeps its old mark | low | reject | Real only past 50 kept logs, for a PR reopened and closed again within one rotation; catching it needs a hook on every reopening. Design Notes and `docs/tools.md` state it. |
+| British usage in a test name and a comment | low | patch | Reworded both. |
 
 ## Design Notes
 

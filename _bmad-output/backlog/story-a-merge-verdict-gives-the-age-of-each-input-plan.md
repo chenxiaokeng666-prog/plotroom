@@ -3,14 +3,14 @@ title: 'A merge verdict gives the age of each input'
 type: feature
 ticket: '15'
 created: '2026-12-03'
-status: in-progress
+status: built
 baseline_revision: '5ee4f35c9ab3cb3605672c7642bc17ec51afc8d5'
 route: full
 route_source: auto
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -69,6 +69,15 @@ Approval: the checkpoint's approval came from the coordinator's brief (it approv
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1, quick lens, both plans in one review. This ticket's rows: high 0, medium 0, low 4, false 0, maybe-false 0.
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| `docs/tools.md` lists the inputs in another order than the one that settles a tie | low | patch | The bullets grouped `labels` with `pull_text` and `main` with `main_ci`. Listed one by one in the code's order. |
+| `docs/features.md` still says `as_of` is the oldest observation the verdict used | low | patch | Reworded to match `GATE_AS_OF_IS`. |
+| The docs overstate what a pinned recheck returns | low | patch | `Ledger.merge_gate` returns a verdict on the stored inputs when the store changed during the read. Said so. |
+| `reasons`, `exit_class` and `head_sha` are not explained | low | reject | The intent is the fields this ticket adds and `as_of`; the others are outside it. |
 
 ## Verification
 

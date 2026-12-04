@@ -3,8 +3,8 @@
 A log is reachable while its job is on the current head of an open pull request (the head the
 log carries), or in a red-main item that has not cleared, acknowledged or not: a job the item
 lists, or any job of the item's run. A log that has been unreachable for ``LOG_GRACE`` is
-deleted. The reachable set covers everything the poller downloads, so a deleted log is never
-fetched again while it could be deleted.
+deleted. The reachable set covers everything the poller downloads, so the sweep never deletes a
+log that the poller would then fetch again.
 
 The sweep reads only what the store holds, never a log's text, and looks at no more than
 ``SWEEP_BATCH`` logs at a time, going through all of them in turn. A kept log's resource
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 LOG_GRACE = timedelta(hours=24)
 SWEEP_BATCH = 50
-LOG_SWEEP = "job_log_sweep"  # the fetch cursor that holds how far the sweep has got
+LOG_SWEEP = "job_log_sweep"  # the fetch cursor that holds where the sweep left off
 
 
 @dataclass(frozen=True)

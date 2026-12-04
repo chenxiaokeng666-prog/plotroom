@@ -36,6 +36,7 @@ from plotroom.core.github import (
 )
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.ledger import Ledger
+from plotroom.core.log_retention import sweep_job_logs
 from plotroom.core.merge_gate import (
     FRESHNESS_INTERVALS,
     MAX_WINDOW,
@@ -598,6 +599,8 @@ class GitHubPoller:
                 began = self._clock.now()
                 await self._note_cycle_began(began)
                 committed = await self.poll(client)
+                # The log sweep costs no request, so every cycle runs it, whatever the poll did.
+                await self._ledger.run("system", lambda uow: sweep_job_logs(uow, self._repo))
                 if committed and after_pull is not None:
                     await after_pull(client)
                 await self._note_spend()
