@@ -3,14 +3,14 @@ title: 'Get the CI test job well under its time limit'
 type: bugfix
 ticket: '18'
 created: '2026-12-03'
-status: in-progress
+status: in-review
 baseline_revision: 'a8713980431edeb71bde8b249233cbe119874031'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -73,6 +73,16 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick), 2026-12-03. Verdicts: 0 high, 0 medium, 4 low, 0 false, 0 maybe-false; one finding rejected as a plan edit.
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| `UV_PYTHON=3.15 uv run pyright` still checks as 3.14 | low | patch | `[tool.pyright] pythonVersion = "3.14"`; CI passes `--pythonversion`. Doc corrected. |
+| The `-v` advice cannot locate a collection or shutdown hang | low | patch | No test is unfinished in either case. Advice narrowed. |
+| The per-test-limit pin ignores workflow-level `env` | low | patch | The merge read only job and step `env`. Workflow `env` added. |
+| A test starting over 420 s into the step hits the step limit before its own | low | reject | Real, but the failure still names the step, which the ticket allows; the test step takes minutes, and moving either limit trades one cliff for another. |
+| Run evidence for the acceptance criteria is not recorded yet | low | reject | The fix is to edit this plan; the runs belong to the orchestrating session and are recorded under Implementation Notes. |
 
 ## Design Notes
 

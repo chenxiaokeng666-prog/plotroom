@@ -73,9 +73,12 @@ def test_strict_policy_comes_with_the_update_behind_workflow() -> None:
     assert "pull_request_target" not in workflow[True]
 
 
+def ci_workflow() -> dict[str, Any]:
+    return cast("dict[str, Any]", yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text()))
+
+
 def check_job() -> dict[str, Any]:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    return cast("dict[str, Any]", workflow["jobs"]["check"])
+    return cast("dict[str, Any]", ci_workflow()["jobs"]["check"])
 
 
 def ci_test_step() -> dict[str, Any]:
@@ -104,7 +107,7 @@ def test_a_hung_test_is_ended_after_the_hang_guard_and_a_hung_step_before_the_jo
     # The guard as CI sees it: patience.py's base, scaled by what ci.yml sets and by nothing in
     # the environment of whoever runs this test.
     base = HANG_GUARD / float(os.environ.get("PLOTROOM_TEST_PATIENCE", "1"))
-    env = {**job.get("env", {}), **step.get("env", {})}
+    env = {**ci_workflow().get("env", {}), **job.get("env", {}), **step.get("env", {})}
     guard = base * float(env.get("PLOTROOM_TEST_PATIENCE", "1"))
     assert per_test >= 2 * guard  # a wait that reaches its guard still fails with its own message
     assert job["timeout-minutes"] == 15

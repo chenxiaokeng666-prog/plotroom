@@ -14,7 +14,13 @@ uv run python tests/depcheck.py
 uv run pytest
 ```
 
-To use the other Python version, set `UV_PYTHON=3.15` for the `uv` commands.
+To use the other Python version, set `UV_PYTHON=3.15` for the `uv` commands. That alone does not
+change what pyright checks against, because `pyproject.toml` sets `pythonVersion` to 3.14. To
+type-check as CI does on 3.15, pass the version too:
+
+```sh
+UV_PYTHON=3.15 uv run pyright --pythonversion 3.15
+```
 
 ## How CI runs the tests
 
@@ -56,8 +62,16 @@ behind.
 
 A hang outside a test is not covered: collection, worker shutdown, or teardown after a test has
 already failed (pytest cancels the timer at the failure). In CI the `Tests` step then times out,
-and the failure names the step, not a test. To find it, run the CI command locally with `-v`, which
-prints each test as it finishes.
+and the failure names the step, not a test. A local run has no step limit, so stop it yourself.
+How far the output got tells the cases apart:
+
+- Collection: it stops after `created: N/N workers`, and the `N workers [M items]` line never
+  appears. No test has started, so there is none to name.
+- Teardown after a failure: add `-v` to the CI command, which prints each result with its worker.
+  The last result from the worker (`gwN`) that goes quiet is the `FAILED` or `ERROR` line of the
+  stuck test.
+- Worker shutdown: the results reach `[100%]` and no summary follows. Every test has finished, so
+  `-v` does not point to a culprit.
 
 The 300 seconds are well above the 60-second guard in `tests/patience.py`, so a wait that reaches
 its guard fails with its own message first. `PLOTROOM_TEST_PATIENCE` scales that guard for a slow
