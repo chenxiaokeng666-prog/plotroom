@@ -64,10 +64,11 @@ async def _worker_report_lane(
     return lane.id
 
 
-def _on_another_lane(recorded: str | None, lane: str | None, scope: SessionScope | None) -> bool:
-    """Whether a worker's report is already recorded somewhere it may not claim. One recorded on
-    no lane, as the Desktop reader does while the worker holds several, is on no other lane."""
-    return recorded != lane and not (scope is not None and recorded is None)
+def _on_another_lane(recorded: str | None, lane: str | None, session_worker: str | None) -> bool:
+    """Whether a worker's report is already recorded somewhere it may not claim. A report of the
+    worker's own Desktop session recorded on no lane, as the reader does while the worker holds
+    several, is on no other lane, however many the worker holds by the time it reports it."""
+    return recorded != lane and not (recorded is None and session_worker is not None)
 
 
 async def record_claude(
@@ -106,7 +107,7 @@ async def record_claude(
         result = await append_inbound(
             uow, NewEvent("claude", SESSION_MESSAGE, uid, fields, report.body, lane)
         )
-        if role == "worker" and _on_another_lane(result.event.lane_id, lane, scope):
+        if role == "worker" and _on_another_lane(result.event.lane_id, lane, session_worker):
             raise LedgerError("forbidden", "the message is already recorded on another lane")
         return result
     if report.upstream_id is not None:
@@ -127,7 +128,7 @@ async def record_claude(
         result = await append_inbound(
             uow, NewEvent("claude", TURN_REPORT, uid, fields, report.body, lane)
         )
-    if role == "worker" and _on_another_lane(result.event.lane_id, lane, scope):
+    if role == "worker" and _on_another_lane(result.event.lane_id, lane, session_worker):
         raise LedgerError("forbidden", "the turn is already recorded on another lane")
     await uow.bind_claude_turn(report.session_id, tuple(aliases), result.event.id)
     return result

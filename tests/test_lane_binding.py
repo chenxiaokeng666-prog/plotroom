@@ -552,12 +552,19 @@ async def test_a_bound_sessions_reports_go_to_its_lane_only(tmp_path: Path) -> N
         assert await ledger.head_seq() == head
 
 
+def desktop_events(session_id: str) -> tuple[SessionEvent, ...]:
+    return (
+        SessionEvent(TURN_REPORT, session_id, "report", turn_index=1),
+        SessionEvent(SESSION_MESSAGE, session_id, "hello", upstream_id="m1"),
+    )
+
+
 class _Reader:
     def __init__(self) -> None:
         self.accepted: list[str] = []
 
     async def read(self, session_id: str) -> tuple[SessionEvent, ...]:
-        return (SessionEvent(TURN_REPORT, session_id, "report", turn_index=1),)
+        return desktop_events(session_id)
 
     def accept(self, session_id: str) -> None:
         self.accepted.append(session_id)
@@ -574,12 +581,42 @@ async def test_a_desktop_session_of_a_worker_with_several_lanes_is_recorded_on_n
         await seed(ledger, *two_lanes())
         await intake.poll()
         assert reader.accepted == ["session"]
-        [event] = [e for e in await ledger.events_after(0) if e.source == "claude"]
-        assert event.lane_id is None
-        # The session's own report of what the reader saw first is not on a sibling lane.
-        report = SessionEvent(TURN_REPORT, "session", "report", turn_index=1)
-        again = await ledger.ingest(AGENT, report, checkout=IN_A)
-        assert (again.created, again.event.id) == (False, event.id)
+        events = [e for e in await ledger.events_after(0) if e.source == "claude"]
+        assert [e.lane_id for e in events] == [None, None]
+
+
+# The worker's own report of what the reader saw first, by a session that is still scoped, and by
+# the two that stop being scoped once the sibling lane is gone.
+@pytest.mark.parametrize(
+    ("shared", "checkout", "archived"),
+    [
+        (SHARED, IN_A, False),
+        (SHARED, IN_A, True),
+        (frozenset[str](), None, True),
+        (frozenset[str](), IN_A, True),
+    ],
+    ids=["bound", "bound-after-archive", "older-client-after-archive", "unflagged-after-archive"],
+)
+async def test_a_report_the_desktop_reader_recorded_first_can_still_be_reported(
+    tmp_path: Path, shared: frozenset[str], checkout: SessionCheckout | None, archived: bool
+) -> None:
+    async with open_ledger(tmp_path, shared=shared) as ledger:
+        await seed(ledger, *two_lanes())
+        await SessionIntake(ledger, _Reader(), {"session": "agent"}, 1).poll()
+        recorded = [e.id for e in await ledger.events_after(0) if e.source == "claude"]
+        if archived:
+            await ledger.execute(ORCHESTRATOR, "lane_archive", "archive", {"lane": "b"})
+        for event, known in zip(desktop_events("session"), recorded, strict=True):
+            again = await ledger.ingest(AGENT, event, session_worker="agent", checkout=checkout)
+            assert (again.created, again.event.id) == (False, known)
+
+
+async def test_a_report_on_no_lane_from_another_session_is_not_a_workers(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path) as ledger:
+        await seed(ledger, lane("a", "agent", "feature/a"))
+        report = SessionEvent(TURN_REPORT, "elsewhere", "report", turn_index=1)
+        await ledger.ingest(ORCHESTRATOR, report)
+        assert "already recorded on another lane" in await refusal(ledger.ingest(AGENT, report))
 
 
 # --- many lanes per worker ----------------------------------------------------------------------
