@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+## What's Changed
+* docs: file the CI test job's time-limit gap (#373) by @mgd43b in https://github.com/mgd43b/plotroom/pull/374
+* docs: file per-session lane identity under a shared worker token (#375) by @mgd43b in https://github.com/mgd43b/plotroom/pull/376
+* fix: get the CI test job well under its time limit by @mgd43b in https://github.com/mgd43b/plotroom/pull/378
+* feat: bind a lane session to its lane from its worktree, under one worker token by @mgd43b in https://github.com/mgd43b/plotroom/pull/379
+* fix: index a worker's open lanes and replay its unassigned Desktop reports by @mgd43b in https://github.com/mgd43b/plotroom/pull/380
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.3.2...v0.4.0
+
 ## 0.3.2 (2026-12-04)
 
 ## What's Changed
