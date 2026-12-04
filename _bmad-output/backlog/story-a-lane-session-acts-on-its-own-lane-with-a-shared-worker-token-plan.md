@@ -1,7 +1,7 @@
 ---
 title: "A lane session acts on its own lane with a shared worker token"
 type: feature
-ticket: 'story-a-lane-session-acts-on-its-own-lane-with-a-shared-worker-token'
+ticket: '19'
 created: '2026-12-03'
 status: built
 baseline_revision: 'a8713980431edeb71bde8b249233cbe119874031'
@@ -106,8 +106,6 @@ Quick lens, one pass: medium 1, low 3, false 0, maybe-false 0. All four are patc
 
 ## Design Notes
 
-**Working rules for this repository and machine.** Public repository: no private infrastructure names, hosts, real project or lane names, or secrets. American English. The machine hosts a live daemon: never stop or restart a running plotroom daemon, never read or modify `~/.config/plotroom` (tests must redirect `HOME`, as the existing ones do), run one test suite at a time with at most `-n 6`, and make no GitHub calls. Do not commit, push or open a PR; leave the changes in the working tree. A flaky test is a bug: report it, do not rerun to get green. This plan file stays; do not add the ticket (story) file.
-
 **Resolving the checkout (no subprocess).** Walk up from the resolved directory to the first `.git`. A directory is a main checkout. A file holds `gitdir: <path>`; that git dir is a linked worktree only if it has a `commondir` file (a submodule or `--separate-git-dir` checkout does not, and counts as main). `HEAD` of the git dir: `ref: refs/heads/<name>` is `worktree` with a branch; a hash is `detached`; `.invalid` (reftable) is `unreadable`. A missing directory is `unreadable` (a removed worktree must not resolve to the checkout above it). Read only regular files, bounded. `uv run` and `uvx` stay as the proxy's parent process and share its cwd: walk past ancestors whose process name is `uv` or `uvx` only (Linux `/proc/<pid>/comm`; macOS `pbi_comm`, 16 bytes at offset 48 of the same `proc_bsdinfo`), and take the first other ancestor as the parent. macOS libproc: `proc_pidinfo(pid, 3, 0, buf, 136)` gives the parent pid as a u32 at offset 16; `proc_pidinfo(pid, 9, 0, buf, 2352)` gives the cwd as a NUL-terminated path at offset 152, 1024 bytes; require the full size returned. Any failure ends the walk. Resolve off the event loop; a failure reports `unreadable` and never fails the forward. `StdioProxy` takes the ancestor source as an injectable argument.
 
 **Server.** No `x-plotroom-checkout` header means no report (`None`; this includes a remote daemon, so there a worker with several lanes is read-only). A repeated, unknown or incomplete report (a `worktree` without a branch) is `unreadable`, never `None`. Decode with `errors="replace"`. `ProjectRequest` carries the report; the identity is unchanged.
@@ -134,5 +132,11 @@ Quick lens, one pass: medium 1, low 3, false 0, maybe-false 0. All four are patc
 
 **Commands:**
 - `uv run --locked pytest -n 6 tests/test_lane_binding.py tests/test_session_checkout.py tests/test_lane_sessions.py` -- expected: pass
-- `uv run --locked pytest -n 6` -- expected: pass
-- `uv run --locked ruff check . && uv run --locked ruff format --check . && uv run --locked pyright` -- expected: clean
+- `uv run --locked pytest -n 6 --dist worksteal` -- expected: pass
+- `uv run --locked ruff check src tests && uv run --locked ruff format --check src tests && uv run --locked pyright` -- expected: clean
+
+**Results, 2026-12-03, with `main` at #378 merged in:** 2819 passed (macOS, 3.14); ruff, pyright (3.14 and 3.15) and depcheck clean. The new and proxy tests also passed (258) from a detached main checkout with no global or system git config, on 3.14 and 3.15.
+
+**Manual checks:**
+- Claude Code desktop, live: this build session's stdio servers had the main checkout as cwd, some behind `uv`, and the parent `claude` process had the session's worktree, which is the shape the parent lookup reads.
+- Linux, in local `python:3.14-slim` and `python:3.15-slim` containers with no network, git's files written by hand: a proxy in a worktree, and a client in a worktree starting it in the main checkout (also through a `uv`-named launcher), bound to the branch; a client in the main checkout started from the worktree stayed `main`.
