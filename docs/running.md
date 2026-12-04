@@ -146,6 +146,30 @@ the user's other tools. The floor applies to an App's limit as well, as a share 
 GraphQL reads (review threads and merge records) count in a separate bucket that the floor does not
 watch.
 
+## When a GitHub read keeps failing
+
+A read that fails without being refused or rate limited (an HTTP error such as a 503, a timeout, or
+a reply that cannot be parsed) marks what it reads as incomplete, and `merge_gate` refuses whatever
+depends on it until a read succeeds.
+
+- **The log says why.** `GitHub projection refresh failed: resource main_runs, scope -, error
+  GitHubServerError, HTTP 503, endpoint /repos/owner/repository/actions/runs, failing since T`. It
+  names the error class, and for an HTTP error the status and URL path (a timeout or connection
+  error has the path only, a reply that cannot be parsed neither). It never quotes the reply or the
+  query string. The first failure is logged, then one line every 10 minutes while it lasts.
+- **The stored state keeps the streak:** when it began and when the read last failed.
+- **A failing read of the default branch is on the board.** `main_runs` (the branch's workflow runs
+  and tip) and `main_ci` (the runs of `ci_workflow`) are judged apart. From the second failing
+  cycle, `snapshot().github.failing` lists the read with `since` and a reason (ahead of lanes and
+  items; a very tight token budget drops the reason), until about fifteen minutes after the last
+  failure. `merge_gate` names it too. A `main_runs` failure refuses with `overlap_unreadable`,
+  since no open pull request gets a new comparison with the default branch without that read. A
+  `main_ci` failure refuses with `main_no_verdict`, which comes first and also names a failing
+  `main_runs`, as a `main_red` refusal does.
+- **It ends by itself.** A successful read clears the record. A refusal (HTTP 401 or 403) replaces
+  it and is reported as a [refusal](features.md#local-github-reads). A rate limit leaves it as it
+  was.
+
 ## Run locally with Docker Compose
 
 From the checkout, choose a Compose project name for this instance. Compose

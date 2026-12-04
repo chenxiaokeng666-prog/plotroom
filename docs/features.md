@@ -48,6 +48,8 @@ When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rat
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
 once, `snapshot().github.unreadable` lists the resource with its status (refusals only, for about
 fifteen minutes after the last refused read), and `merge_gate` says the credential cannot read it.
+A read that fails some other way is covered under
+[a read that keeps failing](running.md#when-a-github-read-keeps-failing).
 A compare that cannot be read for the overlap check records why (the file list reached GitHub's
 300-file compare limit, the PR was not ahead, or head or main moved during the read); the cause appears in
 the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. How failed checks
@@ -126,6 +128,25 @@ fix label waives a red main verdict when a configured GitHub user applied it.
 An authorized user can apply `allow-overlap` after Plotroom has observed the
 current PR head. The waiver applies to that head occurrence. Controller branch
 updates are available through an injected test fixture.
+
+Main is judged from the completed runs of `ci_workflow` on the default branch, newest first. A
+successful run makes it green. A run that failed to start, or that has a failed job which is not
+a proven flake, makes it red. A skipped run says nothing. A canceled run counts only while its
+commit is the branch's tip; a canceled run of an older commit is ignored, since concurrency
+cancels those routinely.
+
+- A canceled run of the tip with a failed job that is not a proven flake makes main red, as a
+  failed run does, even when other jobs were cut off unfinished. Its failed jobs' logs are kept.
+- A canceled run of the tip with no such job proves nothing. Unless another run of the tip
+  succeeded, or failed with only proven flakes, main is not green on the strength of an older
+  commit: `merge_gate` refuses with `main_no_verdict` ("the tip has no completed CI verdict"),
+  which the fix label does not waive, and a `main_unverified` item asks for the run to be rerun.
+  An open `main_red` item stays open.
+- If an older commit's verdict is red, main stays red, so the fix label still works. The reason
+  also names the unverified tip, and both items are open.
+
+A tip with no completed run yet leaves the older verdict in place, so the failed jobs of a
+canceled run stop counting once a newer commit is the tip.
 
 An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label

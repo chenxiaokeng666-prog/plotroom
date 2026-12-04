@@ -3,9 +3,9 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from time import monotonic
 from typing import Any
@@ -14,6 +14,7 @@ import httpx
 
 from plotroom.adapters.github import (
     GitHubCredential,
+    GitHubHTTPError,
     GitHubRateLimited,
     GitHubRefused,
     GitHubServerError,
@@ -71,6 +72,7 @@ from plotroom.core.github_projection import (
     COMMENT_BACKFILL,
     COMMENTS,
     COMMIT_STATUSES,
+    FAILING,
     FILES,
     ISSUE_PAGINATION_VERIFIED,
     ISSUE_RELATION_RETRY,
@@ -90,6 +92,7 @@ from plotroom.core.github_projection import (
     apply_resource,
     ask_history_version,
     main_verdict,
+    recorded_failure,
     recorded_unreadable,
 )
 from plotroom.core.ledger import Ledger
@@ -127,6 +130,7 @@ MIN_MERGE_SHA_READ = 0.2
 PULL_HEAD_CACHE_SECONDS = 10
 PULL_HEAD_READ_TIMEOUT = 5
 HEAD_MERGE_READ_TIMEOUT = 10  # about six reads; too short drops a good checklist
+FAILING_REPORT_EVERY = timedelta(minutes=10)  # how often a read that keeps failing says so
 _READ_ERRORS = (
     GitHubUnavailable,
     httpx.RequestError,
@@ -135,6 +139,38 @@ _READ_ERRORS = (
     TypeError,
     OverflowError,
 )
+
+
+def _cause(exc: Exception) -> dict[str, Any]:
+    """What may be said of a failed read: its class and, for an HTTP read, status and URL path.
+
+    Never the exception's text, which for a transport or parse error can quote provider data.
+    """
+    status = endpoint = None
+    if isinstance(exc, GitHubHTTPError):
+        status, endpoint = exc.status, exc.endpoint
+    elif isinstance(exc, httpx.RequestError):
+        with suppress(RuntimeError):  # an error raised without its request
+            endpoint = exc.request.url.path
+    return {"error": type(exc).__name__, "status": status, "endpoint": endpoint}
+
+
+def _described(cause: dict[str, Any]) -> str:
+    parts = [f"error {cause['error']}"]
+    if cause["status"] is not None:
+        parts.append(f"HTTP {cause['status']}")
+    if cause["endpoint"] is not None:
+        parts.append(f"endpoint {cause['endpoint']}")
+    return ", ".join(parts)
+
+
+def _failing_streak(
+    previous: GitHubResource | None, cause: dict[str, Any], now: str
+) -> dict[str, Any]:
+    """The failure record of a row after another failed read: the streak keeps its start."""
+    standing = recorded_failure(previous)
+    since = standing["since"] if standing is not None else now
+    return {"since": since, "last_seen": now, **cause}
 
 
 class _KodusReviewBudgetExhausted(Exception):
@@ -182,6 +218,8 @@ class GitHubDetailPoller:
         # The cause each resource's unreadable result last had, so a standing cause logs once.
         # An entry goes only when that resource is read again and comes back clean (or fails).
         self._unreadable: dict[tuple[str, str], str] = {}
+        # (resource, scope) -> (when its failing streak began, when that was last logged)
+        self._failing_logged: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._junit_offset = 0
         # (PR, head asked about) -> (when its last read began, that read)
         self._open_pull_reads: dict[
@@ -991,9 +1029,13 @@ class GitHubDetailPoller:
                 comments, watermark = await fetch(self.api, client, token, position, numbers)
             except GitHubRateLimited:
                 raise
-            except _READ_ERRORS:
+            except _READ_ERRORS as exc:
+                cause = _cause(exc)
                 log.warning(
-                    "GitHub issue comment refresh failed", extra={"project": self.ledger.project_id}
+                    "GitHub issue comment refresh failed: resource %s, %s",
+                    resource,
+                    _described(cause),
+                    extra={"project": self.ledger.project_id, "resource": resource, **cause},
                 )
                 continue
             await self.ledger.run(
@@ -1039,8 +1081,13 @@ class GitHubDetailPoller:
                 )
             except GitHubRateLimited:
                 raise
-            except _READ_ERRORS:
-                log.warning("GitHub ask comment history refresh failed", extra={"issue": number})
+            except _READ_ERRORS as exc:
+                cause = _cause(exc)
+                log.warning(
+                    "GitHub ask comment history refresh failed: %s",
+                    _described(cause),
+                    extra={"project": self.ledger.project_id, "issue": number, **cause},
+                )
                 continue
             # Merge the records into the existing comment projection before marking this
             # particular issue version covered. The writer sees the facts and proof together.
@@ -1065,21 +1112,32 @@ class GitHubDetailPoller:
         retry_issues: tuple[int, ...] = (),
         pull: PullRequest | None = None,
         refused: dict[str, Any] | None = None,
-    ) -> None:
-        """Mark the resource incomplete; a read that did not refuse drops any recorded refusal."""
+        failed: dict[str, Any] | None = None,
+    ) -> str | None:
+        """Mark the resource incomplete; a read that did not refuse drops any recorded refusal.
 
-        async def write(uow: UnitOfWork) -> None:
+        ``failed`` is the cause of a read that failed: it extends the row's failing streak, and
+        when that streak began is returned (None when nothing was written). A refusal ends the
+        streak. Anything else, such as a rate limit, says nothing about it and leaves it.
+        """
+
+        async def write(uow: UnitOfWork) -> str | None:
             repository = self.api.repository
             if pull is not None and not await _pull_revision_current(uow, pull):
-                return
+                return None
             attributes: dict[str, Any] = (
                 {ISSUE_PAGINATION_VERIFIED: False} if resource == ISSUE_TREE else {}
             )
             previous = await uow.github_resource(repository, resource, scope)
+            now = format_time(self.clock.now())
             if refused is not None:
                 attributes[REFUSED] = refused
+                if previous is not None and previous.attributes.get(FAILING) is not None:
+                    attributes[FAILING] = None
             elif previous is not None and previous.attributes.get(REFUSED) is not None:
                 attributes[REFUSED] = None
+            if failed is not None:
+                attributes[FAILING] = _failing_streak(previous, failed, now)
             if previous is not None and previous.attributes.get(UNREADABLE) is not None:
                 attributes[UNREADABLE] = None
             if retry_issues:
@@ -1093,11 +1151,45 @@ class GitHubDetailPoller:
                 resource,
                 scope,
                 GitHubResource((), complete=False, attributes=attributes),
-                format_time(self.clock.now()),
+                now,
                 pulls=pulls,
             )
+            return attributes[FAILING]["since"] if failed is not None else None
 
-        await self.ledger.run("system", write)
+        return await self.ledger.run("system", write)
+
+    def _log_failure(
+        self, resource: str, scope: str, cause: dict[str, Any], since: str | None
+    ) -> None:
+        """Say a read failed, and say it again at a bounded rate while the streak lasts."""
+        key = (resource, scope)
+        now = self.clock.now()
+        since = since or format_time(now)  # no row was written: this failure stands alone
+        logged = self._failing_logged.get(key)
+        # A Kodus review that is only not ready reads the same way, and every open PR waits for
+        # one: that is said once, as before. A transport or HTTP failure of it repeats.
+        pending = resource == KODUS_REVIEW and cause["error"] == GitHubUnavailable.__name__
+        if (
+            logged is not None
+            and logged[0] == since
+            and (pending or now - logged[1] < FAILING_REPORT_EVERY)
+        ):
+            return
+        self._failing_logged[key] = (since, now)
+        log.warning(
+            "GitHub projection refresh failed: resource %s, scope %s, %s, failing since %s",
+            resource,
+            scope or "-",
+            _described(cause),
+            since,
+            extra={
+                "project": self.ledger.project_id,
+                "resource": resource,
+                "scope": scope,
+                "since": since,
+                **cause,
+            },
+        )
 
     def _note_refusal(self, resource: str, status: int) -> bool:
         """Record the refusal and say whether it is new enough to log."""
@@ -1170,6 +1262,7 @@ class GitHubDetailPoller:
             raise
         except GitHubRefused as exc:
             self._unreadable.pop((resource, scope), None)
+            self._failing_logged.pop((resource, scope), None)
             self._log_refusal(resource, exc)
             # Rewrite a standing refusal too, so the row's as_of shows it is still observed.
             await self._mark_incomplete(
@@ -1180,32 +1273,21 @@ class GitHubDetailPoller:
                 refused={"status": exc.status, "endpoint": exc.endpoint},
             )
             return None
-        except _READ_ERRORS:
+        except _READ_ERRORS as exc:
             self._unreadable.pop((resource, scope), None)
-            was_marked = previous is not None and (
-                previous.attributes.get(REFUSED) is not None
-                or previous.attributes.get(UNREADABLE) is not None
-            )
-            if previous is None or previous.complete or was_marked:
-                log.warning(
-                    "GitHub projection refresh failed",
-                    extra={"project": self.ledger.project_id, "resource": resource},
-                )
-            if (
-                resource in (ISSUE_TREE, KODUS_REVIEW)
-                or previous is None
-                or previous.complete
-                or was_marked
-            ):
-                await self._mark_incomplete(resource, scope, pulls, pull=pull)
+            cause = _cause(exc)
+            # Every failing cycle stamps the row, so it shows the failure is still observed.
+            since = await self._mark_incomplete(resource, scope, pulls, pull=pull, failed=cause)
+            self._log_failure(resource, scope, cause, since)
             return None
 
+        self._failing_logged.pop((resource, scope), None)
         if not result.complete and previous is not None:
             # An incomplete result merges into the row; a read that got through drops a stale
             # refusal or unreadable cause unless it carries its own.
             stale = {
                 name: None
-                for name in (REFUSED, UNREADABLE)
+                for name in (REFUSED, UNREADABLE, FAILING)
                 if name not in result.attributes and previous.attributes.get(name) is not None
             }
             if stale:
@@ -1215,6 +1297,7 @@ class GitHubDetailPoller:
             self._unreadable.pop((resource, scope), None)
 
         statuses = None
+        statuses_failure: dict[str, Any] | None = None
         if read_statuses is not None:
             try:
                 statuses = await read_statuses()
@@ -1228,24 +1311,13 @@ class GitHubDetailPoller:
                     complete=False,
                     attributes={REFUSED: {"status": exc.status, "endpoint": exc.endpoint}},
                 )
-            except _READ_ERRORS:
-                prior_statuses = await self.ledger.github_resource(
-                    repository, COMMIT_STATUSES, scope
-                )
-                was_refused = (
-                    prior_statuses is not None
-                    and prior_statuses.attributes.get(REFUSED) is not None
-                )
-                statuses = GitHubResource(
-                    (), complete=False, attributes={REFUSED: None} if was_refused else {}
-                )
-                if prior_statuses is None or prior_statuses.complete or was_refused:
-                    log.warning(
-                        "GitHub projection refresh failed",
-                        extra={"project": self.ledger.project_id, "resource": COMMIT_STATUSES},
-                    )
+            except _READ_ERRORS as exc:
+                statuses_failure = _cause(exc)
+                statuses = GitHubResource((), complete=False)
+        statuses_since: str | None = None
 
         async def write(uow: UnitOfWork) -> bool:
+            nonlocal statuses_since
             if (
                 resource == ISSUE_TREE
                 and await uow.github_resource(repository, resource, scope) != previous
@@ -1272,15 +1344,22 @@ class GitHubDetailPoller:
                 # only the Check Runs read succeeded.
                 checks = await uow.github_resource(repository, CHECKS, scope)
                 assert checks is not None
+                prior = await uow.github_resource(repository, COMMIT_STATUSES, scope)
+                attributes = {**statuses.attributes, "checks_generation": checks.generation}
+                if statuses_failure is not None:
+                    streak = _failing_streak(prior, statuses_failure, as_of)
+                    attributes[FAILING] = streak
+                    statuses_since = streak["since"]
+                    if prior is not None and prior.attributes.get(REFUSED) is not None:
+                        attributes[REFUSED] = None
+                elif not statuses.complete and recorded_failure(prior) is not None:
+                    attributes[FAILING] = None
                 await apply_resource(
                     uow,
                     repository,
                     COMMIT_STATUSES,
                     scope,
-                    replace(
-                        statuses,
-                        attributes={**statuses.attributes, "checks_generation": checks.generation},
-                    ),
+                    replace(statuses, attributes=attributes),
                     as_of,
                 )
             if resource == CHECKS:
@@ -1292,9 +1371,14 @@ class GitHubDetailPoller:
                 )
             return True
 
-        if await self.ledger.run("system", write) and cause is not None:
+        written = await self.ledger.run("system", write)
+        if written and cause is not None:
             # Say it only once the row that carries the cause is written.
             self._log_unreadable(resource, scope, cause)
+        if statuses_failure is not None:
+            self._log_failure(COMMIT_STATUSES, scope, statuses_failure, statuses_since)
+        elif statuses is not None:
+            self._failing_logged.pop((COMMIT_STATUSES, scope), None)
         return result
 
     async def issue_tree(self) -> tuple[dict[str, Any], ...]:

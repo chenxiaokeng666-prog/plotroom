@@ -77,6 +77,12 @@ failed first, with its failing step and test ids. `ci_log(job)` pages through th
 Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
 step; every page also gives `step_offset` and `failure_offset` to page from there.
 
+*Canceled runs of main:* a canceled run of main's tip with a failed job that is not a proven flake
+opens a `main_red` item, as a failed run does; canceled runs of older commits do not. When the
+tip's run was canceled with no such job and nothing else judged the tip, a `main_unverified` item
+names the run to rerun, and main is not reported green from an older commit
+([how main is judged](features.md#local-merge-readiness)).
+
 *How much of a job log is kept:* at most 256 KiB, read from one download. A log that fits is kept
 whole. A longer one keeps its last lines and, when the failing step's first failure-looking line
 (a test runner's own mark of a failed test, else the first line with an error word that does not

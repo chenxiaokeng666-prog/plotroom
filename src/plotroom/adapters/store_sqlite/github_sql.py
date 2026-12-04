@@ -24,7 +24,17 @@ from plotroom.core.github import (
     PullBackfill,
     PullRequest,
 )
-from plotroom.core.github_projection import LABELS, GitHubRecord, GitHubResource, refusal_reason
+from plotroom.core.github_projection import (
+    LABELS,
+    MAIN,
+    MAIN_CI,
+    GitHubRecord,
+    GitHubResource,
+    main_failure_reason,
+    recorded_failure,
+    refusal_reason,
+    standing_failure_since,
+)
 from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.log_retention import KeptLog
 from plotroom.core.main_red import JOB_LOGS
@@ -227,6 +237,38 @@ UNREADABLE = text("""
 """)
 
 
+# The default branch's two rows, while their read has failed.
+FAILING_MAIN = text("""
+    SELECT resource, attributes FROM github_resources
+    WHERE repository = :repository AND resource IN (:main, :main_ci) AND scope = ''
+      AND NOT complete
+    ORDER BY resource
+""")
+
+
+async def _failing_main(
+    connection: AsyncConnection, repository: str, failed_since: str | None
+) -> tuple[dict[str, Any], ...]:
+    """The failing reads of the default branch that failed at or after ``failed_since``.
+
+    The cutoff is on the failure's own ``last_seen``: a rate-limited poll stamps the row without
+    the read having failed again.
+    """
+    rows = await connection.execute(
+        FAILING_MAIN, {"repository": repository, "main": MAIN, "main_ci": MAIN_CI}
+    )
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        resource = GitHubResource((), complete=False, attributes=json.loads(row.attributes))
+        failing = recorded_failure(resource)
+        if failing is None or (failed_since is not None and failing["last_seen"] < failed_since):
+            continue
+        if (since := standing_failure_since(resource)) is not None:
+            reason = main_failure_reason(row.resource, since)
+            entries.append({"resource": row.resource, "since": since, "reason": reason})
+    return tuple(entries)
+
+
 async def summary(
     connection: AsyncConnection, repository: str, refusals_since: str | None = None
 ) -> GitHubSummary:
@@ -251,6 +293,7 @@ async def summary(
         cursor.as_of if cursor is not None else None,
         unreadable,
         PullBackfill.decode(marker.watermark) if marker is not None else None,
+        failing=await _failing_main(connection, repository, refusals_since),
     )
 
 

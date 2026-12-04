@@ -64,16 +64,20 @@ class GitHubUnavailable(Exception):
     """A provider error with a message safe to expose to the project."""
 
 
-class GitHubRefused(GitHubUnavailable):
-    """GitHub answered 401 or 403 (not a rate limit) to a read."""
+class GitHubHTTPError(GitHubUnavailable):
+    """GitHub answered a read with an HTTP error. ``endpoint`` is the URL path, with no query."""
 
-    def __init__(self, status: int, endpoint: str) -> None:
-        super().__init__(f"GitHub read returned HTTP {status}")
+    def __init__(self, status: int, endpoint: str, message: str | None = None) -> None:
+        super().__init__(message or f"GitHub read returned HTTP {status}")
         self.status = status
         self.endpoint = endpoint
 
 
-class GitHubServerError(GitHubUnavailable):
+class GitHubRefused(GitHubHTTPError):
+    """GitHub answered 401 or 403 (not a rate limit) to a read."""
+
+
+class GitHubServerError(GitHubHTTPError):
     """GitHub answered 5xx to a read: an outage, which says nothing about the resource."""
 
 

@@ -76,6 +76,10 @@ def job(identifier: int, conclusion: str) -> dict[str, Any]:
     }
 
 
+def unverified(identifier: int) -> str:
+    return f"the tip has no completed CI verdict (run {identifier} canceled, {MAIN_SHA[:8]})"
+
+
 @pytest.mark.parametrize(
     ("history", "proven", "expected"),
     [
@@ -105,7 +109,7 @@ def job(identifier: int, conclusion: str) -> dict[str, Any]:
                 record(3, "success", sha=OTHER_SHA),
             ),
             (),
-            ("green", "success " + OTHER_SHA[:8]),
+            ("none", unverified(6)),
         ),
         ((record(4, "failure"),), (), ("none", "no completed CI run with a verdict")),
         (
@@ -126,7 +130,84 @@ def job(identifier: int, conclusion: str) -> dict[str, Any]:
         (
             (*(record(number, "cancelled") for number in range(31, 1, -1)), record(1, "success")),
             (),
+            ("none", unverified(31)),
+        ),
+        (
+            (
+                *(record(number, "cancelled", sha=OTHER_SHA) for number in range(31, 1, -1)),
+                record(1, "success"),
+            ),
+            (),
             ("none", "no completed CI run with a verdict"),
+        ),
+        # A canceled run of the tip counts its failed jobs, cut off or not.
+        (
+            (record(6, "cancelled", job(31, "failure")), record(3, "success", sha=OTHER_SHA)),
+            (),
+            ("red", "cancelled " + MAIN_SHA[:8]),
+        ),
+        (
+            (
+                record(6, "cancelled", job(31, "failure"), status(32, "still running", None)),
+                record(3, "success", sha=OTHER_SHA),
+            ),
+            (),
+            ("red", "cancelled " + MAIN_SHA[:8]),
+        ),
+        (
+            (record(6, "cancelled", job(31, "failure")), record(3, "success", sha=OTHER_SHA)),
+            ((MAIN_SHA, 31),),
+            ("none", unverified(6)),
+        ),
+        (
+            (record(6, "cancelled", jobs_complete=False), record(3, "success")),
+            (),
+            ("unreadable", f"the jobs of run 6 could not be read ({MAIN_SHA[:8]})"),
+        ),
+        # A tip with no completed verdict is not green from an older commit; red stays red.
+        (
+            (record(6, "cancelled"), record(3, "success", sha=OTHER_SHA)),
+            (),
+            ("none", unverified(6)),
+        ),
+        (
+            (record(6, "cancelled"), record(3, "failure", job(31, "failure"), sha=OTHER_SHA)),
+            (),
+            ("red", f"failure {OTHER_SHA[:8]}; {unverified(6)}"),
+        ),
+        (
+            (record(6, "cancelled"), record(3, "success")),
+            (),
+            ("green", "success " + MAIN_SHA[:8]),
+        ),
+        # Cancellations of older commits stay ignored, whatever their jobs say.
+        (
+            (record(6, "success"), record(5, "cancelled", job(31, "failure"), sha=OTHER_SHA)),
+            (),
+            ("green", "success " + MAIN_SHA[:8]),
+        ),
+        (
+            (
+                record(6, "cancelled", job(31, "failure"), sha=OTHER_SHA),
+                record(3, "success", sha=OTHER_SHA),
+            ),
+            (),
+            ("green", "success " + OTHER_SHA[:8]),
+        ),
+        # A tip run that finished some other way keeps its meaning; a skipped one says nothing.
+        (
+            (
+                record(7, "cancelled"),
+                record(6, "failure", job(31, "failure")),
+                record(3, "success", sha=OTHER_SHA),
+            ),
+            ((MAIN_SHA, 31),),
+            ("green", "success " + OTHER_SHA[:8]),
+        ),
+        (
+            (record(6, "skipped"), record(3, "success", sha=OTHER_SHA)),
+            (),
+            ("green", "success " + OTHER_SHA[:8]),
         ),
     ],
 )
@@ -142,6 +223,122 @@ def test_main_verdict_matches_clerk_window_and_complete_flake_evidence(
         BRANCH,
         MAIN_SHA,
     )
+
+
+@pytest.mark.parametrize(
+    ("history", "run_id"),
+    [
+        ((record(6, "cancelled"), record(3, "success", sha=OTHER_SHA)), 6),
+        ((record(6, "cancelled"), record(3, "startup_failure", sha=OTHER_SHA)), 6),
+        ((record(7, "cancelled"), record(6, "cancelled")), 7),
+        ((record(6, "cancelled"), record(3, "success")), None),
+        ((record(7, "cancelled"), record(6, "cancelled", job(31, "failure"))), None),
+        ((record(6, "success"),), None),
+    ],
+)
+def test_the_verdict_carries_the_tip_run_that_left_the_tip_unverified(
+    history: tuple[GitHubRecord, ...], run_id: int | None
+) -> None:
+    verdict = determine_main_verdict(
+        GateSnapshot(None, None, main_ci=main(*history)), POLICY, CHECKED_AT
+    )
+    carried = getattr(verdict, "unverified")  # noqa: B009
+    assert (None if carried is None else carried.fields["id"]) == run_id
+
+
+def test_a_cut_off_canceled_run_still_offers_its_failed_jobs_to_the_flake_rules() -> None:
+    cut = record(6, "cancelled", job(31, "failure"), status(32, "still running", None))
+    assert merge_gate.failed_main_jobs(cut) == (31,)
+    failed = record(6, "failure", job(31, "failure"), status(32, "still running", None))
+    assert merge_gate.failed_main_jobs(failed) is None
+
+
+async def test_jobs_are_read_for_a_canceled_tip_run_and_not_for_an_older_one() -> None:
+    calls: list[str] = []
+    running = True
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        calls.append(path)
+        if path == f"/actions/workflows/{WORKFLOW}/runs":
+            runs = [run(6, "cancelled"), run(5, "cancelled", OTHER_SHA), run(4, "success")]
+            return httpx.Response(200, json={"total_count": 3, "workflow_runs": runs})
+        assert path == "/actions/runs/6/attempts/1/jobs"
+        jobs = [status(61, "lint", "failure"), status(62, "test", None if running else "cancelled")]
+        return httpx.Response(200, json={"total_count": 2, "jobs": jobs})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+
+        async def read(previous: GitHubResource | None) -> tuple[GitHubResource, int]:
+            calls.clear()
+            observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, previous, main())
+            return observed, sum(path.endswith("/jobs") for path in calls)
+
+        first, jobs_read = await read(None)
+        assert jobs_read == 1
+        assert first.records[0].details["jobs_complete"] is True
+        verdict = determine_main_verdict(
+            GateSnapshot(None, None, main_ci=replace(first, as_of=NOW)), POLICY, CHECKED_AT
+        )
+        assert verdict.kind == "red"
+        running = False
+        second, jobs_read = await read(first)  # a job was unfinished: read again
+        assert jobs_read == 1
+        third, jobs_read = await read(second)  # every job finished: the kept list serves
+        assert jobs_read == 0
+        assert third == second
+
+
+@pytest.mark.parametrize("down", [False, True])
+async def test_a_job_list_that_stays_unfinished_is_not_read_every_poll(down: bool) -> None:
+    reads: list[int] = []
+    poll = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/actions/workflows/{WORKFLOW}/runs"):
+            return httpx.Response(
+                200, json={"total_count": 1, "workflow_runs": [run(6, "cancelled")]}
+            )
+        reads.append(poll)
+        if down and poll:
+            return httpx.Response(503)
+        jobs = [status(61, "lint", "failure"), status(62, "test", None)]
+        return httpx.Response(200, json={"total_count": 2, "jobs": jobs})
+
+    observed: GitHubResource | None = None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        for cycle in range(12):
+            poll = cycle
+            observed = await fetch_main_ci(api, client, "fixture", WORKFLOW, observed, main())
+            snapshot = GateSnapshot(None, None, main_ci=replace(observed, as_of=NOW))
+            assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "red"
+    # Read, read again at once, then every fifth poll.
+    assert reads == [0, 1, 6, 11]
+
+
+async def test_a_failed_reread_keeps_what_a_cut_off_run_had_already_failed() -> None:
+    down = False
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/actions/workflows/{WORKFLOW}/runs"):
+            return httpx.Response(
+                200, json={"total_count": 1, "workflow_runs": [run(6, "cancelled")]}
+            )
+        if down:
+            return httpx.Response(503)
+        jobs = [status(61, "lint", "failure"), status(62, "test", None)]
+        return httpx.Response(200, json={"total_count": 2, "jobs": jobs})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        first = await fetch_main_ci(api, client, "fixture", WORKFLOW, None, main())
+        down = True
+        second = await fetch_main_ci(api, client, "fixture", WORKFLOW, first, main())
+    assert second.records[0].fields == first.records[0].fields
+    snapshot = GateSnapshot(None, None, main_ci=replace(second, as_of=NOW))
+    assert determine_main_verdict(snapshot, POLICY, CHECKED_AT).kind == "red"
 
 
 @pytest.mark.parametrize(

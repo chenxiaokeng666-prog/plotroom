@@ -39,6 +39,9 @@ ISSUE_RELATION_RETRY = "relationship_retry"
 REFUSED = "refused"
 # Attribute of an incomplete pull comparison that GitHub served but could not be read to the end.
 UNREADABLE = "unreadable"
+# Attribute of an incomplete resource whose read failed without a refusal: ``since`` (when the
+# failing streak began), ``last_seen``, and the last error's class, HTTP status and URL path.
+FAILING = "failing"
 COMPARISON_CAUSES = {
     "files_cap": (
         "GitHub's compare lists at most 300 changed files and the PR's merge base is that far "
@@ -160,6 +163,41 @@ def recorded_unreadable(resource: GitHubResource | None) -> str | None:
         return None
     cause = resource.attributes.get(UNREADABLE)
     return cause if isinstance(cause, str) and cause in COMPARISON_CAUSES else None
+
+
+def recorded_failure(resource: GitHubResource | None) -> dict[str, Any] | None:
+    """Return the failing streak of an incomplete resource, if one is recorded."""
+    if resource is None or resource.complete:
+        return None
+    failing = resource.attributes.get(FAILING)
+    if isinstance(failing, dict):
+        recorded = cast("dict[str, Any]", failing)
+        if isinstance(recorded.get("since"), str) and isinstance(recorded.get("last_seen"), str):
+            return recorded
+    return None
+
+
+def standing_failure_since(resource: GitHubResource | None) -> str | None:
+    """When a read began failing, once it has failed again on a later cycle."""
+    failing = recorded_failure(resource)
+    if failing is None or failing["since"] == failing["last_seen"]:
+        return None
+    return failing["since"]
+
+
+# What each read of the default branch is. They fail and are reported apart.
+MAIN_READS = {
+    MAIN: "the default branch's run list, which the comparison waits on",
+    MAIN_CI: "the runs of the CI workflow, which judge main",
+}
+
+
+def main_failure_reason(resource: str, since: str) -> str:
+    """Say which read of the default branch keeps failing, and since when.
+
+    Nothing that changes from one failing cycle to the next: refusal reasons key events.
+    """
+    return f"the {resource} read ({MAIN_READS[resource]}) has failed since {since}"
 
 
 async def apply_resource(

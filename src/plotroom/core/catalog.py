@@ -75,6 +75,7 @@ from plotroom.core.main_red import (
     MAIN_RED_FIELDS,
     MAIN_RED_ITEM,
     MAIN_RED_REPORTED,
+    MAIN_UNVERIFIED_ITEM,
 )
 from plotroom.core.merge_controller import MERGE_EVENTS, MERGE_ITEMS
 from plotroom.core.merge_flakes import (
@@ -225,6 +226,7 @@ def build_catalog(
     events.register(EventKind(MAIN_RED_REPORTED, MAIN_RED_FIELDS, frozenset({"system"})))
     events.register(EventKind(MAIN_RED_CLEARED, MAIN_RED_CLEARED_FIELDS, frozenset({"system"})))
     catalog.register_item(MAIN_RED_ITEM)
+    catalog.register_item(MAIN_UNVERIFIED_ITEM)
     catalog.register_item(LANE_MERGE_UNROUTED_ITEM)
     catalog.register_item(
         ItemKind(

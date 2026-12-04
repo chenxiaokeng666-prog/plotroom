@@ -26,9 +26,11 @@ from plotroom.core.github_projection import (
     GitHubRecord,
     GitHubResource,
     checks_for_head,
+    main_failure_reason,
     recorded_refusal,
     recorded_unreadable,
     refusal_reason,
+    standing_failure_since,
     unresolved_threads,
 )
 from plotroom.core.kodus_review import KodusReviewPolicy, trusted_current_check
@@ -150,6 +152,8 @@ class MainVerdict:
     branch: str | None = None
     head_sha: str | None = None
     run: GitHubRecord | None = None  # the completed run that decided a green or red verdict
+    # The tip's canceled run, when the tip has no completed verdict of its own.
+    unverified: GitHubRecord | None = None
 
 
 def observation_time(value: str) -> datetime | None:
@@ -413,7 +417,10 @@ def _rule_review_threads(
 
 
 def failed_main_jobs(run: GitHubRecord) -> tuple[int | None, ...] | None:
-    """Return failed Check Runs IDs, retaining an unlinked job as an unmatched failure."""
+    """Return failed Check Runs IDs, retaining an unlinked job as an unmatched failure.
+
+    A canceled run can be cut off with jobs unfinished, which do not hide its failed ones.
+    """
     if run.details.get("jobs_complete") is not True:
         return None
     jobs = run.fields.get("jobs")
@@ -425,6 +432,8 @@ def failed_main_jobs(run: GitHubRecord) -> tuple[int | None, ...] | None:
             return None
         job = cast("dict[str, Any]", entry)
         conclusion = job.get("conclusion")
+        if job.get("status") != "completed" and run.fields.get("conclusion") == "cancelled":
+            continue
         if (
             job.get("status") != "completed"
             or not isinstance(conclusion, str)
@@ -513,7 +522,12 @@ async def load_gate_snapshot(
 def determine_main_verdict(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime
 ) -> MainVerdict:
-    """Read the newest usable run in the configured workflow's completed history."""
+    """Read the newest usable run in the configured workflow's completed history.
+
+    A canceled run counts only when it is the tip's: its failed jobs make main red. A tip whose
+    canceled run shows no failure, and that no other run judged, is not green on the strength of
+    an older commit.
+    """
     policy = widen_for_cycle(snapshot, policy, now)
     main = snapshot.main_ci
     if policy.ci_workflow is None:
@@ -525,10 +539,15 @@ def determine_main_verdict(
         or main.attributes.get("workflow") != policy.ci_workflow
         or not fresh(main.as_of, now, policy.max_age)
     ):
+        if (since := standing_failure_since(main)) is not None:
+            detail = f"{unreadable.detail}: {main_failure_reason(MAIN_CI, since)}"
+            return replace(unreadable, detail=detail)
         return unreadable
     branch, tip = main.attributes.get("branch"), main.attributes.get("head_sha")
     if not isinstance(branch, str) or not branch or not isinstance(tip, str) or not tip:
         return unreadable
+    canceled: GitHubRecord | None = None  # the tip's newest canceled run showing no failure
+    tip_judged = False  # another run of the tip failed, and every failure is a proven flake
     for run in main.records[:MAIN_CI_WINDOW]:
         head, conclusion = run.fields.get("head_sha"), run.fields.get("conclusion")
         identifier = run.fields.get("id")
@@ -544,23 +563,43 @@ def determine_main_verdict(
         ):
             return unreadable
         detail = f"{conclusion} {head[:8]}"
-        if conclusion in {"cancelled", "skipped"}:
+        if conclusion == "skipped" or (conclusion == "cancelled" and head != tip):
             continue
+        unverified = None if tip_judged or head == tip else canceled
         if conclusion == "success":
-            return MainVerdict("green", detail, branch, tip, run)
-        if conclusion == "startup_failure":
+            if unverified is None:
+                return MainVerdict("green", detail, branch, tip, run)
+            break
+        if conclusion != "startup_failure":
+            failures = failed_main_jobs(run)
+            if failures is None:
+                return MainVerdict(
+                    "unreadable",
+                    f"the jobs of run {identifier} could not be read ({head[:8]})",
+                    branch,
+                    tip,
+                )
+            if not any(
+                check is None or (head, check) not in snapshot.main_flakes for check in failures
+            ):
+                if head == tip:
+                    if conclusion == "cancelled":
+                        canceled = canceled or run
+                    elif failures:
+                        tip_judged = True
+                continue
+        if unverified is None:
             return MainVerdict("red", detail, branch, tip, run)
-        failures = failed_main_jobs(run)
-        if failures is None:
-            return MainVerdict(
-                "unreadable",
-                f"the jobs of run {identifier} could not be read ({head[:8]})",
-                branch,
-                tip,
-            )
-        if any(check is None or (head, check) not in snapshot.main_flakes for check in failures):
-            return MainVerdict("red", detail, branch, tip, run)
+        detail = f"{detail}; {_unverified_tip(unverified, tip)}"
+        return MainVerdict("red", detail, branch, tip, run, unverified)
+    if canceled is not None and not tip_judged:
+        detail = _unverified_tip(canceled, tip)
+        return MainVerdict("none", detail, branch, tip, unverified=canceled)
     return MainVerdict("none", "no completed CI run with a verdict", branch, tip)
+
+
+def _unverified_tip(run: GitHubRecord, tip: str) -> str:
+    return f"the tip has no completed CI verdict (run {run.fields['id']} canceled, {tip[:8]})"
 
 
 def _bound_pull_evidence(
@@ -624,11 +663,17 @@ def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> Gat
     if verdict.kind == "green":
         return None
     branch = verdict.branch or "main"
+    # These refusals come before the overlap rule's, so they also name a failing run list.
+    since = standing_failure_since(snapshot.main)
+    also = "" if since is None else f"; {main_failure_reason(MAIN, since)}"
     if verdict.kind == "red":
         if authorized_label(snapshot, policy, now, policy.fix_label) is not None:
             return None
-        return GateReason("main_red", f"{branch}'s latest CI verdict is red: {verdict.detail}", 5)
-    return GateReason("main_no_verdict", f"{branch} has no usable CI verdict: {verdict.detail}")
+        detail = f"{branch}'s latest CI verdict is red: {verdict.detail}{also}"
+        return GateReason("main_red", detail, 5)
+    return GateReason(
+        "main_no_verdict", f"{branch} has no usable CI verdict: {verdict.detail}{also}"
+    )
 
 
 STALE_CI = "stale_ci"
@@ -641,6 +686,10 @@ def _rule_overlap(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> 
     unreadable = GateReason(
         "overlap_unreadable", "could not compare the PR with the default branch"
     )
+    if (since := standing_failure_since(main)) is not None:
+        return GateReason(
+            "overlap_unreadable", f"{unreadable.detail}: {main_failure_reason(MAIN, since)}"
+        )
     if (
         pull is None
         or branch is None

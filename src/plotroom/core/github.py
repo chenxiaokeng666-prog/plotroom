@@ -158,6 +158,7 @@ class GitHubSummary:
     backfill: PullBackfill | None = None
     age_seconds: int | None = None  # how old ``as_of`` is when the board is read
     holding_until: str | None = None  # the poller is held under its rate-limit floor until then
+    failing: tuple[dict[str, Any], ...] = ()  # reads of the default branch that keep failing
 
 
 def valid_git_sha(value: object) -> bool:
