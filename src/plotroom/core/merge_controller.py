@@ -52,6 +52,8 @@ MERGE_EVENTS = {
         FieldSpec("exit_class", "int"),
         FieldSpec("as_of", "str", required=False),
         FieldSpec("as_of_is", "str", required=False),
+        FieldSpec("as_of_input", "str", required=False),
+        FieldSpec("inputs", "array", required=False),
         FieldSpec("supersedes_head_sha", "str", required=False),
     ),
     MERGE_OBSERVED: (
@@ -159,6 +161,8 @@ async def log_verdict(
     if verdict.as_of is not None:
         fields["as_of"] = verdict.as_of
         fields["as_of_is"] = verdict.as_of_is
+        fields["as_of_input"] = verdict.as_of_input
+        fields["inputs"] = [asdict(entry) for entry in verdict.inputs]
     revision = previous.seq if previous is not None else 0
     key = f"{pull.repository}#{pull.number}:{revision}"
     result = await uow.append(

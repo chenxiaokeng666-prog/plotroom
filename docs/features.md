@@ -101,8 +101,9 @@ tickets. The daemon preserves the last mirror when a source refresh fails.
 
 The orchestrator and clerk can call `merge_gate(pr)` for an advisory verdict
 with the checked PR head, the evidence watermark, and the first reason for a
-refusal. Its `as_of_is` names what the watermark measures: the oldest observation the verdict
-used. Configure the gate in the project's GitHub table.
+refusal. The watermark, `as_of`, is the oldest of the verdict's inputs and not the age of all of
+them: `as_of_input` names that input and `inputs` gives each one's own time
+([how old a verdict's evidence is](tools.md)). Configure the gate in the project's GitHub table.
 
 ```toml
 [projects.example.github]

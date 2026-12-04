@@ -119,9 +119,18 @@ class GateReason:
 
 # What GateVerdict.as_of measures.
 GATE_AS_OF_IS = (
-    "the oldest observation the verdict used: the pull request, the pull request list poll "
-    "and each piece of evidence the rules read"
+    "the oldest observation among the verdict's inputs, whether or not a rule evaluated it, "
+    "and not the age of the others: as_of_input names that input and inputs gives each "
+    "input's own observation time"
 )
+
+
+@dataclass(frozen=True)
+class GateInput:
+    """One input a verdict's ``as_of`` is taken over, and when it was observed."""
+
+    name: str
+    as_of: str
 
 
 @dataclass(frozen=True)
@@ -132,6 +141,8 @@ class GateVerdict:
     head_sha: str | None
     as_of: str | None
     as_of_is: str = GATE_AS_OF_IS
+    as_of_input: str | None = None
+    inputs: tuple[GateInput, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -825,6 +836,35 @@ def active_skip_label(snapshot: GateSnapshot, policy: GatePolicy, now: datetime)
     )
 
 
+def gate_inputs(snapshot: GateSnapshot, policy: GatePolicy) -> tuple[GateInput, ...]:
+    """The inputs a verdict's ``as_of`` is taken over, oldest first.
+
+    An input with no usable observation time is left out. Inputs observed at the same moment
+    keep the order below, so the verdict's ``as_of_input`` is the first of them.
+    """
+    observed = (
+        ("pull_request", snapshot.pull),
+        ("pull_list_poll", snapshot.pull_cursor),
+        ("checks", snapshot.checks),
+        ("commit_statuses", snapshot.commit_statuses),
+        ("review_threads", snapshot.threads),
+        ("main_ci", snapshot.main_ci),
+        ("labels", snapshot.labels),
+        ("main", snapshot.main),
+        ("comparison", snapshot.comparison),
+        ("pull_text", snapshot.pull_text),
+        ("kodus_review", snapshot.kodus_review if policy.kodus_review is not None else None),
+    )
+    timed = [
+        (timestamp, name)
+        for name, observation in observed
+        if observation is not None
+        if (timestamp := observation_time(observation.as_of)) is not None
+    ]
+    timed.sort(key=lambda entry: entry[0])
+    return tuple(GateInput(name, format_time(timestamp)) for timestamp, name in timed)
+
+
 def evaluate_gate(
     snapshot: GateSnapshot,
     policy: GatePolicy,
@@ -833,72 +873,66 @@ def evaluate_gate(
     expected_head_sha: str | None = None,
     expected_main_sha: str | None = None,
 ) -> GateVerdict:
-    """Return the first refusal in clerk order and the oldest included observation."""
+    """Return the first refusal in clerk order, with the inputs and the oldest of them."""
     policy = widen_for_cycle(snapshot, policy, now)
-    pull, cursor, checks = snapshot.pull, snapshot.pull_cursor, snapshot.checks
+    pull = snapshot.pull
     head = (pull.head_sha or None) if pull is not None else None
-    timestamps = (
-        timestamp
-        for observation in (
-            pull,
-            cursor,
-            checks,
-            snapshot.commit_statuses,
-            snapshot.threads,
-            snapshot.main_ci,
-            snapshot.labels,
-            snapshot.main,
-            snapshot.comparison,
-            snapshot.pull_text,
-            snapshot.kodus_review if policy.kodus_review is not None else None,
+    inputs = gate_inputs(snapshot, policy)
+    oldest = inputs[0] if inputs else None
+
+    def verdict(kind: VerdictKind, *reasons: GateReason) -> GateVerdict:
+        return GateVerdict(
+            kind,
+            reasons,
+            reasons[0].exit_class if reasons else 0,
+            head,
+            None if oldest is None else oldest.as_of,
+            as_of_input=None if oldest is None else oldest.name,
+            inputs=inputs,
         )
-        if observation is not None
-        if (timestamp := observation_time(observation.as_of)) is not None
-    )
-    watermark = min(timestamps, default=None)
-    as_of = None if watermark is None else format_time(watermark)
+
     if snapshot.freeze_reason is not None:
         reason = GateReason("deploy_window", snapshot.freeze_reason)
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if (reason := _projection_reason(snapshot, policy, now)) is not None:
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if expected_head_sha is not None and head != expected_head_sha:
         reason = GateReason("head_moved", "the pull request head moved")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if pull is not None and pull.draft:
         reason = GateReason("draft_pr", "the pull request is a draft")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if active_skip_label(snapshot, policy, now):
         reason = GateReason("skip_label", "the pull request has the skip label")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if expected_main_sha is not None and (
         determine_main_verdict(snapshot, policy, now).head_sha != expected_main_sha
     ):
         reason = GateReason("main_moved", "the default branch moved", 1)
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if snapshot.detail_capacity_exceeded:
         reason = GateReason(
             "detail_capacity_exceeded",
             f"more than {ACTIVE_PULL_DETAIL_BUDGET} open PRs exceed merge detail polling capacity",
         )
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     for rule in GATE_RULES:
         if (reason := rule(snapshot, policy, now)) is not None:
-            return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+            return verdict("REFUSE", reason)
     if policy.skip_label is not None and current_label_evidence(snapshot, policy, now) is None:
         reason = GateReason("skip_label_unreadable", "could not read the skip label")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if pull is not None and pull.draft is None:
         reason = GateReason("draft_unreadable", "could not read the pull request draft state")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if snapshot.ambiguous_lane:
         reason = GateReason("ambiguous_merge_lane", "multiple lanes match the pull request branch")
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if snapshot.earlier_pull is not None:
         reason = GateReason(
             "duplicate_lane_pr", f"PR #{snapshot.earlier_pull} is already open for this lane"
         )
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
+        return verdict("REFUSE", reason)
     if (reason := _rule_kodus_review(snapshot, policy, now)) is not None:
-        return GateVerdict("REFUSE", (reason,), reason.exit_class, head, as_of)
-    return GateVerdict("MERGE", (), 0, head, as_of)
+        return verdict("REFUSE", reason)
+    return verdict("MERGE")

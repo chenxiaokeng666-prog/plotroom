@@ -1,6 +1,7 @@
 """Persistence for the project GitHub projection."""
 
 import json
+from collections.abc import Collection
 from dataclasses import asdict
 from typing import Any
 
@@ -35,6 +36,8 @@ from plotroom.core.github_projection import (
     standing_failure_since,
 )
 from plotroom.core.lanes import Lane, with_projected_pr
+from plotroom.core.log_retention import KeptLog
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_lane import owning_lane
 from plotroom.core.pulls import PullListing
 
@@ -401,6 +404,86 @@ async def save_github_resource(
             "generation": result.generation,
             "as_of": result.as_of,
         },
+    )
+
+
+PULLS_AT_HEADS = text("""
+    SELECT * FROM github_pull_requests
+    WHERE repository = :repository AND head_sha IN (SELECT value FROM json_each(:heads))
+""")
+LAST_JOB_LOG = text("""
+    SELECT scope FROM github_resources
+    WHERE repository = :repository AND resource = :resource
+    ORDER BY scope DESC
+    LIMIT 1
+""")
+# The primary key's range gives the page; the log's text stays in SQLite.
+KEPT_JOB_LOGS = text("""
+    SELECT scope, as_of, json_extract(attributes, '$.pull_head_sha') AS pull_head,
+      json_extract(attributes, '$.run') AS run
+    FROM github_resources
+    WHERE repository = :repository AND resource = :resource
+      AND scope > :after AND scope <= :until
+    ORDER BY scope
+    LIMIT :limit
+""")
+MARK_JOB_LOG = text("""
+    UPDATE github_resources SET as_of = :as_of
+    WHERE repository = :repository AND resource = :resource AND scope = :scope
+""")
+DELETE_JOB_LOG = text("""
+    DELETE FROM github_resources
+    WHERE repository = :repository AND resource = :resource AND scope = :scope
+""")
+
+
+async def pulls_at_heads(
+    connection: AsyncConnection, repository: str, heads: Collection[str]
+) -> tuple[PullRequest, ...]:
+    rows = await connection.execute(
+        PULLS_AT_HEADS, {"repository": repository, "heads": json.dumps(sorted(heads))}
+    )
+    return tuple(pull_from_row(row) for row in rows)
+
+
+async def last_job_log(connection: AsyncConnection, repository: str) -> str:
+    rows = await connection.execute(LAST_JOB_LOG, {"repository": repository, "resource": JOB_LOGS})
+    return rows.scalar_one_or_none() or ""
+
+
+async def kept_job_logs(
+    connection: AsyncConnection, repository: str, after: str, until: str, limit: int
+) -> tuple[KeptLog, ...]:
+    rows = await connection.execute(
+        KEPT_JOB_LOGS,
+        {
+            "repository": repository,
+            "resource": JOB_LOGS,
+            "after": after,
+            "until": until,
+            "limit": limit,
+        },
+    )
+    return tuple(KeptLog(row.scope, row.pull_head, row.run, row.as_of) for row in rows)
+
+
+async def mark_job_log(
+    connection: AsyncConnection, repository: str, scope: str, unreachable_since: str
+) -> None:
+    await connection.execute(
+        MARK_JOB_LOG,
+        {
+            "repository": repository,
+            "resource": JOB_LOGS,
+            "scope": scope,
+            "as_of": unreachable_since,
+        },
+    )
+
+
+async def delete_job_log(connection: AsyncConnection, repository: str, scope: str) -> None:
+    await connection.execute(
+        DELETE_JOB_LOG, {"repository": repository, "resource": JOB_LOGS, "scope": scope}
     )
 
 
