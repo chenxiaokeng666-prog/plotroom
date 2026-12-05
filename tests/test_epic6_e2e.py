@@ -133,7 +133,9 @@ async def test_merged_ready_checklist_guards_archive_and_proposes_it_when_empty(
             "pr": 1,
             "head_sha": f"{1:040x}",
             "state": "pending",
-            "steps": [{**step, "completion_ref": None} for step in steps],
+            "steps": [
+                {"id": index, **step, "completion_ref": None} for index, step in enumerate(steps, 1)
+            ],
         }
         await observe_pull(ledger, 1, "merged")
         active = await call("snapshot", lane=lane)

@@ -61,6 +61,7 @@ TOOL_NAMES = {
     "wait",
     "lane_start",
     "lane_update",
+    "lane_branch",
     "lane_ready",
     "lane_archive",
     "checklist_done",
@@ -98,6 +99,7 @@ WRITER_TOOLS = {
     "release",
     "lane_start",
     "lane_update",
+    "lane_branch",
     "lane_ready",
     "lane_archive",
     "checklist_done",
@@ -610,6 +612,12 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert payload["ok"], payload
                 called.add(name)
         await call("lane_update", lane="lane", waiting_on="orchestrator")
+        waiting = await call("next", kind="lane_waiting")
+        assert [row["kind"] for row in waiting["items"]] == ["lane_waiting"]
+        await call("next", kind="core.flake_candidate", error="invalid")
+        await call("next", kind="lane_waiting", item="fixture", error="invalid")
+        await call("search", text="needle", kinds=["flake_candidate"], error="invalid")
+        await call("lane_branch", lane="lane", branch="demo-2", error="conflict")  # no pattern
         item = (await call("next"))["items"][0]
         assert (await call("wait", cursor=0, timeout=0))["item"] == item
         assert (await call("ack", item=item["id"]))["state"] == "snoozed"
@@ -630,7 +638,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         checklist = await call("checklist_import", lane="lane", rows=rows, error=local_only)
         imported = await call("clerk_import", triggers=[], pulls=[], skips=[], error=local_only)
         if transport == "stdio":
-            assert checklist["steps"] == [{**rows[0], "completion_ref": None}]
+            assert checklist["steps"] == [{"id": 1, **rows[0], "completion_ref": None}]
             assert imported == {"triggers": {}, "lanes": {}, "items": {}}
         assert (await call("claim", lane="lane", globs=["src/**"], reason="fixture"))["changed"]
         assert (await call("claims", lane="lane"))["claims"][0]["reason"] == "fixture"
@@ -809,6 +817,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 "work_items": [],
             },
             "lane_update": {"lane": "fixture", "waiting_on": None},
+            "lane_branch": {"lane": "fixture", "branch": "fixture-2"},
             "lane_ready": {"lane": "fixture", "pr": 1, "head_sha": "a" * 40},
             "lane_archive": {"lane": "fixture"},
             "checklist_done": {"lane": "fixture", "step": "fixture"},

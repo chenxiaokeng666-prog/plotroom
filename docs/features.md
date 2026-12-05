@@ -176,7 +176,9 @@ still waives a red verdict and the wait for a run that is already in progress.
 An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label
 stay out of the live queue. Each lane can set a case-sensitive `branch_pattern`
-with `lane_start`. The exact lane branch is the default.
+with `lane_start`. The exact lane branch is the default. `lane_ready` on a pull request whose branch
+matches the pattern binds the lane to that branch, and the orchestrator can rebind it with
+`lane_branch` ([running](running.md#share-one-worker-token-between-lane-sessions)).
 
 The live controller logs verdict changes and creates a `merge_ready` item
 for the clerk, or for the orchestrator when the project has no clerk token.
@@ -290,11 +292,30 @@ The report limits are 1 MiB compressed, 4 MiB uncompressed and 5,000 testcases.
 At most 300 testcases may have failures or errors, matching the limit for
 structured check annotations.
 Plotroom reads a check's own job and only that job's attempt, however often the run was re-run.
-Each read in a lookup has its own time bound, and the lookups of one poll share an 8-second budget.
-Once a check's job is verified in a finished attempt, the check keeps it, and the job and its
-attempt's list are not read again: a lookup that the budget cuts off after that point picks up at
-the artifact on a later poll. Other checks listed in the same finished attempt take their jobs from
-that list without a request, unless their own read was refused.
+
+*How lookups are budgeted.* Each read in a lookup has its own time bound (an attempt's job list
+gets two, since a late attempt of a much re-run workflow lists its jobs in about six seconds), and
+the lookups of one poll share an 8-second budget and 8 lookups that read GitHub. A lookup spends one
+of the 8 at its first request; one answered from what the poll or an earlier poll already read
+spends none. A completed run's artifacts are listed once a poll (up to 300), and a completed run
+whose artifacts include no `plotroom-junit-<run-id>-` report answers for every check of the run at
+once: each ends at `no_report`, with no read of its job. In a run that holds a report, a check's
+own job is read (about 0.6 seconds), and a failed job's attempt is listed, which also gives the poll
+the job's place among the attempt's other failures (one flake candidate per execution, roll-ups). A
+passed job's attempt is listed only when an artifact has its job's name, since the list only proves
+the name unique. A failed check in a run with no report gets no job evidence, so a failed job that
+Actions carried into a later attempt opens a candidate for each attempt, and a roll-up of it is not
+told from its dependencies, as when its job cannot be read.
+
+*What is kept across polls.* The detail poller keeps, until the daemon stops, each finished
+attempt's job list (up to 64) and each completed job's own read (up to 4,096): no later read can
+change them, so neither is read again. Once a check's job is verified in a finished attempt, the
+check keeps it in its row as well. A lookup the budget cuts off after any of these reads picks up
+from them on a later poll and waits as `retry_deferred`; one that had the whole poll and kept
+nothing new is a failure, so a read that never fits does not wait in silence. Other checks listed
+in the same finished attempt take their jobs from that list without a request, unless their own
+read was refused. When the budget cuts off or leaves lookups for a later poll, the poll logs the two
+counts in one line, never a line a check.
 An artifact that has expired, is over these limits or is not a valid report is not read again.
 Neither is a check that is not an Actions job, or whose job name is not unique in its attempt.
 Such a check keeps its annotations. Its JUnit state is recorded as `unreadable` with the cause,
@@ -321,10 +342,19 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   later are not added to it. A candidate opened while a read is open proves nothing about main.
   When Actions carries a failed job into another attempt of the same run, matching job name,
   start, completion, and runner identify one execution even if GitHub assigns new check IDs.
-  A roll-up identified by a failed step such as `Check matrix results` opens no candidate
-  when it reports only the runner's exit status and every possible failed predecessor in the
-  same attempt has a candidate. If the failed step is unavailable, Plotroom can use a
-  recognizable job name such as `CI checks`.
+  A roll-up job opens no candidate when it reports only the runner's exit status and every
+  possible failed predecessor in the same attempt has a candidate. Plotroom recognizes a
+  roll-up by its steps: its failed step is `Check job results`, `Check matrix results` or
+  `Check CI results`, or it ran exactly one step of its own, whatever its name, and that step
+  failed. The steps GitHub adds do not count: `Set up job`, `Complete job`, container setup and
+  stop, and an action's `Pre ...` and `Post ...` steps. When the steps do not settle it, because
+  none is known or the job ran several steps of its own, a job named `CI checks`, `roll-up` or
+  `rollup` (the last part of the check name) is a roll-up, and any other job is not. So a job
+  that checks out code and runs tests or a build keeps its own candidate unless it has one of
+  those names. A failed step that GitHub adds, such as `Set up job`, is never hidden by the
+  job's name. A job of one step that starts after another failed job finished is taken for a
+  roll-up of it. There is no setting for other roll-up names: name a roll-up job `CI checks`,
+  or give it one step. Failed jobs that a 0.4.4 poll already stored keep that version's reading.
   Plotroom uses job metadata from its existing reads. When the metadata is missing or the
   aggregate cannot be identified, ordinary candidate rules apply.
 - **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a
@@ -344,8 +374,12 @@ code, a lost runner, a timeout), so the check-level candidate still opens; name 
 refuses without a title in `ignore_checks`. On each tick, open candidates that these rules or the
 current `ignore_checks` would not open are closed.
 
-A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. A failed
-lookup keeps the annotations already read, and the daemon logs why once per standing cause. When a
+A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. When it
+leaves the poll with reads still open, each such check gets the final state `unreadable` with the
+cause "not read: the merged PR left the poll after 30 passes with this read open", which proves
+nothing, and the daemon logs once that the PR left with checks unread. A head that an open PR still
+has is left as it is: that PR's poll goes on reading it. A failed lookup keeps the annotations
+already read, and the daemon logs why once per standing cause. When a
 rerun on the default branch passes, the attempt before it is read, so a failure that no poll saw
 still reaches these rules.
 
@@ -436,7 +470,8 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its
 current head SHA before `lane_ready` can attach one. When the projection holds another head for the
 PR, or has no row for it yet, `lane_ready` reads the PR from GitHub in the same call. If that fresh
-read shows the PR open, from the repository itself, on the lane's branch and at the head you gave,
+read shows the PR open, from the repository itself, on the lane's branch (or one its
+`branch_pattern` matches) and at the head you gave,
 Plotroom records the row and accepts the call, so a new push or a new PR needs no wait. If a poll
 changed the row while GitHub was read, the poll's row stands. A row the
 read adds is kept only if the call is accepted. Before the first pull request list poll has
@@ -477,7 +512,33 @@ without an item. A PR closed at the same head invalidates the
 checklist without an item.
 
 The owning worker or orchestrator can call `checklist_done` with the lane and
-step name. An optional `ref` records completion evidence. If omitted, the
+one step: `step_id`, the id `snapshot(lane=...)` and the lane that `lane_ready` returns list for
+it, or `step`, its exact text. A step's id is its position in the declared checklist, starting at
+1, so it does not depend on the wording: a checklist declared again with new wording keeps the ids
+of steps in the same place. A declaration that inserts, removes or reorders steps numbers them
+again, so read the ids after the last `lane_ready`; the result of `checklist_done` names the step
+it closed. Pass one of the two, never both:
+
+```json
+{"lane": "lane-12", "step_id": 2, "ref": "https://example.org/run/7"}
+```
+
+A close that names no step is refused, and the error lists the open steps with their ids and text.
+
+Steps can close once the PR has merged. A close that arrives after the merge but before the poll
+has seen it does not wait for the poll: Plotroom reads the PR from GitHub, and when GitHub
+reports it merged at the checklist's head, it projects the merge as the poll would, activates the
+checklist and closes the step in the same call. The result then carries
+`"merge": "confirmed_live"`. When GitHub reports the PR open or closed without a merge, the close
+is refused and says so. When GitHub cannot answer (an error, the rate-limit floor, or a repeat
+within 10 seconds of a read of the same PR and head), the close is refused, says the merge could
+not be confirmed, and changes nothing; retry after a poll. A PR merged at another head is not
+confirmed live: the next poll decides, as it would have, carrying the checklist to an
+update-behind merge's head and activating it, or dropping it for any other head. A step or `ref`
+the checklist does not have is refused before GitHub is read. The read counts toward the poll
+log's on-demand spend as `read_pull_head`.
+
+An optional `ref` records completion evidence. If omitted, the
 tool uses the declared ref. Open active steps block `lane_archive`. The last
 completion opens one archive proposal and emits a `core.checklist_empty` event.
 An orchestrator's `checklist_empty` predicate also matches a current active

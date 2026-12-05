@@ -261,6 +261,9 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
   [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
 - **`plotroom watch --existing-local --token-id TOKEN_ID`** waits for the next board change you can
   see and prints it. It's a way for a session to sleep until there is something to do.
+- **`plotroom gate PR --head SHA --token-id TOKEN_ID`** reads the merge gate's verdict for that
+  head once, prints it as JSON and exits 0 for `MERGE`, 3 for `REFUSE` and 1 when the call fails,
+  for a merge script that wants the gate's advice ([what Plotroom does](docs/tools.md)).
 - **`watcher_not_running`** is an item for the orchestrator when nobody is waiting (`wait`, or
   `plotroom watch`, which calls it) for a role the project expects to be watched. By default
   those roles are `orchestrator` and `clerk`. `watch` exits after it prints a change, so run it in

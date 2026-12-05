@@ -622,10 +622,12 @@ class SqliteStore:
         async with self._engine.connect() as connection:
             return await github_sql.fetch_retry(connection, repository, resource)
 
-    async def read_next(self, role: str, offset: int, limit: int) -> tuple[int, list[Item]]:
+    async def read_next(
+        self, role: str, offset: int, limit: int, kind: str | None = None
+    ) -> tuple[int, list[Item]]:
         async with self._engine.connect() as connection:
             cursor = int((await connection.execute(HEAD_SEQ)).scalar_one())
-            return cursor, await open_items(connection, role, offset=offset, limit=limit)
+            return cursor, await open_items(connection, role, offset=offset, limit=limit, kind=kind)
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:
         async with self._engine.connect() as connection:

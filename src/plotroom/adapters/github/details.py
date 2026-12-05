@@ -43,6 +43,7 @@ from plotroom.adapters.github.issue_details import (
     fetch_issues,
 )
 from plotroom.adapters.github.job_logs import fetch_job_log
+from plotroom.adapters.github.junit import JUnitCache
 from plotroom.adapters.github.kodus_review import fetch_kodus_review
 from plotroom.adapters.github.pr_details import (
     fetch_files,
@@ -199,7 +200,72 @@ async def _held_merged_mark(
     ):
         return watermark
     used = int(prior.watermark.rsplit(":", 1)[1]) if prior is not None and held else 0
-    return watermark if used >= MAX_JUNIT_WAITS else f"{JUNIT_WAIT}{used + 1}"
+    if used < MAX_JUNIT_WAITS:
+        return f"{JUNIT_WAIT}{used + 1}"
+    await _leave_unread(uow, pull, checks)
+    return watermark
+
+
+UNREAD_CAUSE = "not read: the merged PR left the poll after {passes} passes with this read open"
+
+
+async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResource) -> None:
+    """A merged PR leaves the poll with JUnit reads still open: give each such check a final
+    state that proves nothing, with a cause that says it was not read, and say so once.
+
+    A head that another PR still reads, open or merged and within its own passes, is left as
+    it is: that PR's poll goes on reading it.
+    """
+    cause = UNREAD_CAUSE.format(passes=MAX_JUNIT_WAITS)
+    sharing: list[PullRequest] = []
+    for other in await uow.pulls_at_heads(pull.repository, (pull.head_sha,)):
+        if other.number == pull.number:
+            continue
+        mark = await uow.fetch_cursor(
+            pull.repository, f"{PULL_DETAIL_ATTEMPT_PREFIX}{other.number}"
+        )
+        if other.state == "open" or (
+            other.state == "merged" and (mark is None or mark.watermark.startswith(JUNIT_WAIT))
+        ):
+            sharing.append(other)
+
+    def closed(details: dict[str, Any]) -> dict[str, Any]:
+        if details.get("junit_state") not in JUNIT_OPEN_STATES:
+            return details
+        return {
+            **details,
+            "junit_state": "unreadable",
+            "junit_final": cause,
+            "junit_failure": cause,
+        }
+
+    unread = [
+        row.key for row in checks.records if row.details.get("junit_state") in JUNIT_OPEN_STATES
+    ]
+    log.warning(
+        "Merged PR #%d left the poll after %d passes with %d checks unread on head %s%s",
+        pull.number,
+        MAX_JUNIT_WAITS,
+        len(unread),
+        pull.head_sha,
+        "; another PR on that head goes on reading them" if sharing else "",
+        extra={"pr": pull.number, "unread_checks": unread},
+    )
+    if sharing:
+        return
+    history: dict[str, Any] = checks.attributes.get("prior_failures", {})
+    attributes = dict(checks.attributes)
+    if history:
+        attributes["prior_failures"] = {
+            key: {**row, "details": closed(row["details"])} for key, row in history.items()
+        }
+    records = tuple(replace(row, details=closed(row.details)) for row in checks.records)
+    await uow.save_github_resource(
+        pull.repository,
+        CHECKS,
+        pull.head_sha,
+        replace(checks, records=records, attributes=attributes),
+    )
 
 
 class _KodusReviewBudgetExhausted(Exception):
@@ -250,9 +316,10 @@ class GitHubDetailPoller:
         # (resource, scope) -> (when its failing streak began, when that was last logged)
         self._failing_logged: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._junit_offset = 0
-        # (PR, head asked about) -> (when its last read began, that read)
+        self._junit_cache = JUnitCache()  # what no later read can change, across polls
+        # (PR, head asked about, open only) -> (when its last read began, that read)
         self._open_pull_reads: dict[
-            tuple[int, str], tuple[float, asyncio.Task[ObservedPull | None]]
+            tuple[int, str, bool], tuple[float, asyncio.Task[ObservedPull | None]]
         ] = {}
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
@@ -286,7 +353,17 @@ class GitHubDetailPoller:
         gets None, which asserts nothing, rather than an answer that may no longer be current.
         Callers with the same head that arrive while a read is under way share it.
         """
-        key = (number, given)
+        return await self._throttled_pull_read(number, given, open_only=True)
+
+    async def read_pull(self, number: int, given: str) -> ObservedPull | None:
+        """A PR in any state (open, closed or merged) as GitHub reports it right now; None when
+        it cannot say. Throttled and shared as ``read_open_pull`` is, apart from it."""
+        return await self._throttled_pull_read(number, given, open_only=False)
+
+    async def _throttled_pull_read(
+        self, number: int, given: str, *, open_only: bool
+    ) -> ObservedPull | None:
+        key = (number, given, open_only)
         seen = self._open_pull_reads.get(key)
         if seen is not None:
             started, task = seen
@@ -300,11 +377,11 @@ class GitHubDetailPoller:
             for known, (began, read) in self._open_pull_reads.items()
             if not read.done() or now - began < PULL_HEAD_CACHE_SECONDS
         }
-        task = asyncio.create_task(self._read_open_pull(number))
+        task = asyncio.create_task(self._read_pull(number, open_only=open_only))
         self._open_pull_reads[key] = (now, task)
         return await asyncio.shield(task)
 
-    async def _read_open_pull(self, number: int) -> ObservedPull | None:
+    async def _read_pull(self, number: int, *, open_only: bool) -> ObservedPull | None:
         try:
             async with (
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
@@ -318,7 +395,7 @@ class GitHubDetailPoller:
                 )
                 if (
                     current.number != number
-                    or current.state != "open"
+                    or (open_only and current.state != "open")
                     or not valid_git_sha(current.head_sha)
                 ):
                     return None
@@ -823,6 +900,7 @@ class GitHubDetailPoller:
                         junit_budget=junit_budget,
                         allow_junit_lookup=allow_lookup,
                         kodus_review=self.ledger.merge_gate_policy.kodus_review,
+                        junit_cache=self._junit_cache,
                     ),
                     pulls=tuple(pull.number for pull in candidates),
                     read_statuses=partial(fetch_commit_statuses, api, client, token, sha)
@@ -848,6 +926,15 @@ class GitHubDetailPoller:
                     needs_statuses=pull.state == "open" and sha in status_heads,
                     gate_only=gate_only,
                 )
+        if junit_budget.cut_off or junit_budget.deferred:
+            # One line a poll, however many checks wait.
+            log.info(
+                "JUnit lookups this poll: %d cut off by the poll's budget, %d left for a later "
+                "poll",
+                junit_budget.cut_off,
+                junit_budget.deferred,
+                extra={"cut_off": junit_budget.cut_off, "deferred": junit_budget.deferred},
+            )
         if stopped:
             return
         if not junit_budget.exhausted:

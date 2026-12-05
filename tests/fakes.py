@@ -231,6 +231,15 @@ class _MemoryTransaction:
             for ref in lane.work_items
         }
 
+    async def work_item_holders(self) -> dict[str, list[str]]:
+        self._live()
+        holders: dict[str, list[str]] = {}
+        for lane in sorted(self.lanes.values(), key=lambda lane: lane.id):
+            if lane.state != "archived":
+                for ref in lane.work_items:
+                    holders.setdefault(ref, []).append(lane.id)
+        return holders
+
     async def find_lane(self, lane_id: str) -> Lane | None:
         self._live()
         return self.lanes.get(lane_id)
@@ -1142,8 +1151,11 @@ class MemoryStore:
     async def fetch_retry(self, repository: str, resource: str) -> FetchRetry | None:
         return self._fetch_retries.get((repository, resource))
 
-    async def read_next(self, role: str, offset: int, limit: int) -> tuple[int, list[Item]]:
+    async def read_next(
+        self, role: str, offset: int, limit: int, kind: str | None = None
+    ) -> tuple[int, list[Item]]:
         _, items, _, _ = await self.read_board(role)
+        items = [item for item in items if kind is None or item.kind == kind]
         return self._seq, items[offset : offset + limit]
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:

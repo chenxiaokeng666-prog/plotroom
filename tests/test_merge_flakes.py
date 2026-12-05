@@ -26,6 +26,8 @@ from plotroom.core.merge_flakes import (
     MAIN_FLAKE_EVENT,
     MainPair,
     _candidates,  # pyright: ignore[reportPrivateUsage]
+    is_rollup_job,
+    job_checks_dependencies,
     main_pairs,
     record_main_flakes,
     record_pull_flakes,
@@ -883,6 +885,66 @@ async def test_a_rollup_of_a_candidate_in_its_attempt_opens_nothing() -> None:
     rollup.details["actions_job"]["preceding_failures"] = [shard.key]
     rollup.details["actions_job"]["checks_dependencies"] = False
     assert await _same_head_candidate_ids((rollup, shard), *successes) == [102, 101]
+
+
+def _ran(*named: tuple[str, str | None]) -> list[dict[str, Any]]:
+    return [{"name": name, "conclusion": conclusion} for name, conclusion in named]
+
+
+SETUP, DONE = ("Set up job", "success"), ("Complete job", "success")
+
+
+@pytest.mark.parametrize(
+    ("steps", "checks"),
+    [
+        ([], None),
+        (_ran(SETUP, ("Every check passed", None), DONE), None),  # no failed step known
+        (_ran(SETUP, ("Check job results", "failure"), DONE), True),
+        (_ran(SETUP, ("Every check passed", "failure"), DONE), True),  # #407
+        (_ran(SETUP, ("Every check passed", "failure"), ("Notify", "skipped"), DONE), True),
+        (_ran(("Initialize containers", "success"), ("Gate", "failure"), DONE), True),
+        (_ran(SETUP, ("Checkout", "success"), ("Run tests", "failure"), DONE), None),
+        (_ran(SETUP, ("Build", "failure"), ("Test", "failure"), DONE), None),
+        (_ran(("Set up job", "failure")), False),
+        (_ran(SETUP, ("Every check passed", "failure"), ("Complete job", "failure")), False),
+        (_ran(SETUP, ("Checkout", "success"), ("Post Checkout", "failure"), DONE), False),
+        (_ran(SETUP, ("Pre Run x", "failure"), ("Run x", "success"), DONE), False),
+        (_ran(SETUP, ("Pre Run x", "success"), ("Run x", "failure"), ("Post Run x", None)), True),
+        # A step the workflow names "Post ..." is its own.
+        (_ran(SETUP, ("Post status", "failure"), DONE), True),
+        (_ran(SETUP, ("Run tests", "failure"), ("Post results", "success"), DONE), None),
+    ],
+)
+def test_a_roll_up_is_told_by_its_steps(steps: list[dict[str, Any]], checks: bool | None) -> None:
+    assert job_checks_dependencies(steps) is checks
+
+
+@pytest.mark.parametrize(
+    ("name", "checks", "rollup"),
+    [
+        ("CI checks", None, True),  # the name decides when the steps do not
+        ("CI / roll-up", None, True),
+        ("integration", None, False),
+        ("integration", True, True),  # one step of its own, any name
+        ("CI checks", False, False),  # a failed setup step is not hidden by the name
+    ],
+)
+def test_a_roll_up_name_counts_unless_a_github_step_failed(
+    name: str, checks: bool | None, rollup: bool
+) -> None:
+    assert is_rollup_job(name, checks) is rollup
+
+
+async def test_a_one_step_job_that_fails_on_its_own_accounts_for_its_roll_up() -> None:
+    smoke = _attempt_check(101, "smoke", 1)
+    smoke.details["actions_job"]["checks_dependencies"] = True  # one step of its own
+    rollup = _attempt_check(102, "CI checks", 1, start=21, end=25)
+    rollup.details["actions_job"]["preceding_failures"] = [smoke.key]
+    successes = tuple(
+        _attempt_check(index, failure.fields["name"], 2, start=50, end=60, conclusion="success")
+        for index, failure in enumerate((smoke, rollup), 103)
+    )
+    assert await _same_head_candidate_ids((smoke, rollup), *successes) == [101]
 
 
 @pytest.mark.parametrize(

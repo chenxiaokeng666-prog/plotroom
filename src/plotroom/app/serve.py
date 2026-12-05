@@ -610,6 +610,7 @@ class Daemon:
             )
             project.ledger.confirm_merge_gate = details.confirm_gate
             project.ledger.read_open_pull = details.read_open_pull
+            project.ledger.read_pull = details.read_pull
             project.ledger.read_head_merge = details.read_head_merge
             inputs.append(partial(poller.run, details.poll))
             if remote_tree is not None:

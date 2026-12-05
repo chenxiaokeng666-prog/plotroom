@@ -43,13 +43,20 @@ class Checklist:
     def open_steps(self) -> tuple[ChecklistStep, ...]:
         return tuple(step for step in self.steps if step.completion_ref is None)
 
+    def step_id(self, step: ChecklistStep) -> int:
+        """A step's id: its 1-based position in the declared checklist."""
+        return self.steps.index(step) + 1
+
+    def render_step(self, step: ChecklistStep) -> dict[str, Any]:
+        return {"id": self.step_id(step), **asdict(step)}
+
     def render(self) -> dict[str, Any]:
         return {
             "version": self.version,
             "pr": self.pr,
             "head_sha": self.head_sha,
             "state": self.state,
-            "steps": [asdict(step) for step in self.steps],
+            "steps": [self.render_step(step) for step in self.steps],
         }
 
     def matches(self, pull: PullRequest | None) -> bool:
@@ -204,32 +211,61 @@ async def propose_lane_archive(uow: UnitOfWork, lane: str) -> None:
     await uow.raise_item(ARCHIVE_PROPOSAL, lane, "orchestrator", context)
 
 
+def find_step(checklist: Checklist, name: str | None, step_id: int | None) -> ChecklistStep:
+    """The step a close names, by exact text or by id; a miss lists the open steps."""
+    for index, step in enumerate(checklist.steps, 1):
+        if (step_id is not None and index == step_id) or (step_id is None and step.step == name):
+            return step
+    asked = f"id {step_id}" if step_id is not None else repr(name)
+    listed = "; ".join(
+        f"{checklist.step_id(step)}: {step.step!r}" for step in checklist.open_steps()
+    )
+    open_steps = f"open steps (id: text): {listed}" if listed else "no step is open"
+    raise LedgerError("not_found", f"checklist step {asked} not found; {open_steps}")
+
+
+def step_selector(args: dict[str, Any]) -> tuple[str | None, int | None]:
+    """The step a ``checklist_done`` call names: exactly one of ``step`` and ``step_id``."""
+    name, step_id = args.get("step"), args.get("step_id")
+    if (name is None) == (step_id is None):
+        raise LedgerError("invalid", "checklist_done takes exactly one of step and step_id")
+    if step_id is not None and not 1 <= step_id <= 2**63 - 1:
+        raise LedgerError("invalid", "step_id must be a positive integer")
+    return name, step_id
+
+
 async def complete_checklist_step(
-    uow: UnitOfWork, lane: str, name: str, completion_ref: str | None
+    uow: UnitOfWork,
+    lane: str,
+    name: str | None,
+    completion_ref: str | None,
+    *,
+    step_id: int | None = None,
 ) -> dict[str, Any]:
     checklist = await uow.find_checklist(lane)
     if checklist is None or checklist.state != "active":
         raise LedgerError("conflict", "the lane has no active checklist")
     if completion_ref is not None and not completion_ref.strip():
         raise LedgerError("invalid", "completion ref must be non-empty")
-    for step in checklist.steps:
-        if step.step != name:
-            continue
-        if step.completion_ref is not None:
-            return {"changed": False, **asdict(step)}
-        ref = completion_ref or step.ref
-        if not await uow.set_checklist_step_completion(lane, checklist.version, name, ref):
-            raise LedgerError("conflict", "the checklist step is no longer open for this version")
-        if checklist.open_steps() == (step,):
-            await propose_lane_archive(uow, lane)
-            await uow.append(
-                NewEvent(
-                    "core",
-                    CHECKLIST_EMPTY,
-                    f"{lane}:{checklist.version}",
-                    {"lane": lane, "version": checklist.version},
-                    lane_id=lane,
-                )
+    step = find_step(checklist, name, step_id)
+    if step.completion_ref is not None:
+        return {"changed": False, **checklist.render_step(step)}
+    ref = completion_ref or step.ref
+    if not await uow.set_checklist_step_completion(lane, checklist.version, step.step, ref):
+        raise LedgerError("conflict", "the checklist step is no longer open for this version")
+    if checklist.open_steps() == (step,):
+        await propose_lane_archive(uow, lane)
+        await uow.append(
+            NewEvent(
+                "core",
+                CHECKLIST_EMPTY,
+                f"{lane}:{checklist.version}",
+                {"lane": lane, "version": checklist.version},
+                lane_id=lane,
             )
-        return {"changed": True, **asdict(replace(step, completion_ref=ref))}
-    raise LedgerError("not_found", "checklist step not found")
+        )
+    return {
+        "changed": True,
+        "id": checklist.step_id(step),
+        **asdict(replace(step, completion_ref=ref)),
+    }

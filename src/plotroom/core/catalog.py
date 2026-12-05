@@ -60,6 +60,8 @@ from plotroom.core.intake import (
 )
 from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED_ITEM, LANE_MERGED_ITEM
 from plotroom.core.lanes import (
+    LANE_BRANCH_CHANGED,
+    LANE_BRANCH_FIELDS,
     LANE_WAITING,
     archive_lane,
     checklist_done,
@@ -67,6 +69,7 @@ from plotroom.core.lanes import (
     owns_lane,
     owns_run,
     ready_lane,
+    set_lane_branch,
     start_lane,
     update_lane,
 )
@@ -384,11 +387,21 @@ def build_catalog(
     catalog.commands.register(
         Command("lane_archive", (lane,), partial(archive_lane, workers=workers)), rules=orchestrator
     )
+    events.register(EventKind(LANE_BRANCH_CHANGED, LANE_BRANCH_FIELDS, frozenset({"system"})))
+    catalog.commands.register(
+        Command("lane_branch", (lane, FieldSpec("branch", "str")), set_lane_branch),
+        rules=orchestrator,
+    )
     catalog.commands.register(
         Command(
             "checklist_done",
-            (lane, FieldSpec("step", "str"), FieldSpec("ref", "str", required=False)),
-            checklist_done,
+            (
+                lane,
+                FieldSpec("step", "str", required=False),
+                FieldSpec("step_id", "int", required=False),
+                FieldSpec("ref", "str", required=False),
+            ),
+            partial(checklist_done, repository=github_repository),
             record_if=lambda result: bool(result["changed"]),
             lane_scoped=True,
         ),

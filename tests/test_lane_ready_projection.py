@@ -266,7 +266,11 @@ async def test_a_read_that_is_not_the_lanes_open_pr_is_refused(
     answering(board, answer, asked)
     message = await refusal(board)
     assert asked == [12]
-    assert message.endswith(f"not the given {PUSHED}" if held else f"no PR #12 as of {AS_OF}")
+    seen = f"not the given {PUSHED}" if held else f"no PR #12 as of {AS_OF}"
+    if answer.branch == "another-branch":  # the read showed the branch, so the refusal names it
+        seen += "; GitHub has PR #12 on branch another-branch, which is not the lane's branch "
+        seen += "fixture-branch"
+    assert message.endswith(seen)
     row = await board.pull_request(REPO, 12)
     assert (row.head_sha if row is not None else None) == (HELD if held else None)
 

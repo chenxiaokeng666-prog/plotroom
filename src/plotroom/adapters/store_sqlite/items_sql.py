@@ -20,6 +20,7 @@ _VISIBLE_OPEN = (
 )
 _ORDER = "ORDER BY rank_class, opened_seq LIMIT :limit OFFSET :offset"
 _OPEN = text(f"{_VISIBLE_OPEN} {_ORDER}")
+_OPEN_OF_KIND = text(f"{_VISIBLE_OPEN} AND kind = :kind {_ORDER}")
 _OVERLAPS = text(
     "SELECT * FROM next_items WHERE state = 'open' AND (:role = 'orchestrator' OR role = :role) "
     "AND kind IN :kinds "
@@ -86,8 +87,14 @@ async def open_items(
     *,
     offset: int = 0,
     limit: int = -1,
+    kind: str | None = None,
 ) -> list[Item]:
-    rows = await connection.execute(_OPEN, {"role": role, "offset": offset, "limit": limit})
+    """The role's open items in rank order, of one kind when ``kind`` is given."""
+    params: dict[str, Any] = {"role": role, "offset": offset, "limit": limit}
+    if kind is None:
+        rows = await connection.execute(_OPEN, params)
+    else:
+        rows = await connection.execute(_OPEN_OF_KIND, {**params, "kind": kind})
     return [_item(row) for row in rows]
 
 

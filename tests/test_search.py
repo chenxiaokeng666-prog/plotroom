@@ -62,7 +62,8 @@ async def test_search_keeps_original_and_follows_commit_and_rollback(tmp_path: P
             (SearchHit(first.event.id, first.event.kind, body),), 1
         )
         assert await ledger.search("needle OR replacement", None, 20) == SearchPage((), 0)
-        assert await ledger.search("needle", ("core.tick",), 20) == SearchPage((), 0)
+        with pytest.raises(LedgerError, match=r"unknown search kinds 'core\.tick'"):
+            await ledger.search("needle", ("core.tick",), 20)  # not a searched kind
         assert await ledger.search("replacement", None, 20) == SearchPage((), 0)
         assert await ledger.search("never", None, 20) == SearchPage((), 0)
         assert [event.upstream_id for event in await store.events_after(0)] == ["first", "other"]
@@ -196,4 +197,49 @@ async def test_failed_index_write_rolls_back_ledger_append(
         assert retry.created
         assert await ledger.search("retryneedle", None, 20) == SearchPage(
             (SearchHit(retry.event.id, retry.event.kind, retry.event.body),), 1
+        )
+
+
+ALL_KINDS = (
+    "claude.session_message, claude.turn_report, core.flake_candidate, github.issue_comment, "
+    "github.pr_body, switchboard.message"
+)
+PRIVATE = (
+    "ask, claude.session_message, claude.turn_report, core.flake_candidate, decision, "
+    "github.issue_comment, github.pr_body, switchboard.message"
+)
+
+
+@pytest.mark.parametrize(
+    ("role", "kinds", "listed"),
+    [
+        ("orchestrator", ("flake_candidate",), PRIVATE),
+        ("worker:fixture", ("flake_candidate", "core.flake_candidate"), ALL_KINDS),
+        ("clerk", ("decisions", DECISION_KIND), ALL_KINDS),
+    ],
+)
+async def test_an_unknown_search_kind_is_refused_with_the_roles_kinds(
+    tmp_path: Path, role: str, kinds: tuple[str, ...], listed: str
+) -> None:
+    async with opened_search(tmp_path, "demo") as (_, ledger):
+        with pytest.raises(LedgerError) as refused:
+            await ledger.search("needle", kinds, 20, role=role)
+        assert refused.value.code == "invalid"
+        assert refused.value.message == (
+            f"unknown search kinds {kinds[0]!r}; search covers recorded events and texts, not "
+            f"open items, and its kinds for this role are: {listed} (use next's kind for open "
+            "items)"
+        )
+
+
+async def test_known_search_kinds_work_as_before(tmp_path: Path) -> None:
+    async with opened_search(tmp_path, "demo") as (_, ledger):
+        first = await ledger.append("system", message("first", "a needle"))
+        hit = SearchPage((SearchHit(first.event.id, first.event.kind, "a needle"),), 1)
+        assert await ledger.search("needle", ("switchboard.message",), 20) == hit
+        assert await ledger.search("needle", ("core.flake_candidate",), 20) == SearchPage((), 0)
+        assert await ledger.search("needle", (), 20, role="worker:fixture") == SearchPage((), 0)
+        # A private kind gives another role no hits, as before, rather than a refusal.
+        assert await ledger.search("needle", (DECISION_KIND,), 20, role="clerk") == SearchPage(
+            (), 0
         )

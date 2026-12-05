@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from fnmatch import fnmatchcase
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -46,7 +47,7 @@ from plotroom.core.github import (
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.intake import record_claude
 from plotroom.core.lane_binding import SessionCheckout, SessionScope, session_scope
-from plotroom.core.lanes import HeadNotProjected, ProjectionRefusal
+from plotroom.core.lanes import HeadNotProjected, MergeNotProjected, ProjectionRefusal
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
@@ -151,6 +152,8 @@ class Ledger:
         # An open PR as GitHub reports it now, or None when it cannot say. The second argument
         # is the head asked about.
         self.read_open_pull: Callable[[int, str], Awaitable[ObservedPull | None]] | None = None
+        # A PR in any state as GitHub reports it now, or None when it cannot say.
+        self.read_pull: Callable[[int, str], Awaitable[ObservedPull | None]] | None = None
         # Whether the second head only merges the default branch into the first; False when
         # it does anything else or GitHub cannot say.
         self.read_head_merge: Callable[[str, str], Awaitable[bool]] | None = None
@@ -218,6 +221,16 @@ class Ledger:
         if not 1 <= limit <= MAX_SEARCH_LIMIT:
             raise LedgerError("invalid", f"search limit must be between 1 and {MAX_SEARCH_LIMIT}")
         if kinds is not None:
+            # A private kind is a search kind other roles get no hits for, as before; only a kind
+            # that is no search kind at all is refused.
+            if unknown := sorted(set(kinds) - SEARCH_KINDS):
+                listed = ", ".join(sorted(visible))
+                raise LedgerError(
+                    "invalid",
+                    f"unknown search kinds {', '.join(map(repr, unknown))}; search covers "
+                    f"recorded events and texts, not open items, and its kinds for this role are: "
+                    f"{listed} (use next's kind for open items)",
+                )
             visible = visible.intersection(kinds)
         selected = tuple(sorted(visible))
         if self._semantic_search is not None:
@@ -738,9 +751,13 @@ class Ledger:
                 return replay
         try:
             committed = await self._writer.submit(in_transaction)
-        except HeadNotProjected as refusal:
+        except (HeadNotProjected, MergeNotProjected) as refusal:
             try:
-                projection = await self._read_unprojected_head(refusal)
+                projection = await (
+                    self._read_unprojected_head(refusal)
+                    if isinstance(refusal, HeadNotProjected)
+                    else self._read_unprojected_merge(refusal)
+                )
             except LedgerError:
                 # A concurrent request may have committed this receipt during the read.
                 replay = await self._writer.submit(partial(in_transaction, check_only=True))
@@ -752,7 +769,13 @@ class Ledger:
                 committed = await self._writer.submit(partial(in_transaction, prepare=projection))
             except ProjectionRefusal:
                 # What the second run saw includes the rolled-back row.
-                raise LedgerError("conflict", refusal.message) from None
+                moved = (
+                    "; GitHub reports it merged, but a poll changed the PR's row during the read, "
+                    "so retry"
+                    if isinstance(refusal, MergeNotProjected)
+                    else ""
+                )
+                raise LedgerError("conflict", refusal.message + moved) from None
         assert committed is not None
         return committed
 
@@ -761,8 +784,9 @@ class Ledger:
     ) -> Callable[[UnitOfWork], Awaitable[None]]:
         """Read the PR the projection lacks; return how to project it, or raise the refusal.
 
-        Only a fresh read showing the PR open, from the repository, on the lane's branch and at
-        the given head confirms it. The refusal says nothing a read did not show.
+        Only a fresh read showing the PR open, from the repository, on the lane's branch or one
+        its pattern matches, and at the given head confirms it. The refusal says nothing a read
+        did not show.
         """
         read = self.read_open_pull
         pull = None
@@ -775,14 +799,24 @@ class Ledger:
                 f"{refusal.message}; GitHub's head for the PR is {pull.head_sha}, "
                 "so the given head is not its head",
             )
-        if pull is None or (
-            pull.state,
-            pull.number,
-            pull.head_repository,
-            pull.branch,
-            pull.head_sha,
-        ) != ("open", refusal.pr, refusal.repository, refusal.branch, refusal.given):
+        if pull is None or (pull.state, pull.number, pull.head_repository, pull.head_sha) != (
+            "open",
+            refusal.pr,
+            refusal.repository,
+            refusal.given,
+        ):
             raise LedgerError("conflict", refusal.message)
+        if pull.branch != refusal.branch and (
+            refusal.branch_pattern is None or not fnmatchcase(pull.branch, refusal.branch_pattern)
+        ):
+            rule = f"the lane's branch {refusal.branch}"
+            if refusal.branch_pattern is not None:
+                rule += f" or its pattern {refusal.branch_pattern}"
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub has PR #{refusal.pr} on branch {pull.branch}, which is "
+                f"not {rule}",
+            )
         as_of = format_time(self._clock.now())
         merges = await self._confirmed_head_merges(
             refusal.repository, (pull,), superseded=refusal.supersedes
@@ -795,6 +829,53 @@ class Ledger:
             if refusal.supersedes is not None:  # replaced by this call, so no dropped item
                 await invalidate_checklist(uow, await uow.find_checklist(refusal.supersedes))
             await apply_pull_read(uow, refusal.repository, pull, as_of, merges=merges)
+
+        return project
+
+    async def _read_unprojected_merge(
+        self, refusal: MergeNotProjected
+    ) -> Callable[[UnitOfWork], Awaitable[None]]:
+        """Read the PR whose merge the projection has not seen; return how to project it.
+
+        Only a fresh read showing the PR merged, from the repository, on the checklist's branch
+        and at its head confirms the merge. The row goes through the poll's own projection, so
+        the checklist activates as the next poll would activate it.
+        """
+        read = self.read_pull
+        pull = None
+        if read is not None:
+            with suppress(Exception):  # no answer, so nothing is confirmed
+                pull = await read(refusal.pr, refusal.head)
+        if pull is None:
+            raise LedgerError(
+                "conflict", f"{refusal.message}; the merge could not be confirmed with GitHub"
+            )
+        if pull.state != "merged":
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub reports PR #{refusal.pr} {pull.state}, not merged",
+            )
+        found = (pull.number, pull.head_repository, pull.branch, pull.head_sha)
+        wanted = (refusal.pr, refusal.repository, refusal.branch, refusal.head)
+        if found != wanted:
+            names = ("number", "head repository", "branch", "head")
+            differs = "; ".join(
+                f"{name} {got}, not the checklist's {want}"
+                for name, got, want in zip(names, found, wanted, strict=True)
+                if got != want
+            )
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub reports PR #{refusal.pr} merged with {differs}",
+            )
+        as_of = format_time(self._clock.now())
+
+        async def project(uow: UnitOfWork) -> None:
+            held = await uow.pull_request(refusal.repository, refusal.pr)
+            if (held.version if held is not None else None) != refusal.version:
+                return  # a poll moved the row while GitHub was read, so what it holds stands
+            await apply_pull_read(uow, refusal.repository, pull, as_of)
+            uow.merge_confirmed_live = refusal.pr
 
         return project
 
@@ -890,8 +971,17 @@ class Ledger:
     async def ready_work_items(self) -> tuple[WorkItem, ...]:
         return await self._store.ready_work_items()
 
-    async def read_next(self, role: str, offset: int, limit: int) -> tuple[int, list[Item]]:
-        return await self._store.read_next(role, offset, limit)
+    async def read_next(
+        self, role: str, offset: int, limit: int, kind: str | None = None
+    ) -> tuple[int, list[Item]]:
+        """The role's open items in rank order; only items of ``kind`` when it is given, which
+        must be a registered item kind."""
+        if kind is not None and kind not in self._catalog.items:
+            listed = ", ".join(sorted(self._catalog.items))
+            raise LedgerError(
+                "invalid", f"unknown item kind {kind!r}; the item kinds are: {listed}"
+            )
+        return await self._store.read_next(role, offset, limit, kind)
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:
         return await self._store.read_open_item(role, item_id)

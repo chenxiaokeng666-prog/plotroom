@@ -275,8 +275,13 @@ def build_app(
         ctx: Context[Any, Request],
         offset: int = 0,
         item: str | None = None,
+        kind: str | None = None,
     ) -> dict[str, Any]:
-        """Page through visible next items in rank order, or read one open item in full."""
+        """Page through visible next items in rank order, or read one open item in full.
+
+        With kind (an item kind such as flake_candidate or merge_ready), page through items of
+        that kind only; an unknown kind is refused with the list of item kinds.
+        """
         try:
             caller = board_access(ctx)
             if not 0 <= offset <= 2**63 - 1:
@@ -285,11 +290,13 @@ def build_app(
                 raise LedgerError("unavailable", "the project ledger is unavailable")
             role = caller.identity.role
             if item is not None:
+                if kind is not None:
+                    return err("invalid", "pass item or kind, not both")
                 entry = await caller.ledger.read_open_item(role, item)
                 if entry is None:
                     return err("not_found", "open next item not found")
                 return ok(asdict(entry))
-            cursor, items = await caller.ledger.read_next(role, offset, _NEXT_PAGE_SIZE + 1)
+            cursor, items = await caller.ledger.read_next(role, offset, _NEXT_PAGE_SIZE + 1, kind)
             return ok(
                 render_next(
                     cursor,
@@ -311,7 +318,9 @@ def build_app(
         kinds: list[str] | None = None,
         limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> dict[str, Any]:
-        """Find a word or phrase in the current project's visible committed records."""
+        """Find a word or phrase in the current project's visible committed records: events
+        and texts, not open items (use next with kind for those). An unknown kind is refused
+        with the kinds this role may search."""
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
@@ -625,6 +634,20 @@ def build_app(
         )
 
     @server.tool()
+    async def lane_branch(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        lane: str,
+        branch: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """Bind a lane with a branch_pattern to another branch that matches the pattern.
+
+        Orchestrator only. A pending checklist on the old branch is invalidated."""
+        return await execute_command(
+            ctx, "lane_branch", request_id, {"lane": lane, "branch": branch}
+        )
+
+    @server.tool()
     async def lane_ready(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         lane: str,
@@ -633,7 +656,10 @@ def build_app(
         request_id: str,
         checklist: list[ReadyChecklistEntry] | None = None,
     ) -> dict[str, Any]:
-        """Report the pull request and head ready for review with optional post-merge steps."""
+        """Report the pull request and head ready for review with optional post-merge steps.
+
+        A lane with a branch_pattern takes a PR on any branch the pattern matches, and is bound
+        to that exact branch from then on."""
         args: dict[str, Any] = {"lane": lane, "pr": pr, "head_sha": head_sha}
         if checklist is not None:
             args["checklist"] = [entry.model_dump() for entry in checklist]
@@ -704,12 +730,21 @@ def build_app(
     async def checklist_done(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         lane: str,
-        step: str,
         request_id: str,
+        step: str | None = None,
+        step_id: int | None = None,
         ref: str | None = None,
     ) -> dict[str, Any]:
-        """Complete an active checklist step. With no ref, use the step's declared ref."""
-        args = {"lane": lane, "step": step}
+        """Complete an active checklist step. Pass exactly one of step (its exact text) and
+        step_id (the id snapshot(lane=...) lists for it). With no ref, use the declared ref.
+
+        Right after the PR merges, before a poll has seen it, the merge is confirmed with
+        GitHub and the step closes; the result then carries "merge": "confirmed_live"."""
+        args: dict[str, Any] = {"lane": lane}
+        if step is not None:
+            args["step"] = step
+        if step_id is not None:
+            args["step_id"] = step_id
         if ref is not None:
             args["ref"] = ref
         return await execute_command(ctx, "checklist_done", request_id, args)

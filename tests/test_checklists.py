@@ -86,7 +86,9 @@ async def test_ready_stores_three_ordered_rows_and_activates_once(
         "state": "pending",
         "pr": observed.number,
         "head_sha": observed.head_sha,
-        "steps": [{**step, "completion_ref": None} for step in STEPS],
+        "steps": [
+            {"id": index, **step, "completion_ref": None} for index, step in enumerate(STEPS, 1)
+        ],
     }
     with sqlite3.connect(store.path) as read:
         assert read.execute(

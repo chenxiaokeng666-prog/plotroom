@@ -4,17 +4,32 @@ The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
 with `lane_start`. A worker may hold several lanes when no branch could match two of them, and
-`lane_archive` ends one. When its worker is shared or holds several lanes, a session acts only on
+`lane_archive` ends one. A lane holds its work items until it is archived, or until it is finished:
+its PR has merged and its checklist (even an empty one) has no open steps. A finished lane's items
+can go to a new lane, while the finished lane stays on the board, with its archive proposal, until
+it is archived; until then the `idle_worker` item still counts them as assigned. A lane whose PR
+merged without a checklist keeps its items until it is archived. `lane_start` asking for an item a
+lane still holds is refused, and the refusal names each such item and the lane holding it. When its worker is shared or holds several lanes, a session acts only on
 the lane its git branch binds it to
 ([one worker token for many lane sessions](running.md#share-one-worker-token-between-lane-sessions)).
 Workers `claim` the paths they plan to change, with a reason. Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
 work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
-waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
+waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes. With
+`kind`, such as `next(kind="flake_candidate")`, it pages through the open items of that kind only;
+a kind it does not know is refused with the list of item kinds. The item kinds are `archive_lane`,
+`ask_buried`, `ask_optionless`, `ask_orphaned`, `ask_stale`, `branch_update_conflict`,
+`branch_update_reconciliation`, `budget`, `checklist_dropped`, `claim_overlap`,
+`clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
+`duplicate_lane_pr`, `failed_action`, `flake_candidate`, `idle_worker`, `inbound_message`,
+`lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
+`merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `route_missing`,
+`ticket_tree_move`, `trigger_notification` and `watcher_not_running`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
 *Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (acknowledge every open item
-of one kind, orchestrator only), `lane_archive`.*
+of one kind, orchestrator only), `lane_branch` (bind a lane with a `branch_pattern` to another
+matching branch, orchestrator only), `lane_archive`.*
 
 **Merge safely.** `merge_gate(pr)` returns `MERGE` or `REFUSE` for the exact PR head, with its
 reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base
@@ -50,6 +65,34 @@ An input that has not been observed is left out. A `merge_gate` call with `expec
 has inputs with the read's time and no `pull_list_poll`; one that refuses on what the store holds
 instead, because something changed during the read, lists the stored inputs. The recorded verdict
 event keeps these fields as they were when the verdict was first reached.
+
+*From a script:* `plotroom gate PR --head SHA` reads the same verdict once, pinned to that head
+(as `expected_head_sha`; `--main SHA` adds `expected_main_sha`), prints it as JSON and exits. It
+acts on nothing and never starts a daemon: it uses the running local daemon and a locally stored
+clerk or orchestrator token (`--token-id`, or `PLOTROOM_TOKEN_ID`), or `--url` with
+`PLOTROOM_TOKEN`. Its exit status:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | the verdict is `MERGE` |
+| 3 | the verdict is `REFUSE`; the JSON gives the reasons and their `exit_class` |
+| 1 | the call failed: no daemon, no usable config or local token, a refused token (a worker's, say), an invalid PR, or an answer with no verdict. When the daemon answered, stdout holds its `{"ok": false, "error": {...}}` |
+| 2 | a usage error, such as a missing `--head` |
+
+On 0 and 3, stdout holds the verdict itself, as the `merge_gate` tool returns it.
+
+A merge script that decides on its own can print whether the gate agrees:
+
+```bash
+pr=42
+head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+verdict=$(plotroom gate "$pr" --head "$head" --token-id "$CLERK_TOKEN_ID")
+case $? in
+  0) echo "gate agrees: MERGE" ;;
+  3) echo "gate says REFUSE: $(jq -r '[.reasons[].code] | join(", ")' <<<"$verdict")" ;;
+  *) echo "gate unavailable" ;;
+esac
+```
 
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
@@ -142,7 +185,8 @@ head the poll has not seen yet when a fresh read of GitHub confirms it. While th
 pending, a new head that only merges the default branch into the old one (an update-behind merge)
 keeps it; any other head change drops it and gives the orchestrator a `checklist_dropped` item with
 the steps ([post-merge checklists](features.md#post-merge-checklists)). After the checklist's
-head merges, the lane stays open until each step is recorded with `checklist_done`. A `trigger`
+head merges, the lane stays open until each step is recorded with `checklist_done`, which
+confirms a merge the poll has not seen yet with a fresh read of GitHub. A `trigger`
 fires once or every time a condition comes true, such as a PR merging, main going green with its
 images built, or a checklist emptying. It can message a worker, notify the orchestrator, mark a
 lane or propose archiving it.
@@ -158,8 +202,15 @@ missing.
 **And the rest.**
 - `brief` drafts a worker's handoff from the ticket's full text and the paths other lanes have
   claimed.
-- `search` covers messages, turn reports, decisions, asks, issue comments and PR bodies. It uses
-  full-text search by default, and search by meaning when you configure an embedding endpoint.
+- `search` covers messages, turn reports, flake candidates as they opened, issue comments, PR
+  bodies, and, for the orchestrator, decisions and asks. It uses full-text search by default, and
+  search by meaning when you configure an embedding endpoint. It finds recorded events and texts,
+  not open items: for those, use `next` with `kind`. Its
+  `kinds` are `switchboard.message`, `claude.session_message`, `claude.turn_report`,
+  `core.flake_candidate` (the event recorded when a flake candidate opens; the open item's kind is
+  `flake_candidate`), `github.issue_comment`, `github.pr_body`, and, for the orchestrator only,
+  `decision` and `ask`. A kind that is none of these is refused with the kinds the caller's role
+  may search; another role asking for `decision` or `ask` gets no hits.
 - `budget_open` records a run's spend cap. With a usage meter (OpenRouter is the first), Plotroom
   raises items at 50%, 80% and 100%, and queues a stop request for the lane at 100%.
 - *New in 0.1.2:* the GitHub token can be a 1Password reference

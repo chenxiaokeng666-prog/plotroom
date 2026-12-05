@@ -119,6 +119,8 @@ class UnitOfWork:
         self.merge_pull_numbers: set[int] = set()
         self.merge_check_heads: set[str] = set()
         self.merge_observations: dict[int, tuple[PullRequest, bool]] = {}
+        # The PR whose merge a fresh read confirmed for this command, before the poll saw it.
+        self.merge_confirmed_live: int | None = None
         self._ask_repositories: set[str] = set()
         self._tick = False
         self._quiet_items = False
@@ -189,6 +191,9 @@ class UnitOfWork:
 
     async def claimed_work_items(self) -> set[str]:
         return await self._tx.claimed_work_items()
+
+    async def work_item_holders(self) -> dict[str, list[str]]:
+        return await self._tx.work_item_holders()
 
     async def find_lane(self, lane_id: str) -> Lane | None:
         return await self._tx.find_lane(lane_id)
