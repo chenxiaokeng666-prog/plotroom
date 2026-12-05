@@ -779,6 +779,8 @@ def _same_head_pair(
         ({"junit_state": "unavailable"}, {}, False),
         ({"junit_state": "deferred"}, {}, False),
         ({"junit_state": "retry_deferred"}, {}, False),
+        ({"junit_state": "pending", "annotations": []}, {}, False),
+        ({"junit_state": "no_report", "annotations": []}, {}, True),
         ({"junit_state": "unreadable"}, {}, False),
         ({"junit_state": "unreadable", "annotations": [RUNNER_EXIT]}, {}, False),
         ({"junit_state": "unavailable", "annotations": [RUNNER_EXIT]}, {}, False),

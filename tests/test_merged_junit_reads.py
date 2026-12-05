@@ -31,7 +31,7 @@ def head_checks(state: str | None) -> GitHubResource:
     )
 
 
-@pytest.mark.parametrize("state", ["deferred", "retry_deferred", "unavailable"])
+@pytest.mark.parametrize("state", ["deferred", "retry_deferred", "unavailable", "pending"])
 @pytest.mark.parametrize("resolves", [True, False])
 async def test_a_merged_pr_stays_polled_until_its_junit_reads_end(
     tmp_path: Path, state: str, resolves: bool
@@ -63,7 +63,7 @@ async def test_a_merged_pr_stays_polled_until_its_junit_reads_end(
 
         assert await read(state)
         if resolves:
-            assert not await read(None)
+            assert not await read("no_report")
         else:
             for _ in range(MAX_JUNIT_WAITS - 1):
                 assert await read(state)

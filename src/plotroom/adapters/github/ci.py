@@ -33,6 +33,7 @@ from plotroom.core.github_projection import (
 )
 from plotroom.core.kodus_review import KODUS_CHECK_FINGERPRINT, KodusReviewPolicy
 from plotroom.core.merge_flakes import (
+    JUNIT_OPEN_STATES,
     has_test_identity,
     is_failure,
     prior_check_failures,
@@ -120,20 +121,34 @@ def _retain_junit_identity(check: GitHubRecord, cached: GitHubRecord | None, app
 
 
 def _carry_final_junit(details: Row, fields: Row, cached: GitHubRecord | None) -> None:
-    """Keep a final JUnit refusal for the same check. No later read can change it, so a poll
-    that skips the read, or cannot start it for want of metadata, does not reopen it."""
-    if cached is None or not isinstance(final := cached.details.get("junit_final"), str):
+    """Keep a final JUnit result for the same check across refreshes."""
+    if cached is None:
         return
+    final = cached.details.get("junit_final")
+    no_report = cached.details.get("junit_state") == "no_report"
+    if not (isinstance(final, str) or no_report):
+        return
+    completion = details.get("completed_at")
+    prior_completion = cached.details.get("completed_at")
+    same_completion = completion is not None and completion == prior_completion
+    if no_report and (completion is None or prior_completion is None):
+        # An exact Actions job has one check ID even if a check-list read omits its time.
+        same_completion = True
     prior: Row = cached.details.get("junit_prior_identity", cached.details)
     if (
         cached.fields == fields
-        and details.get("completed_at") is not None
+        and same_completion
         and all(
             prior.get(key) is not None and details.get(key, prior[key]) == prior[key]
             for key in JUNIT_IDENTITY
         )
     ):
-        details["junit_final"] = final
+        if no_report:
+            details["junit_state"] = "no_report"
+            if any(key not in details for key in JUNIT_IDENTITY):
+                details["junit_prior_identity"] = {key: prior[key] for key in JUNIT_IDENTITY}
+        else:
+            details["junit_final"] = final
 
 
 def _junit_waiting_polls(cached: GitHubRecord | None) -> int:
@@ -165,10 +180,11 @@ async def fetch_checks(
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
         {
-            (record.fields["id"], record.details.get("completed_at")): record
+            record.fields["id"]: record
             for record in previous.records
+            if previous.complete or record.details.get("junit_state") == "no_report"
         }
-        if previous and previous.complete
+        if previous is not None
         else {}
     )
     async for row in api.pages(
@@ -207,8 +223,13 @@ async def fetch_checks(
         )
         passed = fields["status"] == "completed" and fields.get("conclusion") == "success"
         if is_failure(check) or passed:
-            cached = prior.get((fields["id"], details.get("completed_at")))
-            _carry_final_junit(details, fields, cached)
+            cached = prior.get(fields["id"])
+            if app_slug in (None, "github-actions"):
+                _carry_final_junit(details, fields, cached)
+            if cached is not None and cached.details.get("completed_at") != details.get(
+                "completed_at"
+            ):
+                cached = None
             evidence = "passed_tests" if passed else "annotations"
             actions_check = junit is not None and app_slug == "github-actions"
             has_junit_metadata = (
@@ -223,6 +244,10 @@ async def fetch_checks(
             )
             if has_junit_metadata or prior_junit_identity:
                 details["junit_eligible"] = True
+            if previous is not None and not previous.complete:
+                # The exact check's final result survives a list failure. Annotation reuse
+                # and retry cooldowns still require a complete previous result.
+                cached = None
             output = row.get("output")
             count = obj(output).get("annotations_count") if isinstance(output, dict) else None
             # A known zero is an evidence result. An unavailable, malformed or
@@ -251,16 +276,23 @@ async def fetch_checks(
             if passed and (has_junit_metadata or prior_junit_identity):
                 can_read = has_junit_metadata and evidence in details
                 junit_pending.append((check, cached, evidence, passed, can_read))
-            elif (
-                not passed
-                and (actions_check or prior_junit_identity)
-                and evidence in details
-                and not any(
-                    has_test_identity(entry["path"], entry["test_id"])
-                    for entry in details[evidence]
-                )
-            ):
-                junit_pending.append((check, cached, evidence, False, has_junit_metadata))
+            elif not passed and (actions_check or prior_junit_identity):
+                if evidence in details:
+                    if not any(
+                        has_test_identity(entry["path"], entry["test_id"])
+                        for entry in details[evidence]
+                    ):
+                        junit_pending.append((check, cached, evidence, False, has_junit_metadata))
+                elif (
+                    cached is not None
+                    and cached.fields == fields
+                    and (
+                        cached.details.get("junit_state") in JUNIT_OPEN_STATES
+                        or "junit_miss_remaining" in cached.details
+                    )
+                ):
+                    # An annotation gap cannot take an outstanding report off the queue.
+                    junit_pending.append((check, cached, evidence, False, False))
         checks.append(check)
     if len({check.key for check in checks}) != len(checks):
         raise ValueError("GitHub returned duplicate check IDs")
@@ -273,6 +305,8 @@ async def fetch_checks(
         # Give waiting first reads and retries a turn before newly expired cooldowns.
         junit_pending.sort(key=lambda entry: _junit_visit_order(entry[1]))
         for check, cached, evidence, passed, can_read in junit_pending:
+            if check.details.get("junit_state") == "no_report":
+                continue
             if (
                 not passed
                 or check.fields["id"] in recovery_check_ids
@@ -339,9 +373,14 @@ async def _read_junit(
             if pass_annotations:
                 details["junit_pass_annotations"] = pass_annotations
             return
-        remaining = cached.details.get("junit_miss_remaining")
+        # A legacy miss with no state is due for a fresh read so it can be classified.
+        pending = cached.details.get("junit_state") == "pending"
+        miss_key = "junit_miss_remaining" if pending else "junit_ineligible_remaining"
+        remaining = cached.details.get(miss_key)
         if type(remaining) is int and 0 < remaining <= JUNIT_MISS_REFRESHES:
-            details["junit_miss_remaining"] = remaining - 1
+            details[miss_key] = remaining - 1
+            if pending:
+                details["junit_state"] = "pending"
             return
         remaining = cached.details.get("junit_unavailable_remaining")
         if type(remaining) is int and 0 < remaining <= JUNIT_UNAVAILABLE_REFRESHES:
@@ -352,6 +391,7 @@ async def _read_junit(
         previously_attempted = (
             cached.details.get("junit_evidence") is True
             or "junit_miss_remaining" in cached.details
+            or "junit_ineligible_remaining" in cached.details
             or "junit_unavailable_remaining" in cached.details
             or cached.details.get("junit_state") == "retry_deferred"
         )
@@ -390,8 +430,12 @@ async def _read_junit(
     finally:
         budget.seconds_left -= clock() - start
     if report is None:
-        # Recheck after a few polls so a late upload still becomes evidence.
-        details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
+        details["junit_ineligible_remaining"] = JUNIT_MISS_REFRESHES
+    elif isinstance(report, str):
+        details["junit_state"] = report
+        if report == "pending":
+            # Recheck after a few polls so a late upload still becomes evidence.
+            details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
     else:
         details[evidence] = _merged_passes(pass_annotations, report) if passed else report
         details["junit_evidence"] = True

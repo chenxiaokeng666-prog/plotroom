@@ -7,8 +7,9 @@ import logging
 import re
 import zipfile
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import create_autospec
 
 import httpx
@@ -41,7 +42,8 @@ from plotroom.adapters.github.junit_xml import MAX_XML, junit_evidence
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
-from plotroom.core.github_projection import CHECKS, GitHubRecord, GitHubResource
+from plotroom.core.github import JUNIT_WAIT, ObservedPull, apply_pull_poll
+from plotroom.core.github_projection import CHECKS, GitHubRecord, GitHubResource, apply_resource
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import (
     FLAKE_EVENT,
@@ -52,6 +54,7 @@ from plotroom.core.merge_flakes import (
     record_same_head,
 )
 from plotroom.core.unit_of_work import UnitOfWork
+from test_github_details import NOW
 from test_merge_flakes import (
     FAILED_MAIN,
     FIRST,
@@ -155,10 +158,12 @@ class JUnitFixture(FlakeFixture):
         self.junit_fault = fault
         self.single_check = single_check
         self.lookups: list[str] = []
+        self.run_status = "completed"
         self.run_attempt: int | None = None  # the check head's run attempt, when not the default
         # A one-poll gap in the check list: "suite" leaves out the check suite, and
         # "annotations" makes check 101's annotations unreadable.
         self.check_gap = ""
+        self.missing_completion = False
         # The attempt each check's job ran in. An Actions job's id is its check run's id.
         self.attempts = {identifier: 2 if identifier == 102 else 1 for identifier in RESULTS}
         self.blob.bodies.update(
@@ -198,6 +203,7 @@ class JUnitFixture(FlakeFixture):
                 else identity
             ),
             "event": "push",
+            "status": self.run_status,
             "run_attempt": (
                 self.run_attempt
                 if sha == FIRST and self.run_attempt is not None
@@ -291,6 +297,8 @@ class JUnitFixture(FlakeFixture):
                 } or (identifier == 101 and self.check_gap == "annotations")
                 check_row = check(identifier, name, conclusion, sha, int(with_annotations))
                 check_row["check_suite"]["id"] = RUNS[sha]
+                if self.missing_completion:
+                    check_row.pop("completed_at")
                 if self.check_gap == "suite":
                     check_row["check_suite"] = None
                 if self.junit_fault != "legacy":
@@ -698,21 +706,104 @@ async def test_a_run_re_run_many_times_reads_only_its_checks_own_attempt(
     assert len(blob.downloads) == 2
 
 
-async def test_a_carried_over_job_without_its_report_is_a_verified_miss(
-    blob: ArchiveServer,
+@pytest.mark.parametrize("superseded", [False, True])
+@pytest.mark.parametrize("missing_completion", [False, True])
+async def test_finished_attempt_without_a_report_is_final(
+    blob: ArchiveServer, superseded: bool, missing_completion: bool
 ) -> None:
     fixture = JUnitFixture(blob, "missing", single_check=True)
-    fixture.run_attempt = 3
-    fixture.attempts.update({101: 2, 102: 3})  # the check ran in attempt 2; a later one re-ran it
+    fixture.missing_completion = missing_completion
+    if superseded:
+        fixture.run_status = "in_progress"
+        fixture.run_attempt = 3
+        fixture.attempts.update({101: 2, 102: 3})
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
         result = await fetch_checks(api, client, "fixture", FIRST)
-    details = result.records[0].details
-    assert details["annotations"] == []
-    assert details["junit_miss_remaining"] == JUNIT_MISS_REFRESHES
-    assert "junit_state" not in details
-    assert "/actions/runs/300/attempts/2/jobs" in fixture.lookups
+        assert fixture.lookups == [
+            "suite/300",
+            "/actions/jobs/101",
+            f"/actions/runs/300/attempts/{fixture.attempts[101]}/jobs",
+            "/actions/runs/300/artifacts",
+        ]
+        fixture.lookups.clear()
+        for poll in range(JUNIT_MISS_REFRESHES + 2):
+            details = result.records[0].details
+            assert details["annotations"] == []
+            assert details["junit_state"] == "no_report"
+            assert "junit_miss_remaining" not in details
+            assert "junit_failure" not in details
+            # A failed check-list refresh can leave complete records in an incomplete resource.
+            previous = replace(result, complete=False) if poll == 0 else result
+            fixture.check_gap = "suite" if poll == 1 else ""
+            fixture.missing_completion = missing_completion or poll == 1
+            result = await fetch_checks(api, client, "fixture", FIRST, previous)
+        assert not fixture.lookups
     assert not blob.downloads
+
+
+@pytest.mark.parametrize("state", ["deferred", "retry_deferred", "unavailable"])
+async def test_held_merged_pull_catches_up_on_its_next_read(
+    tmp_path: Path, blob: ArchiveServer, state: str
+) -> None:
+    fixture = JUnitFixture(blob, "missing")
+    api = GitHubReadClient(blob.origin, REPO)
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    clock = FixedClock()
+    observed = ObservedPull(4, "worker", FIRST, REPO, "merged", NOW, "")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        deferred = await fetch_checks(api, client, "fixture", FIRST, allow_junit_lookup=False)
+        row, second = deferred.records
+        # Legacy verified misses carried a countdown without a JUnit state.
+        second_details = second.details.copy()
+        del second_details["junit_state"], second_details["junit_deferred_polls"]
+        second_details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
+        checks = replace(
+            deferred,
+            records=(
+                replace(row, details={**row.details, "junit_state": state}),
+                replace(second, details=second_details),
+            ),
+        )
+        for restart in (False, True):
+            store = SqliteStore("demo", tmp_path)
+            await store.migrate()
+            ledger = Ledger(
+                store, build_catalog(github_repository=REPO), clock, github_repository=REPO
+            )
+            ledger.start()
+            try:
+                if not restart:
+                    await ledger.run(
+                        "system", lambda uow: apply_pull_poll(uow, REPO, None, (observed,), NOW)
+                    )
+                else:
+                    assert [pull.number for pull in await ledger.github_pull_targets(REPO)] == [4]
+                    previous = await ledger.github_resource(REPO, CHECKS, FIRST)
+                    checks = await fetch_checks(api, client, "fixture", FIRST, previous)
+                await ledger.run(
+                    "system",
+                    lambda uow, checks=checks: apply_resource(
+                        uow, REPO, CHECKS, FIRST, checks, NOW
+                    ),
+                )
+                pull = await ledger.pull_request(REPO, 4)
+                assert pull is not None
+                poller = GitHubDetailPoller(ledger, clock, api, credential)
+                await poller._record_pull_attempt(pull, True)  # pyright: ignore[reportPrivateUsage]
+                cursor = await ledger.fetch_cursor(REPO, "pull_details/4")
+                assert cursor is not None
+                if restart:
+                    assert not await ledger.github_pull_targets(REPO)
+                    assert [row.details["junit_state"] for row in checks.records] == [
+                        "no_report",
+                        "no_report",
+                    ]
+                else:
+                    assert cursor.watermark == f"{JUNIT_WAIT}1"
+            finally:
+                await ledger.stop()
+                await store.close()
 
 
 async def test_gate_only_checks_skip_junit_and_provider_limit_propagates(
@@ -746,19 +837,24 @@ async def test_junit_does_not_replace_a_later_structured_annotation(blob: Archiv
     assert len(blob.downloads) == 1
 
 
-async def test_verified_misses_expire_and_a_temporary_failure_is_read_again(
-    blob: ArchiveServer,
+@pytest.mark.parametrize("run_status", ["queued", "in_progress"])
+async def test_a_missing_report_is_retried_while_the_attempt_is_active(
+    blob: ArchiveServer, run_status: str
 ) -> None:
     fixture = JUnitFixture(blob, "missing", single_check=True)
+    fixture.run_status = run_status
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
         absent = await fetch_checks(api, client, "fixture", FIRST)
         assert absent.records[0].details["annotations"] == []
+        assert absent.records[0].details["junit_state"] == "pending"
         looked_up = fixture.lookups.copy()
         fixture.junit_fault = "job_unavailable"
-        for _ in range(JUNIT_MISS_REFRESHES):
+        for remaining in reversed(range(JUNIT_MISS_REFRESHES)):
             absent = await fetch_checks(api, client, "fixture", FIRST, absent)
             assert absent.records[0].details["annotations"] == []
+            assert absent.records[0].details["junit_state"] == "pending"
+            assert absent.records[0].details["junit_miss_remaining"] == remaining
             assert fixture.lookups == looked_up
         unavailable = await fetch_checks(api, client, "fixture", FIRST, absent)
         assert unavailable.records[0].details["junit_state"] == "unavailable"
@@ -774,6 +870,27 @@ async def test_verified_misses_expire_and_a_temporary_failure_is_read_again(
         assert available.records[0].details["junit_evidence"] is True
         assert available.records[0].details["annotations"][0]["test_id"] == "module::test_same"
     assert len(blob.downloads) == 1
+
+
+async def test_an_annotation_gap_keeps_an_active_attempt_eligible_for_retry(
+    blob: ArchiveServer,
+) -> None:
+    fixture = JUnitFixture(blob, "missing", single_check=True)
+    fixture.run_status = "in_progress"
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        result = await fetch_checks(api, client, "fixture", FIRST)
+        assert result.records[0].details["junit_state"] == "pending"
+        looked_up = fixture.lookups.copy()
+        fixture.check_gap = "annotations"
+        for _ in range(2):
+            result = await fetch_checks(api, client, "fixture", FIRST, result)
+            assert result.records[0].details["junit_state"] == "unavailable"
+            assert fixture.lookups == looked_up
+        fixture.check_gap = ""
+        fixture.run_status = "completed"
+        result = await fetch_checks(api, client, "fixture", FIRST, result)
+        assert result.records[0].details["junit_state"] == "no_report"
 
 
 async def test_green_check_without_relevant_failures_skips_junit(blob: ArchiveServer) -> None:
@@ -882,6 +999,7 @@ async def test_partial_actions_failure_metadata_preserves_evidence_certainty(
     fixture = JUnitFixture(
         blob, "annotations" if case == "structured" else "missing", single_check=True
     )
+    fixture.run_status = "in_progress"
     partial = case != "prior"
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1027,12 +1145,12 @@ async def test_budget_retries_last_check_after_its_initial_miss(
 
     async def evidence(
         _reader: JUnitReader, fields: dict[str, Any], _suite: int, *, passed: bool
-    ) -> list[dict[str, str]] | None:
+    ) -> list[dict[str, str]] | Literal["pending"]:
         identifier = fields["id"]
         attempts.append(identifier)
         if identifier == last and uploaded:
             return [{"path": "test.py", "test_id": "module::test_late", "excerpt": "failed"}]
-        return None
+        return "pending"
 
     monkeypatch.setattr(JUnitReader, "evidence", evidence)
     previous: GitHubResource | None = None
