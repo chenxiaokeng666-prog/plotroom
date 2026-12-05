@@ -36,9 +36,11 @@ from plotroom.core.github_projection import (
 )
 from plotroom.core.kodus_review import KODUS_CHECK_FINGERPRINT, KodusReviewPolicy
 from plotroom.core.merge_flakes import (
+    FAILURES,
     JUNIT_OPEN_STATES,
     has_test_identity,
     is_failure,
+    is_rollup_job,
     prior_check_failures,
     same_head_recovery,
 )
@@ -216,6 +218,67 @@ def _junit_visit_order(cached: GitHubRecord | None) -> tuple[int, int]:
     return tier, -_junit_waiting_polls(cached)
 
 
+def _retain_actions_jobs(junit: JUnitReader, checks: list[GitHubRecord]) -> None:
+    """Project job evidence from the attempt lists fetched for JUnit."""
+    by_link = {f"{junit.api.endpoint}/check-runs/{check.key}".lower(): check for check in checks}
+    for (run, attempt), jobs in sorted(junit.jobs.items(), reverse=True):
+        failures = [
+            job
+            for job in jobs
+            if isinstance(conclusion := job.get("conclusion"), str) and conclusion in FAILURES
+        ]
+        for job in failures:
+            link = job.get("check_run_url")
+            check = by_link.get(link.lower()) if isinstance(link, str) else None
+            if check is None or not is_failure(check):
+                continue
+            suite = check.details.get("suite_id")
+            if (
+                type(suite) is not int
+                or junit.runs.get(suite, {}).get("id") != run
+                or job.get("run_id") != run
+                or job.get("run_attempt", attempt) != attempt
+                or job.get("head_sha") != check.fields["head_sha"]
+                or any(job.get(key) != check.fields.get(key) for key in ("status", "conclusion"))
+            ):
+                continue
+            try:
+                steps = rows(job.get("steps"))
+            except ValueError:
+                steps = None
+            failed_steps = [step for step in steps or [] if step.get("conclusion") == "failure"]
+            runner = job.get("runner_id")
+            checks_dependencies = all(
+                isinstance(name := step.get("name"), str)
+                and name.casefold()
+                in {"check job results", "check matrix results", "check ci results"}
+                for step in failed_steps
+            )
+            dependency_check = checks_dependencies if failed_steps else None
+            start = _optional_time(job.get("started_at"))
+            details: Row = {
+                "run_id": run,
+                "attempt": attempt,
+                "started_at": start,
+                "completed_at": _optional_time(job.get("completed_at")),
+                "runner_id": runner if type(runner) is int and runner > 0 else None,
+                "checks_dependencies": dependency_check,
+            }
+            if start is not None and is_rollup_job(check.fields["name"], dependency_check):
+                # The API omits dependency edges. Every failed predecessor must be
+                # accounted for before a generic roll-up can be left out.
+                preceding: list[str | None] = []
+                for other in failures:
+                    end = _optional_time(other.get("completed_at"))
+                    if other is job or (end is not None and end > start):
+                        continue
+                    url = other.get("check_run_url")
+                    peer = by_link.get(url.lower()) if isinstance(url, str) else None
+                    preceding.append(peer.key if peer is not None and end is not None else None)
+                details["preceding_failures"] = preceding
+            check.details["actions_job"] = details
+
+
 async def fetch_checks(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
@@ -230,6 +293,7 @@ async def fetch_checks(
     kodus_review: KodusReviewPolicy | None = None,
 ) -> GitHubResource:
     checks: list[GitHubRecord] = []
+    history: Row = dict(previous.attributes.get("prior_failures", {})) if previous else {}
     junit = JUnitReader(api, client, token) if include_junit else None
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
@@ -272,6 +336,14 @@ async def fetch_checks(
         passed = fields["status"] == "completed" and fields.get("conclusion") == "success"
         if is_failure(check) or passed:
             cached = prior.get(fields["id"])
+            prior_failure = history.get(check.key)
+            if (
+                prior_failure is not None
+                and prior_failure["fields"] == fields
+                and prior_failure["details"].get("completed_at") == details.get("completed_at")
+                and "actions_job" in prior_failure["details"]
+            ):
+                details["actions_job"] = prior_failure["details"]["actions_job"]
             if app_slug in (None, "github-actions"):
                 _carry_final_junit(details, fields, cached)
                 _carry_junit_job(details, fields, cached)
@@ -388,7 +460,7 @@ async def fetch_checks(
             # An attempt's job list costs one read for all its checks: a check this poll could
             # not reach keeps its job from a list another check's lookup already verified.
             _sibling_job(junit, check.details, check.fields, cached)
-    history = dict(previous.attributes.get("prior_failures", {})) if previous else {}
+        _retain_actions_jobs(junit, checks)
     for check in checks:
         if is_failure(check):
             # On a failed evidence read, replace the old occurrence with the incomplete
