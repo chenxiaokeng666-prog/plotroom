@@ -278,6 +278,11 @@ The report limits are 1 MiB compressed, 4 MiB uncompressed and 5,000 testcases.
 At most 300 testcases may have failures or errors, matching the limit for
 structured check annotations.
 Plotroom reads a check's own job and only that job's attempt, however often the run was re-run.
+Each read in a lookup has its own time bound, and the lookups of one poll share an 8-second budget.
+Once a check's job is verified in a finished attempt, the check keeps it, and the job and its
+attempt's list are not read again: a lookup that the budget cuts off after that point picks up at
+the artifact on a later poll. Other checks listed in the same finished attempt take their jobs from
+that list without a request, unless their own read was refused.
 An artifact that has expired, is over these limits or is not a valid report is not read again.
 Neither is a check that is not an Actions job, or whose job name is not unique in its attempt.
 Such a check keeps its annotations. Its JUnit state is recorded as `unreadable` with the cause,
