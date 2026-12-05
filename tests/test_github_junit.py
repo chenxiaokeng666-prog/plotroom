@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import create_autospec
 
 import httpx
@@ -23,6 +23,7 @@ from plotroom.adapters.github import (
     LocalGitHubCredential,
     PullRequestFetcher,
 )
+from plotroom.adapters.github import ci as ci_adapter
 from plotroom.adapters.github import (
     details as details_adapter,
 )
@@ -43,7 +44,8 @@ from plotroom.adapters.github.junit_xml import MAX_XML, junit_evidence
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.catalog import build_catalog
-from plotroom.core.github_projection import CHECKS, GitHubRecord, GitHubResource
+from plotroom.core.github import JUNIT_WAIT, ObservedPull, apply_pull_poll
+from plotroom.core.github_projection import CHECKS, GitHubRecord, GitHubResource, apply_resource
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import (
     FLAKE_EVENT,
@@ -54,6 +56,7 @@ from plotroom.core.merge_flakes import (
     record_same_head,
 )
 from plotroom.core.unit_of_work import UnitOfWork
+from test_github_details import NOW
 from test_merge_flakes import (
     API,
     FAILED_MAIN,
@@ -134,6 +137,7 @@ async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None
                 "repository": identity,
                 "head_repository": identity,
                 "run_attempt": 3,
+                "status": "completed",
             }
             return httpx.Response(200, json={"workflow_runs": [run], "total_count": 1})
         if path.startswith("/actions/jobs/"):
@@ -175,7 +179,7 @@ async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None
     await record_same_head(uow, REPO, previous)
     assert [call.args[0].fields["check_id"] for call in uow.append.await_args_list] == [101]
     assert requests.count("/actions/runs") == 3
-    assert sum(path.startswith("/actions/jobs/") for path in requests) == 5
+    assert sum(path.startswith("/actions/jobs/") for path in requests) == 3
     assert sum(path.endswith("/jobs") for path in requests) == 3
 
 
@@ -258,10 +262,12 @@ class JUnitFixture(FlakeFixture):
         self.junit_fault = fault
         self.single_check = single_check
         self.lookups: list[str] = []
+        self.run_status = "completed"
         self.run_attempt: int | None = None  # the check head's run attempt, when not the default
         # A one-poll gap in the check list: "suite" leaves out the check suite, and
         # "annotations" makes check 101's annotations unreadable.
         self.check_gap = ""
+        self.missing_completion = False
         # The attempt each check's job ran in. An Actions job's id is its check run's id.
         self.attempts = {identifier: 2 if identifier == 102 else 1 for identifier in RESULTS}
         self.blob.bodies.update(
@@ -301,6 +307,7 @@ class JUnitFixture(FlakeFixture):
                 else identity
             ),
             "event": "push",
+            "status": self.run_status,
             "run_attempt": (
                 self.run_attempt
                 if sha == FIRST and self.run_attempt is not None
@@ -394,6 +401,8 @@ class JUnitFixture(FlakeFixture):
                 } or (identifier == 101 and self.check_gap == "annotations")
                 check_row = check(identifier, name, conclusion, sha, int(with_annotations))
                 check_row["check_suite"]["id"] = RUNS[sha]
+                if self.missing_completion:
+                    check_row.pop("completed_at")
                 if self.check_gap == "suite":
                     check_row["check_suite"] = None
                 if self.junit_fault != "legacy":
@@ -435,6 +444,9 @@ class JUnitFixture(FlakeFixture):
                 jobs[1] = dict(jobs[0])
             if self.junit_fault == "wrong_attempt":
                 jobs[0]["run_attempt"] = attempt + 1
+            if self.junit_fault == "listed_without_attempt":
+                for job in jobs:
+                    del job["run_attempt"]
             return httpx.Response(
                 200,
                 json={
@@ -801,21 +813,325 @@ async def test_a_run_re_run_many_times_reads_only_its_checks_own_attempt(
     assert len(blob.downloads) == 2
 
 
-async def test_a_carried_over_job_without_its_report_is_a_verified_miss(
+def slowed(
+    fixture: JUnitFixture, requested: list[list[str]], *, jobs: float, artifacts: float = 0.0
+) -> Any:
+    """Serve the fixture with a slow attempt job list and artifacts read, logging each poll."""
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requested[-1].append(request.url.raw_path.decode())
+        if "/attempts/" in path:
+            await asyncio.sleep(jobs)
+        elif path.endswith("/artifacts"):
+            await asyncio.sleep(artifacts)
+        return fixture.handle(request)
+
+    return handle
+
+
+async def test_a_slow_attempt_list_resolves_over_later_polls(
+    blob: ArchiveServer, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list alone outlasts the old whole-lookup cap; each read now has its own bound, and
+    # the list with the artifacts read outlasts one poll's budget. Wide margins: the sleeps
+    # only ever make a read slower.
+    monkeypatch.setattr(ci_adapter, "MAX_JUNIT_LOOKUP_SECONDS", 0.5, raising=False)
+    monkeypatch.setattr(junit_adapter, "STEP_SECONDS", 2.0, raising=False)
+    requests: dict[int, list[str]] = {}
+    for attempts in (6, 50):
+        fixture = JUnitFixture(blob, single_check=True)
+        fixture.run_attempt = attempts
+        fixture.attempts[101] = attempts
+        requested: list[list[str]] = []
+        handle = slowed(fixture, requested, jobs=0.7, artifacts=0.9)
+        api = GitHubReadClient(blob.origin, REPO)
+        observed: GitHubResource | None = None
+        details: dict[str, Any] = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            # A poll that may not look up sits between the two halves.
+            for poll, lookup in enumerate((True, False, True)):
+                requested.append([])
+                observed = await fetch_checks(
+                    api,
+                    client,
+                    "fixture",
+                    FIRST,
+                    observed,
+                    # The first poll's budget cuts the artifacts read; the last has room.
+                    junit_budget=JUnitBudget(seconds_left=1.5 if poll == 0 else 8.0),
+                    allow_junit_lookup=lookup,
+                )
+                details = observed.records[0].details
+                assert details["junit_job"] == {
+                    "run": 300,
+                    "attempt": attempts,
+                    "name": "same-head",
+                }
+                if poll < 2:
+                    assert details["junit_state"] == "retry_deferred"
+                    assert "junit_failure" not in details
+                    assert "junit_unavailable_remaining" not in details
+        assert details["junit_evidence"] is True
+        assert details["annotations"][0]["test_id"] == "module::test_same"
+        assert any("/attempts/" in path for path in requested[0])
+        assert not requested[1][1:]  # the poll without a lookup reads only the check list
+        # The resolving poll reads neither the job nor its attempt's list again.
+        assert not [
+            path for path in requested[2] if "/actions/jobs/" in path or "/attempts/" in path
+        ]
+        requests[attempts] = [
+            path.replace(f"/attempts/{attempts}/", "/attempts/N/").replace(
+                f"plotroom-junit-300-{attempts}-", "plotroom-junit-300-N-"
+            )
+            for poll in requested
+            for path in poll
+        ]
+    assert requests[6] == requests[50]
+    assert not [r for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+
+
+async def test_a_kept_job_outlasts_a_poll_without_the_suite_or_completion(
+    blob: ArchiveServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(junit_adapter, "STEP_SECONDS", 2.0, raising=False)
+    fixture = JUnitFixture(blob, single_check=True)
+    requested: list[list[str]] = []
+    handle = slowed(fixture, requested, jobs=0.7, artifacts=0.9)
+    api = GitHubReadClient(blob.origin, REPO)
+    observed: GitHubResource | None = None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        for poll in range(3):
+            requested.append([])
+            fixture.check_gap = "suite" if poll == 1 else ""
+            fixture.missing_completion = poll == 1
+            observed = await fetch_checks(
+                api,
+                client,
+                "fixture",
+                FIRST,
+                observed,
+                junit_budget=JUnitBudget(seconds_left=1.5 if poll == 0 else 8.0),
+            )
+            assert observed.records[0].details["junit_job"]["attempt"] == 1
+    assert observed is not None
+    assert observed.records[0].details["junit_evidence"] is True
+    assert not [path for path in requested[2] if "/actions/jobs/" in path or "/attempts/" in path]
+
+
+async def test_a_refused_read_is_not_replaced_by_a_list_after_its_cooldown(
     blob: ArchiveServer,
 ) -> None:
+    fixture = JUnitFixture(blob, "listed_name_differs")
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        waiting = await fetch_checks(api, client, "fixture", FIRST, allow_junit_lookup=False)
+        # 101's direct read was refused and its cooldown has just ended; 103 waits for a first
+        # read, so its lookup lists attempt 1 before 101's turn.
+        refused, sibling = waiting.records
+        refused = replace(
+            refused,
+            details={
+                **refused.details,
+                "junit_state": "unavailable",
+                "junit_failure": "JUnitEvidenceError, inconsistent",
+                "junit_unavailable_remaining": 0,
+            },
+        )
+        observed = await fetch_checks(
+            api, client, "fixture", FIRST, replace(waiting, records=(refused, sibling))
+        )
+    own, other = (record.details for record in observed.records)
+    assert other["junit_evidence"] is True
+    assert "/actions/jobs/101" in fixture.lookups
+    assert own["junit_state"] == "unavailable"
+    assert "junit_job" not in own
+
+
+@pytest.mark.parametrize("case", ["whole_poll", "late", "slow_read"])
+async def test_only_a_lookup_cut_off_by_the_poll_waits_quietly(
+    blob: ArchiveServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    monkeypatch.setattr(
+        junit_adapter, "STEP_SECONDS", 0.3 if case == "slow_read" else 1.4, raising=False
+    )
+    fixture = JUnitFixture(blob, single_check=True)
+    requested: list[list[str]] = [[]]
+    handle = slowed(fixture, requested, jobs=0.7)
+    if case == "late":
+        # Another lookup already spent most of this poll.
+        budget = JUnitBudget(seconds_left=2.0)
+        budget.seconds_left = 0.5
+    else:
+        budget = JUnitBudget(seconds_left=0.5 if case == "whole_poll" else 8.0)
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        result = await fetch_checks(api, client, "fixture", FIRST, junit_budget=budget)
+    details = result.records[0].details
+    said = [r.getMessage() for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+    assert "junit_job" not in details
+    if case == "late":
+        # It had no fair turn: it waits, without a cause or a cooldown.
+        assert details["junit_state"] == "retry_deferred"
+        assert "junit_failure" not in details
+        assert not said
+    else:
+        # A whole poll that verified nothing, or a read over its own bound, is a failure.
+        assert details["junit_state"] == "unavailable"
+        assert details["junit_unavailable_remaining"] == JUNIT_UNAVAILABLE_REFRESHES
+        assert details["junit_failure"].startswith("TimeoutError")
+        assert len(said) == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["", "same_poll", "listed_name_differs", "listed_without_attempt", "live"]
+)
+async def test_one_attempt_list_attributes_the_checks_it_lists(
+    blob: ArchiveServer, case: str
+) -> None:
+    fixture = JUnitFixture(blob, case if case not in {"live", "same_poll"} else "")
+    if case == "live":
+        fixture.run_status = "in_progress"
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        if case == "same_poll":
+            # Check 103's lookup comes after 101's read the list: its own job is not read.
+            result = await fetch_checks(api, client, "fixture", FIRST)
+            assert all(record.details["junit_evidence"] is True for record in result.records)
+            assert "/actions/jobs/101" in fixture.lookups
+            assert "/actions/jobs/103" not in fixture.lookups
+            assert fixture.lookups.count("/actions/runs/300/attempts/1/jobs") == 1
+            return
+        # One lookup: check 101 lists attempt 1, which also has check 103.
+        first = await fetch_checks(
+            api, client, "fixture", FIRST, junit_budget=JUnitBudget(attempts_left=1)
+        )
+        own, sibling = (record.details for record in first.records)
+        assert sibling["junit_state"] == "deferred"
+        if case == "listed_name_differs":
+            # 101's direct read contradicts its listed row, a temporary refusal: the list
+            # does not stand in for that read. 103's row agrees with everything.
+            assert own["junit_state"] == "unavailable"
+            assert "junit_job" not in own
+            assert sibling["junit_job"] == {"run": 300, "attempt": 1, "name": "outside-files"}
+            return
+        assert own["junit_evidence"] is True
+        if case:
+            # A row without its own attempt, or a list that can still grow, proves nothing.
+            assert "junit_job" not in sibling
+            assert ("junit_job" in own) == (case != "live")
+            return
+        assert own["junit_job"] == {"run": 300, "attempt": 1, "name": "same-head"}
+        assert sibling["junit_job"] == {"run": 300, "attempt": 1, "name": "outside-files"}
+        fixture.lookups.clear()
+        second = await fetch_checks(
+            api, client, "fixture", FIRST, first, junit_budget=JUnitBudget(attempts_left=1)
+        )
+    assert second.records[1].details["junit_evidence"] is True
+    assert fixture.lookups == ["suite/300", "/actions/runs/300/artifacts"]
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+@pytest.mark.parametrize("missing_completion", [False, True])
+async def test_finished_attempt_without_a_report_is_final(
+    blob: ArchiveServer, superseded: bool, missing_completion: bool
+) -> None:
     fixture = JUnitFixture(blob, "missing", single_check=True)
-    fixture.run_attempt = 3
-    fixture.attempts.update({101: 2, 102: 3})  # the check ran in attempt 2; a later one re-ran it
+    fixture.missing_completion = missing_completion
+    if superseded:
+        fixture.run_status = "in_progress"
+        fixture.run_attempt = 3
+        fixture.attempts.update({101: 2, 102: 3})
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
         result = await fetch_checks(api, client, "fixture", FIRST)
-    details = result.records[0].details
-    assert details["annotations"] == []
-    assert details["junit_miss_remaining"] == JUNIT_MISS_REFRESHES
-    assert "junit_state" not in details
-    assert "/actions/runs/300/attempts/2/jobs" in fixture.lookups
+        assert fixture.lookups == [
+            "suite/300",
+            "/actions/jobs/101",
+            f"/actions/runs/300/attempts/{fixture.attempts[101]}/jobs",
+            "/actions/runs/300/artifacts",
+        ]
+        fixture.lookups.clear()
+        for poll in range(JUNIT_MISS_REFRESHES + 2):
+            details = result.records[0].details
+            assert details["annotations"] == []
+            assert details["junit_state"] == "no_report"
+            assert "junit_miss_remaining" not in details
+            assert "junit_failure" not in details
+            # A failed check-list refresh can leave complete records in an incomplete resource.
+            previous = replace(result, complete=False) if poll == 0 else result
+            fixture.check_gap = "suite" if poll == 1 else ""
+            fixture.missing_completion = missing_completion or poll == 1
+            result = await fetch_checks(api, client, "fixture", FIRST, previous)
+        assert not fixture.lookups
     assert not blob.downloads
+
+
+@pytest.mark.parametrize("state", ["deferred", "retry_deferred", "unavailable"])
+async def test_held_merged_pull_catches_up_on_its_next_read(
+    tmp_path: Path, blob: ArchiveServer, state: str
+) -> None:
+    fixture = JUnitFixture(blob, "missing")
+    api = GitHubReadClient(blob.origin, REPO)
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    clock = FixedClock()
+    observed = ObservedPull(4, "worker", FIRST, REPO, "merged", NOW, "")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        deferred = await fetch_checks(api, client, "fixture", FIRST, allow_junit_lookup=False)
+        row, second = deferred.records
+        # Legacy verified misses carried a countdown without a JUnit state.
+        second_details = second.details.copy()
+        del second_details["junit_state"], second_details["junit_deferred_polls"]
+        second_details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
+        checks = replace(
+            deferred,
+            records=(
+                replace(row, details={**row.details, "junit_state": state}),
+                replace(second, details=second_details),
+            ),
+        )
+        for restart in (False, True):
+            store = SqliteStore("demo", tmp_path)
+            await store.migrate()
+            ledger = Ledger(
+                store, build_catalog(github_repository=REPO), clock, github_repository=REPO
+            )
+            ledger.start()
+            try:
+                if not restart:
+                    await ledger.run(
+                        "system", lambda uow: apply_pull_poll(uow, REPO, None, (observed,), NOW)
+                    )
+                else:
+                    assert [pull.number for pull in await ledger.github_pull_targets(REPO)] == [4]
+                    previous = await ledger.github_resource(REPO, CHECKS, FIRST)
+                    checks = await fetch_checks(api, client, "fixture", FIRST, previous)
+                await ledger.run(
+                    "system",
+                    lambda uow, checks=checks: apply_resource(
+                        uow, REPO, CHECKS, FIRST, checks, NOW
+                    ),
+                )
+                pull = await ledger.pull_request(REPO, 4)
+                assert pull is not None
+                poller = GitHubDetailPoller(ledger, clock, api, credential)
+                await poller._record_pull_attempt(pull, True)  # pyright: ignore[reportPrivateUsage]
+                cursor = await ledger.fetch_cursor(REPO, "pull_details/4")
+                assert cursor is not None
+                if restart:
+                    assert not await ledger.github_pull_targets(REPO)
+                    assert [row.details["junit_state"] for row in checks.records] == [
+                        "no_report",
+                        "no_report",
+                    ]
+                else:
+                    assert cursor.watermark == f"{JUNIT_WAIT}1"
+            finally:
+                await ledger.stop()
+                await store.close()
 
 
 async def test_gate_only_checks_skip_junit_and_provider_limit_propagates(
@@ -849,20 +1165,29 @@ async def test_junit_does_not_replace_a_later_structured_annotation(blob: Archiv
     assert len(blob.downloads) == 1
 
 
-async def test_verified_misses_expire_and_a_temporary_failure_is_read_again(
-    blob: ArchiveServer,
+@pytest.mark.parametrize("run_status", ["queued", "in_progress"])
+@pytest.mark.parametrize("missing_completion", [False, True])
+async def test_a_missing_report_is_retried_while_the_attempt_is_active(
+    blob: ArchiveServer, run_status: str, missing_completion: bool
 ) -> None:
     fixture = JUnitFixture(blob, "missing", single_check=True)
+    fixture.run_status = run_status
+    fixture.missing_completion = missing_completion
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
         absent = await fetch_checks(api, client, "fixture", FIRST)
         assert absent.records[0].details["annotations"] == []
+        assert absent.records[0].details["junit_state"] == "pending"
         looked_up = fixture.lookups.copy()
         fixture.junit_fault = "job_unavailable"
-        for _ in range(JUNIT_MISS_REFRESHES):
+        for remaining in reversed(range(JUNIT_MISS_REFRESHES)):
+            fixture.missing_completion = missing_completion or remaining == JUNIT_MISS_REFRESHES - 1
             absent = await fetch_checks(api, client, "fixture", FIRST, absent)
             assert absent.records[0].details["annotations"] == []
+            assert absent.records[0].details["junit_state"] == "pending"
+            assert absent.records[0].details["junit_miss_remaining"] == remaining
             assert fixture.lookups == looked_up
+        fixture.missing_completion = False
         unavailable = await fetch_checks(api, client, "fixture", FIRST, absent)
         assert unavailable.records[0].details["junit_state"] == "unavailable"
         assert unavailable.records[0].details["annotations"] == []
@@ -877,6 +1202,28 @@ async def test_verified_misses_expire_and_a_temporary_failure_is_read_again(
         assert available.records[0].details["junit_evidence"] is True
         assert available.records[0].details["annotations"][0]["test_id"] == "module::test_same"
     assert len(blob.downloads) == 1
+
+
+async def test_an_annotation_gap_keeps_an_active_attempt_eligible_for_retry(
+    blob: ArchiveServer,
+) -> None:
+    fixture = JUnitFixture(blob, "missing", single_check=True)
+    fixture.run_status = "in_progress"
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        result = await fetch_checks(api, client, "fixture", FIRST)
+        assert result.records[0].details["junit_state"] == "pending"
+        looked_up = fixture.lookups.copy()
+        fixture.check_gap = "annotations"
+        result = replace(result, complete=False)  # an intervening check-list failure
+        for _ in range(2):
+            result = await fetch_checks(api, client, "fixture", FIRST, result)
+            assert result.records[0].details["junit_state"] == "unavailable"
+            assert fixture.lookups == looked_up
+        fixture.check_gap = ""
+        fixture.run_status = "completed"
+        result = await fetch_checks(api, client, "fixture", FIRST, result)
+        assert result.records[0].details["junit_state"] == "no_report"
 
 
 async def test_green_check_without_relevant_failures_skips_junit(blob: ArchiveServer) -> None:
@@ -985,6 +1332,7 @@ async def test_partial_actions_failure_metadata_preserves_evidence_certainty(
     fixture = JUnitFixture(
         blob, "annotations" if case == "structured" else "missing", single_check=True
     )
+    fixture.run_status = "in_progress"
     partial = case != "prior"
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1078,7 +1426,12 @@ async def test_detail_poll_rotates_optional_work_past_expiring_misses(
         return response
 
     async def absent(
-        _reader: JUnitReader, fields: dict[str, Any], _suite: int, *, passed: bool
+        _reader: JUnitReader,
+        fields: dict[str, Any],
+        _suite: int,
+        *,
+        passed: bool,
+        job: object = None,
     ) -> None:
         attempted.append(fields["id"])
 
@@ -1129,13 +1482,18 @@ async def test_budget_retries_last_check_after_its_initial_miss(
         return httpx.Response(200, json={"check_runs": checks, "total_count": len(checks)})
 
     async def evidence(
-        _reader: JUnitReader, fields: dict[str, Any], _suite: int, *, passed: bool
-    ) -> list[dict[str, str]] | None:
+        _reader: JUnitReader,
+        fields: dict[str, Any],
+        _suite: int,
+        *,
+        passed: bool,
+        job: object = None,
+    ) -> list[dict[str, str]] | Literal["pending"]:
         identifier = fields["id"]
         attempts.append(identifier)
         if identifier == last and uploaded:
             return [{"path": "test.py", "test_id": "module::test_late", "excerpt": "failed"}]
-        return None
+        return "pending"
 
     monkeypatch.setattr(JUnitReader, "evidence", evidence)
     previous: GitHubResource | None = None

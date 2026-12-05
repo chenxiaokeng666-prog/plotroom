@@ -4,7 +4,7 @@ import asyncio
 import logging
 import traceback
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,8 +25,11 @@ from plotroom.adapters.github.read import (
     rows,
     string,
 )
+from plotroom.core.events import format_time
 from plotroom.core.github_projection import (
     MAIN_CI_WINDOW,
+    TIP_FIRST_SEEN,
+    TIP_HAS_RUN,
     TIP_UNFINISHED,
     GitHubRecord,
     GitHubResource,
@@ -34,12 +37,14 @@ from plotroom.core.github_projection import (
 from plotroom.core.kodus_review import KODUS_CHECK_FINGERPRINT, KodusReviewPolicy
 from plotroom.core.merge_flakes import (
     FAILURES,
+    JUNIT_OPEN_STATES,
     has_test_identity,
     is_failure,
     is_rollup_job,
     prior_check_failures,
     same_head_recovery,
 )
+from plotroom.ports.clock import Clock
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +53,6 @@ MAX_FAILURE_HISTORY = 100
 JUNIT_MISS_REFRESHES = 4
 JUNIT_UNAVAILABLE_REFRESHES = 2
 UNFINISHED_JOBS_REFRESHES = 4  # polls a cut-off run's kept job list serves between re-reads
-MAX_JUNIT_LOOKUP_SECONDS = 4.0
 PENDING_WORKFLOW_STATUSES = frozenset(
     {"expected", "in_progress", "pending", "queued", "requested", "waiting"}
 )
@@ -59,20 +63,33 @@ JUNIT_IDENTITY = ("app_id", "suite_id")
 
 @dataclass
 class JUnitBudget:
-    """Bound uncached optional lookup time and work within a detail poll."""
+    """Bound uncached optional lookup time and work within a detail poll.
+
+    A lookup may use all the time left: each of its reads has its own bound, and a lookup cut
+    off by this budget keeps the steps it verified.
+    """
 
     attempts_left: int = 8
     seconds_left: float = 8.0
+    seconds: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.seconds = self.seconds_left
 
     @property
     def exhausted(self) -> bool:
         return self.attempts_left <= 0 or self.seconds_left <= 0
 
+    @property
+    def unspent(self) -> bool:
+        """No lookup has spent any of this poll's time yet."""
+        return self.seconds_left >= self.seconds
+
     def claim(self) -> float | None:
         if self.exhausted:
             return None
         self.attempts_left -= 1
-        return min(self.seconds_left, MAX_JUNIT_LOOKUP_SECONDS)
+        return self.seconds_left
 
 
 def _status(row: Row) -> dict[str, Any]:
@@ -122,20 +139,72 @@ def _retain_junit_identity(check: GitHubRecord, cached: GitHubRecord | None, app
 
 
 def _carry_final_junit(details: Row, fields: Row, cached: GitHubRecord | None) -> None:
-    """Keep a final JUnit refusal for the same check. No later read can change it, so a poll
-    that skips the read, or cannot start it for want of metadata, does not reopen it."""
-    if cached is None or not isinstance(final := cached.details.get("junit_final"), str):
+    """Keep a final JUnit result for the same check across refreshes."""
+    if cached is None:
         return
+    final = cached.details.get("junit_final")
+    no_report = cached.details.get("junit_state") == "no_report"
+    if not (isinstance(final, str) or no_report):
+        return
+    completion = details.get("completed_at")
+    prior_completion = cached.details.get("completed_at")
+    same_completion = completion is not None and completion == prior_completion
+    if no_report and (completion is None or prior_completion is None):
+        # An exact Actions job has one check ID even if a check-list read omits its time.
+        same_completion = True
     prior: Row = cached.details.get("junit_prior_identity", cached.details)
     if (
         cached.fields == fields
-        and details.get("completed_at") is not None
+        and same_completion
         and all(
             prior.get(key) is not None and details.get(key, prior[key]) == prior[key]
             for key in JUNIT_IDENTITY
         )
     ):
-        details["junit_final"] = final
+        if no_report:
+            details["junit_state"] = "no_report"
+            if any(key not in details for key in JUNIT_IDENTITY):
+                details["junit_prior_identity"] = {key: prior[key] for key in JUNIT_IDENTITY}
+        else:
+            details["junit_final"] = final
+
+
+def _carry_junit_job(details: Row, fields: Row, cached: GitHubRecord | None) -> None:
+    """Keep a check's verified job across refreshes. It came from a finished attempt, so no
+    later read can change it, and a poll that skips the lookup does not lose it."""
+    if cached is None or not isinstance(job := cached.details.get("junit_job"), dict):
+        return
+    completion = details.get("completed_at")
+    prior_completion = cached.details.get("completed_at")
+    prior: Row = cached.details.get("junit_prior_identity", cached.details)
+    if (
+        cached.fields == fields
+        and (completion is None or prior_completion is None or completion == prior_completion)
+        and all(
+            prior.get(key) is not None and details.get(key, prior[key]) == prior[key]
+            for key in JUNIT_IDENTITY
+        )
+    ):
+        details["junit_job"] = job
+        if any(key not in details for key in JUNIT_IDENTITY):
+            # A poll without the suite keeps the identity, so the next one can carry the job.
+            details["junit_prior_identity"] = {key: prior[key] for key in JUNIT_IDENTITY}
+
+
+def _sibling_job(
+    reader: JUnitReader, details: Row, fields: Row, cached: GitHubRecord | None
+) -> None:
+    """Take a check's job from an attempt list already read, at no request. A check whose own
+    read was refused, now or before its cooldown ended, is left to that read: the list must not
+    stand in for it."""
+    if not (
+        "junit_job" in details
+        or "junit_failure" in details
+        or (cached is not None and "junit_failure" in cached.details)
+        or details.get("junit_evidence")
+        or details.get("junit_state") in ("no_report", "unreadable")
+    ) and (job := reader.known_job(fields, details["suite_id"])):
+        details["junit_job"] = job
 
 
 def _junit_waiting_polls(cached: GitHubRecord | None) -> int:
@@ -228,12 +297,7 @@ async def fetch_checks(
     junit = JUnitReader(api, client, token) if include_junit else None
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
-        {
-            (record.fields["id"], record.details.get("completed_at")): record
-            for record in previous.records
-        }
-        if previous and previous.complete
-        else {}
+        {record.fields["id"]: record for record in previous.records} if previous is not None else {}
     )
     async for row in api.pages(
         client,
@@ -271,7 +335,7 @@ async def fetch_checks(
         )
         passed = fields["status"] == "completed" and fields.get("conclusion") == "success"
         if is_failure(check) or passed:
-            cached = prior.get((fields["id"], details.get("completed_at")))
+            cached = prior.get(fields["id"])
             prior_failure = history.get(check.key)
             if (
                 prior_failure is not None
@@ -280,7 +344,23 @@ async def fetch_checks(
                 and "actions_job" in prior_failure["details"]
             ):
                 details["actions_job"] = prior_failure["details"]["actions_job"]
-            _carry_final_junit(details, fields, cached)
+            if app_slug in (None, "github-actions"):
+                _carry_final_junit(details, fields, cached)
+                _carry_junit_job(details, fields, cached)
+            completion = details.get("completed_at")
+            prior_completion = cached.details.get("completed_at") if cached is not None else None
+            same_completion = completion == prior_completion
+            was_open = (
+                cached is not None
+                and cached.fields == fields
+                and (same_completion or completion is None or prior_completion is None)
+                and (
+                    cached.details.get("junit_state") in JUNIT_OPEN_STATES
+                    or "junit_miss_remaining" in cached.details
+                )
+            )
+            if not (same_completion or was_open):
+                cached = None
             evidence = "passed_tests" if passed else "annotations"
             actions_check = junit is not None and app_slug == "github-actions"
             has_junit_metadata = (
@@ -295,6 +375,10 @@ async def fetch_checks(
             )
             if has_junit_metadata or prior_junit_identity:
                 details["junit_eligible"] = True
+            if previous is not None and not previous.complete:
+                # Keep the exact check's lookup state across a list failure. Annotation
+                # reuse and retry cooldowns still require a complete previous result.
+                cached = None
             output = row.get("output")
             count = obj(output).get("annotations_count") if isinstance(output, dict) else None
             # A known zero is an evidence result. An unavailable, malformed or
@@ -302,6 +386,7 @@ async def fetch_checks(
             if type(count) is int and 0 <= count <= 300:
                 if (
                     cached
+                    and same_completion
                     and cached.details.get("annotation_count") == count
                     and not cached.details.get("junit_evidence")
                     and not prior_junit_identity
@@ -323,16 +408,16 @@ async def fetch_checks(
             if passed and (has_junit_metadata or prior_junit_identity):
                 can_read = has_junit_metadata and evidence in details
                 junit_pending.append((check, cached, evidence, passed, can_read))
-            elif (
-                not passed
-                and (actions_check or prior_junit_identity)
-                and evidence in details
-                and not any(
-                    has_test_identity(entry["path"], entry["test_id"])
-                    for entry in details[evidence]
-                )
-            ):
-                junit_pending.append((check, cached, evidence, False, has_junit_metadata))
+            elif not passed and (actions_check or prior_junit_identity):
+                if evidence in details:
+                    if not any(
+                        has_test_identity(entry["path"], entry["test_id"])
+                        for entry in details[evidence]
+                    ):
+                        junit_pending.append((check, cached, evidence, False, has_junit_metadata))
+                elif was_open:
+                    # An annotation gap cannot take an outstanding report off the queue.
+                    junit_pending.append((check, cached, evidence, False, False))
         checks.append(check)
     if len({check.key for check in checks}) != len(checks):
         raise ValueError("GitHub returned duplicate check IDs")
@@ -344,7 +429,10 @@ async def fetch_checks(
         ]
         # Give waiting first reads and retries a turn before newly expired cooldowns.
         junit_pending.sort(key=lambda entry: _junit_visit_order(entry[1]))
+        read: list[tuple[GitHubRecord, GitHubRecord | None]] = []
         for check, cached, evidence, passed, can_read in junit_pending:
+            if check.details.get("junit_state") == "no_report":
+                continue
             if (
                 not passed
                 or check.fields["id"] in recovery_check_ids
@@ -367,6 +455,11 @@ async def fetch_checks(
                     passed=passed,
                     allow_lookup=allow_junit_lookup,
                 )
+                read.append((check, cached))
+        for check, cached in read:
+            # An attempt's job list costs one read for all its checks: a check this poll could
+            # not reach keeps its job from a list another check's lookup already verified.
+            _sibling_job(junit, check.details, check.fields, cached)
         _retain_actions_jobs(junit, checks)
     for check in checks:
         if is_failure(check):
@@ -395,7 +488,10 @@ async def _read_junit(
     if (
         cached is not None
         and cached.fields == check.fields
-        and details.get("completed_at") is not None
+        and (
+            details.get("completed_at") is not None
+            or cached.details.get("junit_state") == "pending"
+        )
         and all(
             cached.details.get(key) == details[key]
             for key in ("app_id", "suite_id", "annotation_count")
@@ -411,9 +507,14 @@ async def _read_junit(
             if pass_annotations:
                 details["junit_pass_annotations"] = pass_annotations
             return
-        remaining = cached.details.get("junit_miss_remaining")
+        # A legacy miss with no state is due for a fresh read so it can be classified.
+        pending = cached.details.get("junit_state") == "pending"
+        miss_key = "junit_miss_remaining" if pending else "junit_ineligible_remaining"
+        remaining = cached.details.get(miss_key)
         if type(remaining) is int and 0 < remaining <= JUNIT_MISS_REFRESHES:
-            details["junit_miss_remaining"] = remaining - 1
+            details[miss_key] = remaining - 1
+            if pending:
+                details["junit_state"] = "pending"
             return
         remaining = cached.details.get("junit_unavailable_remaining")
         if type(remaining) is int and 0 < remaining <= JUNIT_UNAVAILABLE_REFRESHES:
@@ -424,6 +525,7 @@ async def _read_junit(
         previously_attempted = (
             cached.details.get("junit_evidence") is True
             or "junit_miss_remaining" in cached.details
+            or "junit_ineligible_remaining" in cached.details
             or "junit_unavailable_remaining" in cached.details
             or cached.details.get("junit_state") == "retry_deferred"
         )
@@ -436,11 +538,34 @@ async def _read_junit(
         return
     clock = asyncio.get_running_loop().time
     start = clock()
+    whole_poll = budget.unspent
+    _sibling_job(reader, details, check.fields, cached)
+    known = "junit_job" in details
+    scope = asyncio.timeout(timeout)
     try:
-        async with asyncio.timeout(timeout):
-            report = await reader.evidence(check.fields, details["suite_id"], passed=passed)
+        try:
+            async with scope:
+                report = await reader.evidence(
+                    check.fields, details["suite_id"], passed=passed, job=details.get("junit_job")
+                )
+        finally:
+            if (job := reader.attributed.get(check.fields["id"])) is not None:
+                details["junit_job"] = job
     except GitHubRateLimited:
         raise
+    except TimeoutError as exc:
+        if scope.expired() and (not whole_poll or (not known and "junit_job" in details)):
+            # Cut off by the poll's budget, not by a slow read: what it verified is kept, and
+            # it goes on next poll. A lookup that had the whole poll and kept nothing is a
+            # failure, so a read that never fits cannot wait in silence.
+            details["junit_deferred_polls"] = _junit_waiting_polls(cached) + 1
+            _keep_failure_cause(details, cached)
+            _unverified_junit(details, evidence, passed=passed, state="retry_deferred")
+            return
+        _say_failure(check, cached, _lookup_failure(exc))
+        details["junit_unavailable_remaining"] = JUNIT_UNAVAILABLE_REFRESHES
+        _unverified_junit(details, evidence, passed=passed, state="unavailable")
+        return
     except JUnitFinal as exc:
         cause = _lookup_failure(exc)
         _say_failure(check, cached, cause)
@@ -450,7 +575,6 @@ async def _read_junit(
         GitHubUnavailable,
         httpx.RequestError,
         httpx.InvalidURL,
-        TimeoutError,
         KeyError,
         ValueError,
         TypeError,
@@ -462,8 +586,12 @@ async def _read_junit(
     finally:
         budget.seconds_left -= clock() - start
     if report is None:
-        # Recheck after a few polls so a late upload still becomes evidence.
-        details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
+        details["junit_ineligible_remaining"] = JUNIT_MISS_REFRESHES
+    elif isinstance(report, str):
+        details["junit_state"] = report
+        if report == "pending":
+            # Recheck after a few polls so a late upload still becomes evidence.
+            details["junit_miss_remaining"] = JUNIT_MISS_REFRESHES
     else:
         details[evidence] = _merged_passes(pass_annotations, report) if passed else report
         details["junit_evidence"] = True
@@ -619,8 +747,12 @@ async def fetch_main(
     token: str,
     image_jobs: tuple[str, ...],
     previous: GitHubResource | None,
+    *,
+    tip_clock: Clock | None = None,
+    previous_ci: GitHubResource | None = None,
 ) -> GitHubResource:
     branch, sha = await fetch_default_branch_head(api, client, token)
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     old = (
         {row.key: row for row in previous.records}
         if previous and previous.attributes.get("branch") == branch
@@ -683,7 +815,12 @@ async def fetch_main(
         )
         for run in merged[:100]
     )
-    return GitHubResource(projected, attributes={"branch": branch, "head_sha": sha})
+    attributes: Row = {"branch": branch, "head_sha": sha}
+    if tip_seen_at is not None:
+        attributes[TIP_FIRST_SEEN] = _tip_first_seen(
+            branch, sha, tip_seen_at, previous, previous_ci
+        )
+    return GitHubResource(projected, attributes=attributes)
 
 
 def _without_preceding(run: GitHubRecord) -> GitHubRecord:
@@ -736,6 +873,20 @@ async def fetch_default_branch_head(
     return branch, string(obj(branch_tip["commit"])["sha"])
 
 
+def _tip_first_seen(branch: str, sha: str, observed_at: str, *prior: GitHubResource | None) -> str:
+    """Use the latest tip change known to either reader, including during a failed lookup."""
+    latest_at = ""
+    latest_tip = None
+    for resource in prior:
+        if resource is None:
+            continue
+        seen = resource.attributes.get(TIP_FIRST_SEEN)
+        if isinstance(seen, str) and seen >= latest_at:
+            latest_at = seen
+            latest_tip = (resource.attributes.get("branch"), resource.attributes.get("head_sha"))
+    return latest_at if latest_tip == (branch, sha) else observed_at
+
+
 async def fetch_main_ci(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
@@ -744,20 +895,23 @@ async def fetch_main_ci(
     previous: GitHubResource | None,
     main: GitHubResource | None,
     *,
-    name_unfinished_tip: bool = False,
+    tip_clock: Clock | None = None,
 ) -> GitHubResource:
     """The configured workflow's completed history on the default branch.
 
-    ``name_unfinished_tip`` also names the runs of the tip still queued or running, for a gate
-    that waits for them: one more request.
+    A gate that waits for the tip supplies ``tip_clock``. The CI read's age starts before it
+    contacts GitHub. The grace period starts when the SHA is known. One more request establishes
+    whether the tip has a run and names any unfinished runs.
     """
+    read_at = format_time(tip_clock.now()) if tip_clock is not None else ""
     branch, sha = (
         (main.attributes["branch"], main.attributes["head_sha"])
-        if main is not None
+        if main is not None and main.complete
         else await fetch_default_branch_head(api, client, token)
     )
     if not branch or not sha:
         raise ValueError("GitHub returned an invalid default branch")
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     repository = api.repository.lower()
     old = (
         {row.key: row for row in previous.records}
@@ -851,28 +1005,34 @@ async def fetch_main_ci(
         if len(records) == MAIN_CI_WINDOW:
             break
     attributes: Row = {"branch": branch, "head_sha": sha, "workflow": workflow}
-    if name_unfinished_tip:
-        attributes[TIP_UNFINISHED] = await _unfinished_tip_runs(
-            api, client, token, workflow, branch, sha
+    if tip_seen_at is not None:
+        has_run, unfinished = await _tip_runs(api, client, token, workflow, branch, sha)
+        attributes.update(
+            {
+                TIP_HAS_RUN: has_run,
+                TIP_UNFINISHED: unfinished,
+                TIP_FIRST_SEEN: _tip_first_seen(branch, sha, tip_seen_at, previous, main),
+            }
         )
-    return GitHubResource(tuple(records.values()), attributes=attributes)
+    return GitHubResource(tuple(records.values()), attributes=attributes, as_of=read_at)
 
 
-async def _unfinished_tip_runs(
+async def _tip_runs(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
     token: str,
     workflow: str,
     branch: str,
     sha: str,
-) -> list[int]:
-    """The configured workflow's runs of the tip that are queued or running.
+) -> tuple[bool, list[int]]:
+    """Whether the tip has a run of this workflow and which runs are unfinished.
 
     Asked for by the tip's commit: the history above ends at the newest success, and a run of the
     tip can be listed behind runs of other commits, as when the branch returns to a built commit.
-    A run whose origin cannot be established counts.
+    An unfinished run whose origin cannot be established also holds the gate.
     """
-    found: list[int] = []
+    has_run = False
+    unfinished: list[int] = []
     async for row in api.pages(
         client,
         token,
@@ -883,12 +1043,13 @@ async def _unfinished_tip_runs(
     ):
         if string(row["head_sha"]) != sha:
             raise ValueError("GitHub returned a run for a different head")
-        if (
-            string(row["status"]) != "completed"
-            and _main_run_attribution(row, api.repository.lower(), branch) is not False
-        ):
-            found.append(number(row["id"]))
-    return found
+        attribution = _main_run_attribution(row, api.repository.lower(), branch)
+        if attribution is False:
+            continue
+        if string(row["status"]) != "completed":
+            unfinished.append(number(row["id"]))
+        has_run = has_run or attribution is True
+    return has_run, unfinished
 
 
 def _main_run_attribution(row: Row, repository: str, branch: str) -> bool | None:

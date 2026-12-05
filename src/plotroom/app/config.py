@@ -29,7 +29,12 @@ from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import valid_git_sha
 from plotroom.core.kodus_review import KodusReviewPolicy, OpeningHeadAttestation
-from plotroom.core.merge_gate import FRESHNESS_INTERVALS, RECONCILE_EVERY, GatePolicy
+from plotroom.core.merge_gate import (
+    DEFAULT_MAIN_TIP_GRACE_SECONDS,
+    FRESHNESS_INTERVALS,
+    RECONCILE_EVERY,
+    GatePolicy,
+)
 from plotroom.core.roles import role_family
 from plotroom.core.routing import validate_route_label
 from plotroom.core.run_reports import validate_identity
@@ -864,6 +869,15 @@ def _merge_gate_policy(
     wait_for_main_tip = settings.get("wait_for_main_tip", False)
     if type(wait_for_main_tip) is not bool:
         raise ConfigError(f"{label}.wait_for_main_tip must be a Boolean")
+    grace_seconds = _integer(
+        f"{label}.main_tip_grace_seconds",
+        settings.get("main_tip_grace_seconds", DEFAULT_MAIN_TIP_GRACE_SECONDS),
+        minimum=1,
+    )
+    try:
+        main_tip_grace = timedelta(seconds=grace_seconds)
+    except OverflowError:
+        raise ConfigError(f"{label}.main_tip_grace_seconds is too large") from None
     workflow = None
     if "ci_workflow" in settings:
         raw_workflow = settings["ci_workflow"]
@@ -907,6 +921,7 @@ def _merge_gate_policy(
             kodus_review=_kodus_policy(label, repository, settings),
             required_checks=tuple(cast("list[str]", required)),
             wait_for_main_tip=wait_for_main_tip,
+            main_tip_grace=main_tip_grace,
         )
     except OverflowError:
         raise ConfigError(f"{label}.poll_seconds is too large for the merge gate") from None
