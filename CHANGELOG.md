@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 (2026-12-05)
+
+## What's Changed
+* fix: explain CI log refusals for owned pull requests by @mgd43b in https://github.com/mgd43b/plotroom/pull/390
+* fix: let desktop sessions name their lane worktrees by @mgd43b in https://github.com/mgd43b/plotroom/pull/391
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.4.1...v0.4.2
+
 ## 0.4.1 (2026-12-04)
 
 ## What's Changed
