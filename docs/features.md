@@ -277,6 +277,11 @@ same path and ID in annotations to match evidence from the two sources.
 The report limits are 1 MiB compressed, 4 MiB uncompressed and 5,000 testcases.
 At most 300 testcases may have failures or errors, matching the limit for
 structured check annotations.
+Plotroom reads a check's own job and only that job's attempt, however often the run was re-run.
+An artifact that has expired, is over these limits or is not a valid report is not read again.
+Neither is a check that is not an Actions job, or whose job name is not unique in its attempt.
+Such a check keeps its annotations. Its JUnit state is recorded as `unreadable` with the cause,
+and the cause is logged once.
 See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
