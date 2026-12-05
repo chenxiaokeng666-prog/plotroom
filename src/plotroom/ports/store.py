@@ -241,6 +241,10 @@ class Transaction(Protocol):
 class Store(Protocol):
     async def github_pull_targets(self, repository: str) -> tuple[PullRequest, ...]: ...
 
+    async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
+        """Merged PRs held only for an open JUnit read of their head, least recently read first."""
+        ...
+
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
     ) -> tuple[PullRequest, ...]: ...

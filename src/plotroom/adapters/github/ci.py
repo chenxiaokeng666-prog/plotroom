@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from plotroom.adapters.github import GitHubHTTPError, GitHubRateLimited, GitHubUnavailable
-from plotroom.adapters.github.junit import JUnitCache, JUnitFinal, JUnitReader
+from plotroom.adapters.github.junit import JUnitCache, JUnitFinal, JUnitReader, JUnitRunStalled
 from plotroom.adapters.github.junit_xml import JUnitEvidenceError
 from plotroom.adapters.github.kodus_review import parse_review_check
 from plotroom.adapters.github.read import (
@@ -231,6 +231,32 @@ def _sibling_job(
         details["junit_job"] = job
 
 
+def _settle_from_run(
+    reader: JUnitReader, check: GitHubRecord, evidence: str, *, passed: bool
+) -> None:
+    """Give a check whose JUnit read is still open ``no_report`` when its run is known to hold
+    no report (``JUnitReader.known_no_report``), as its own lookup would have."""
+    details = check.details
+    suite = details.get("suite_id")
+    if (
+        details.get("junit_state") not in JUNIT_OPEN_STATES
+        or details.get("junit_evidence")
+        or type(suite) is not int
+        or not reader.known_no_report(check.fields, suite, details.get("completed_at"))
+    ):
+        return
+    for key in (
+        "junit_failure",
+        "junit_unavailable_remaining",
+        "junit_miss_remaining",
+        "junit_deferred_polls",
+    ):
+        details.pop(key, None)
+    details["junit_state"] = "no_report"
+    if passed and "annotation_count" in details:
+        details.setdefault(evidence, [])  # the annotations read; an open read had set them aside
+
+
 def _junit_waiting_polls(cached: GitHubRecord | None) -> int:
     value = cached.details.get("junit_deferred_polls") if cached is not None else None
     return value if type(value) is int and value > 0 else 0
@@ -337,10 +363,18 @@ async def fetch_checks(
     allow_junit_lookup: bool = True,
     kodus_review: KodusReviewPolicy | None = None,
     junit_cache: JUnitCache | None = None,
+    now: datetime | None = None,
+    junit_cooldowns: bool = True,
 ) -> GitHubResource:
+    """Read a head's check runs and, within ``junit_budget``, their JUnit reports.
+
+    ``now`` is when the poll began, which judges a stalled run (``JUnitRunStalled``).
+    ``junit_cooldowns`` False reads a check whose last lookup missed or failed without waiting
+    out its cooldown, for a caller that rations its visits to the head already.
+    """
     checks: list[GitHubRecord] = []
     history: Row = dict(previous.attributes.get("prior_failures", {})) if previous else {}
-    junit = JUnitReader(api, client, token, junit_cache) if include_junit else None
+    junit = JUnitReader(api, client, token, junit_cache, now=now) if include_junit else None
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
         {record.fields["id"]: record for record in previous.records} if previous is not None else {}
@@ -475,7 +509,7 @@ async def fetch_checks(
         ]
         # Give waiting first reads and retries a turn before newly expired cooldowns.
         junit_pending.sort(key=lambda entry: _junit_visit_order(entry[1]))
-        read: list[tuple[GitHubRecord, GitHubRecord | None]] = []
+        read: list[tuple[GitHubRecord, GitHubRecord | None, str, bool]] = []
         for check, cached, evidence, passed, can_read in junit_pending:
             if check.details.get("junit_state") == "no_report":
                 continue
@@ -500,9 +534,13 @@ async def fetch_checks(
                     evidence,
                     passed=passed,
                     allow_lookup=allow_junit_lookup,
+                    cooldowns=junit_cooldowns,
                 )
-                read.append((check, cached))
-        for check, cached in read:
+                read.append((check, cached, evidence, passed))
+        for check, cached, evidence, passed in read:
+            # A run's whole answer, learned by any check's lookup, settles the run's checks that
+            # waited, sat out a cooldown, or came before that lookup, at no request of theirs.
+            _settle_from_run(junit, check, evidence, passed=passed)
             # An attempt's job list costs one read for all its checks: a check this poll could
             # not reach keeps its job from a list another check's lookup already verified.
             _sibling_job(junit, check.details, check.fields, cached)
@@ -527,6 +565,7 @@ async def _read_junit(
     *,
     passed: bool,
     allow_lookup: bool,
+    cooldowns: bool = True,
 ) -> None:
     details = check.details
     pass_annotations: list[Row] = details[evidence] if passed else []
@@ -557,13 +596,19 @@ async def _read_junit(
         pending = cached.details.get("junit_state") == "pending"
         miss_key = "junit_miss_remaining" if pending else "junit_ineligible_remaining"
         remaining = cached.details.get(miss_key)
-        if type(remaining) is int and 0 < remaining <= JUNIT_MISS_REFRESHES:
+        # A check found ineligible keeps its cooldown even on a rationed read: it has no report
+        # to wait for, and reading it each visit would keep its head's other checks waiting.
+        if (
+            (cooldowns or not pending)
+            and type(remaining) is int
+            and 0 < remaining <= JUNIT_MISS_REFRESHES
+        ):
             details[miss_key] = remaining - 1
             if pending:
                 details["junit_state"] = "pending"
             return
         remaining = cached.details.get("junit_unavailable_remaining")
-        if type(remaining) is int and 0 < remaining <= JUNIT_UNAVAILABLE_REFRESHES:
+        if cooldowns and type(remaining) is int and 0 < remaining <= JUNIT_UNAVAILABLE_REFRESHES:
             details["junit_unavailable_remaining"] = remaining - 1
             _keep_failure_cause(details, cached)
             _unverified_junit(details, evidence, passed=passed, state="unavailable")
@@ -599,7 +644,11 @@ async def _read_junit(
         try:
             async with scope:
                 report = await reader.evidence(
-                    check.fields, details["suite_id"], passed=passed, job=details.get("junit_job")
+                    check.fields,
+                    details["suite_id"],
+                    passed=passed,
+                    job=details.get("junit_job"),
+                    completed_at=details.get("completed_at"),
                 )
         finally:
             reader.charge = lambda: None
@@ -632,7 +681,10 @@ async def _read_junit(
         return
     except JUnitFinal as exc:
         cause = _lookup_failure(exc)
-        _say_failure(check, cached, cause)
+        # A stalled run's cause is every one of its checks': it is said once a poll.
+        _say_failure(
+            check, cached, cause, once=reader.said if isinstance(exc, JUnitRunStalled) else None
+        )
         _final_junit(details, evidence, cause, passed=passed)
         return
     except (
@@ -677,10 +729,14 @@ def _lookup_failure(exc: Exception) -> str:
     return ", ".join(said)
 
 
-def _say_failure(check: GitHubRecord, cached: GitHubRecord | None, cause: str) -> None:
+def _say_failure(
+    check: GitHubRecord, cached: GitHubRecord | None, cause: str, *, once: set[str] | None = None
+) -> None:
     """Keep why a check's JUnit could not be read. A standing cause is logged once: the row keeps
-    it between the retries."""
-    if cached is None or cached.details.get("junit_failure") != cause:
+    it between the retries. A cause in ``once`` was already said this poll for another check."""
+    if (cached is None or cached.details.get("junit_failure") != cause) and (
+        once is None or cause not in once
+    ):
         log.warning(
             "JUnit lookup failed: check %s, head %s, %s",
             check.fields["id"],
@@ -688,6 +744,8 @@ def _say_failure(check: GitHubRecord, cached: GitHubRecord | None, cause: str) -
             cause,
             extra={"check_id": check.fields["id"], "cause": cause},
         )
+    if once is not None:
+        once.add(cause)
     check.details["junit_failure"] = cause
 
 

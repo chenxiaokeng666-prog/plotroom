@@ -34,8 +34,15 @@ RATE_FLOOR = "rate_floor"  # a hold until the limit resets, kept so a restart do
 PULL_DETAIL_ATTEMPT_PREFIX = "pull_details/"
 JUNIT_WAIT = "waiting-for-junit:"  # the detail mark of a merged PR whose JUnit reads are open
 REVIEW_WAIT = "waiting-for-review"  # the same, of one whose merge is not yet judged
+# The marks of a merged PR released from its JUnit hold, its reads ended or its passes used up.
+# Its next full read, in a terminal slot after newer merges and closes, stamps it. After a release
+# that read holds it again if its checks reopened; after its passes are used up it never does.
+JUNIT_RELEASED = "junit-wait-released"
+JUNIT_WAIT_ENDED = "junit-wait-ended"
 ACTIVE_PULL_DETAIL_BUDGET = 17
 TERMINAL_PULL_DETAIL_BUDGET = 2
+# Merged PRs held for JUnit reads, selected a poll; they are read only while their lookups last.
+HELD_JUNIT_PULL_BUDGET = 16
 MERGE_SHA_ATTEMPT_PREFIX = "pull_merge_sha/"
 MERGE_SHA_EXHAUSTED = "exhausted:"
 MAX_MERGE_SHA_ATTEMPTS = 5

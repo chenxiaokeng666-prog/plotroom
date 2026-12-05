@@ -12,7 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.adapters.store_sqlite.lanes_sql import lanes_for_pulls
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
+    HELD_JUNIT_PULL_BUDGET,
+    JUNIT_RELEASED,
     JUNIT_WAIT,
+    JUNIT_WAIT_ENDED,
     MERGE_SHA_ATTEMPT_PREFIX,
     MERGE_SHA_EXHAUSTED,
     PULL_BACKFILL,
@@ -335,17 +338,30 @@ _DETAIL_ORDER = f"""
     LIMIT :limit
 """
 ACTIVE_DETAIL_TARGETS = text(_DETAIL_TARGETS + "AND pr.state = 'open'" + _DETAIL_ORDER)
+# A PR held only for an open JUnit read has its own selection (HELD_JUNIT_TARGETS): it takes no
+# terminal slot, which new merges and closes want.
 TERMINAL_DETAIL_TARGETS = text(
     _DETAIL_TARGETS
-    + """
-    AND pr.state IN ('closed', 'merged')
-    AND (cursor.watermark IS NULL OR cursor.watermark != (pr.updated_at || ':' || pr.version))
-    """
-    # A PR read again only for an open JUnit read takes a slot no newer merge wants.
     + f"""
-    ORDER BY COALESCE(cursor.watermark LIKE '{JUNIT_WAIT}%', 0), {_DETAIL_ORDER_BY}
+    AND pr.state IN ('closed', 'merged')
+    AND (cursor.watermark IS NULL
+         OR (cursor.watermark != (pr.updated_at || ':' || pr.version)
+             AND cursor.watermark NOT LIKE '{JUNIT_WAIT}%'))
+    """
+    # A PR released from a JUnit hold takes a slot no newer merge or close wants.
+    + f"""
+    ORDER BY COALESCE(cursor.watermark IN ('{JUNIT_RELEASED}', '{JUNIT_WAIT_ENDED}'), 0),
+             {_DETAIL_ORDER_BY}
     LIMIT :limit
     """
+)
+HELD_JUNIT_TARGETS = text(
+    _DETAIL_TARGETS
+    + f"""
+    AND pr.state IN ('closed', 'merged')
+    AND cursor.watermark LIKE '{JUNIT_WAIT}%'
+    """
+    + _DETAIL_ORDER
 )
 DETAIL_CAPACITY_EXCEEDED = text("""
     SELECT 1 FROM github_pull_requests
@@ -516,6 +532,20 @@ async def github_pull_targets(
         TERMINAL_DETAIL_TARGETS, {**keys, "limit": TERMINAL_PULL_DETAIL_BUDGET}
     )
     return tuple(pull_from_row(row) for rows in (active, terminal) for row in rows)
+
+
+async def github_held_pull_targets(
+    connection: AsyncConnection, repository: str
+) -> tuple[PullRequest, ...]:
+    rows = await connection.execute(
+        HELD_JUNIT_TARGETS,
+        {
+            "repository": repository,
+            "prefix": PULL_DETAIL_ATTEMPT_PREFIX,
+            "limit": HELD_JUNIT_PULL_BUDGET,
+        },
+    )
+    return tuple(pull_from_row(row) for row in rows)
 
 
 async def github_pending_merge_shas(

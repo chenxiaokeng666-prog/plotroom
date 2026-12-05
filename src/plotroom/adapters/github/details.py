@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -56,7 +56,9 @@ from plotroom.adapters.github.read import GitHubReadClient, obj, string
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
+    JUNIT_RELEASED,
     JUNIT_WAIT,
+    JUNIT_WAIT_ENDED,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     REVIEW_WAIT,
@@ -180,7 +182,12 @@ def _failing_streak(
 
 
 async def _held_merged_mark(
-    uow: UnitOfWork, pull: PullRequest, prior: FetchCursor | None, watermark: str
+    uow: UnitOfWork,
+    pull: PullRequest,
+    prior: FetchCursor | None,
+    watermark: str,
+    *,
+    checks_only: bool = False,
 ) -> str:
     """The mark of a merged PR's detail read, withheld while something still waits for a read.
 
@@ -188,22 +195,32 @@ async def _held_merged_mark(
     be judged, which ends within an hour, and while a JUnit read of its head is open, which gets
     a bounded number of passes: a mark stamped before then would leave a failed-then-passed check
     unseen.
+
+    A ``checks_only`` read (the held pass) reads only the head's checks, so it never stamps: it
+    releases the PR with ``JUNIT_RELEASED``, and a terminal slot reads it in full, after newer
+    merges and closes, before stamping it. A PR that used up its passes is released with
+    ``JUNIT_WAIT_ENDED`` instead, so that full read stamps it even while another PR on its head
+    keeps the reads open. A full read that fails keeps either mark, and its place in line.
     """
     held = prior is not None and prior.watermark.startswith(JUNIT_WAIT)
+    ended = prior is not None and prior.watermark == JUNIT_WAIT_ENDED
+    released = prior is not None and prior.watermark == JUNIT_RELEASED
     if not watermark:
-        return prior.watermark if prior is not None and held else watermark
+        return prior.watermark if prior is not None and (held or ended or released) else watermark
     if pull.number in pending_numbers(await uow.fetch_cursor(pull.repository, PENDING_REVIEWS)):
         return REVIEW_WAIT
+    if ended:
+        return watermark
     checks = await uow.github_resource(pull.repository, CHECKS, pull.head_sha)
     if checks is None or not any(
         row.details.get("junit_state") in JUNIT_OPEN_STATES for row in checks.records
     ):
-        return watermark
+        return JUNIT_RELEASED if checks_only else watermark
     used = int(prior.watermark.rsplit(":", 1)[1]) if prior is not None and held else 0
     if used < MAX_JUNIT_WAITS:
         return f"{JUNIT_WAIT}{used + 1}"
     await _leave_unread(uow, pull, checks)
-    return watermark
+    return JUNIT_WAIT_ENDED if checks_only else watermark
 
 
 UNREAD_CAUSE = "not read: the merged PR left the poll after {passes} passes with this read open"
@@ -875,6 +892,9 @@ class GitHubDetailPoller:
             )
             status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
         recoveries = main_recovery_check_ids(history)
+        # The heads this poll read for an open PR, or failed to: a read with a lookup turn for it.
+        read: dict[str, GitHubResource | None] = {}
+        recorded: set[int] = set()  # the PRs whose attempt this poll recorded
         junit_budget = JUnitBudget()
         junit_start = self._junit_offset % max(1, len(targets))
         budget = api.budget
@@ -901,6 +921,7 @@ class GitHubDetailPoller:
                         allow_junit_lookup=allow_lookup,
                         kodus_review=self.ledger.merge_gate_policy.kodus_review,
                         junit_cache=self._junit_cache,
+                        now=self.clock.now(),
                     ),
                     pulls=tuple(pull.number for pull in candidates),
                     read_statuses=partial(fetch_commit_statuses, api, client, token, sha)
@@ -911,6 +932,9 @@ class GitHubDetailPoller:
                 for pull in candidates:
                     await self._record_pull_attempt(pull, complete=False)
                 raise
+            if any(pull.state == "open" for pull in candidates):
+                read[sha] = result
+            recorded.update(pull.number for pull in candidates)
             if result is not None:
                 checks[sha] = result
             if junit_budget.exhausted and junit_budget.attempts_left != attempts_before:
@@ -962,6 +986,91 @@ class GitHubDetailPoller:
             if live is not None:
                 pulls = tuple(pull for pull in pulls if str(pull.number) in live)
             await self._poll_kodus_reviews(client, token, pulls)
+        if live is None:
+            # Last, as the work no verdict waits for: merged PRs held for an open JUnit read.
+            await self._drain_held_merges(client, token, read, recorded, recoveries)
+
+    async def _drain_held_merges(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        read: dict[str, GitHubResource | None],
+        recorded: set[int],
+        recoveries: Mapping[str, set[int]],
+    ) -> None:
+        """Read the checks of the merged PRs held for an open JUnit read, on a budget of their own.
+
+        Up to ``HELD_JUNIT_PULL_BUDGET`` held PRs are selected, least recently read first. A head
+        is read only while the held budget has a lookup left, so every pass a PR spends had a turn;
+        one not reached spends none and comes first next poll. A head this poll already read for
+        an open PR (``read``) is not read again: its PR's attempt is recorded from that read. A PR
+        whose attempt this poll already recorded (``recorded``), as when its full read in a
+        terminal slot first held it, is left alone: one read spends one pass. A visit reads the
+        head's checks alone, with no JUnit cooldown, since the visits are rationed already.
+        """
+        api = self.api
+        held = await self.ledger.github_held_pull_targets(api.repository)
+        if not held:
+            return
+        junit_budget = JUnitBudget()
+        budget = api.budget
+        visited = shared = waiting = 0
+        for pull in held:
+            sha = pull.head_sha
+            if pull.number in recorded:
+                continue
+            if sha in read:
+                shared += 1
+            elif junit_budget.exhausted or (budget is not None and budget.holding()):
+                waiting += 1
+                continue  # no read, no pass spent: the PR keeps its place in line
+            else:
+                visited += 1
+                try:
+                    read[sha] = await self._refresh(
+                        CHECKS,
+                        sha,
+                        lambda previous, sha=sha: fetch_checks(
+                            api,
+                            client,
+                            token,
+                            sha,
+                            previous,
+                            recovery_check_ids=recoveries.get(sha, ()),
+                            junit_budget=junit_budget,
+                            kodus_review=self.ledger.merge_gate_policy.kodus_review,
+                            junit_cache=self._junit_cache,
+                            now=self.clock.now(),
+                            junit_cooldowns=False,
+                        ),
+                        pulls=(pull.number,),
+                    )
+                except GitHubRateLimited:
+                    await self._record_pull_attempt(pull, complete=False, checks_only=True)
+                    raise
+            result = read[sha]
+            await self._record_pull_attempt(
+                pull, result is not None and result.complete, checks_only=True
+            )
+        # One line a poll while merged PRs are held, however many there are.
+        log.info(
+            "Held merged PRs this poll: %d selected, %d heads read, %d on heads already read, "
+            "%d left for a later poll; their JUnit lookups: %d cut off, %d deferred",
+            len(held),
+            visited,
+            shared,
+            waiting,
+            junit_budget.cut_off,
+            junit_budget.deferred,
+            extra={
+                "held": len(held),
+                "visited": visited,
+                "shared": shared,
+                "waiting": waiting,
+                "cut_off": junit_budget.cut_off,
+                "deferred": junit_budget.deferred,
+            },
+        )
 
     async def _poll_pull_details(
         self,
@@ -1133,8 +1242,17 @@ class GitHubDetailPoller:
             )
 
     async def _record_pull_attempt(
-        self, pull: PullRequest, complete: bool, *, needs_statuses: bool = False
+        self,
+        pull: PullRequest,
+        complete: bool,
+        *,
+        needs_statuses: bool = False,
+        checks_only: bool = False,
     ) -> None:
+        """Record a PR's detail read. ``checks_only`` is a held merged PR's read of its head's
+        checks alone: it can keep or release the hold, never stamp the PR (``_held_merged_mark``).
+        """
+
         async def write(uow: UnitOfWork) -> None:
             if not await _pull_revision_current(uow, pull):
                 return
@@ -1160,7 +1278,9 @@ class GitHubDetailPoller:
                 f"{pull.updated_at}:{pull.version}" if complete and statuses_complete else ""
             )
             if pull.state == "merged":
-                watermark = await _held_merged_mark(uow, pull, prior, watermark)
+                watermark = await _held_merged_mark(
+                    uow, pull, prior, watermark, checks_only=checks_only
+                )
             await uow.save_fetch_cursor(
                 pull.repository,
                 scope,

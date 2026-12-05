@@ -8,6 +8,7 @@ import re
 import zipfile
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -16,7 +17,7 @@ from unittest.mock import create_autospec
 import httpx
 import pytest
 
-from fakes import FixedClock
+from fakes import START, FixedClock
 from plotroom.adapters.github import (
     GitHubPoller,
     GitHubRateLimited,
@@ -37,6 +38,7 @@ from plotroom.adapters.github.ci import (
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.junit import (
     MAX_ARCHIVE,
+    STALLED_RUN_HOURS,
     JUnitCache,
     JUnitReader,
     _download_url,  # pyright: ignore[reportPrivateUsage]
@@ -297,6 +299,7 @@ class JUnitFixture(FlakeFixture):
         # A live run's artifacts are asked by name, so a misnamed answer is seen as such.
         self.run_status = "in_progress" if fault == "wrong_name" else "completed"
         self.run_attempt: int | None = None  # the check head's run attempt, when not the default
+        self.run_started_at: str | None = None  # when the check head's latest attempt began
         # A one-poll gap in the check list: "suite" leaves out the check suite, and
         # "annotations" makes check 101's annotations unreadable.
         self.check_gap = ""
@@ -349,6 +352,11 @@ class JUnitFixture(FlakeFixture):
                 else 1
             ),
             "created_at": "2026-11-22T12:00:02Z" if sha == MAIN_SHA else "2026-11-22T12:00:00Z",
+            **(
+                {"run_started_at": self.run_started_at}
+                if sha == FIRST and self.run_started_at is not None
+                else {}
+            ),
         }
 
     def job_row(self, identifier: int) -> dict[str, Any]:
@@ -1195,6 +1203,137 @@ async def test_finished_attempt_without_a_report_is_final(
     assert not blob.downloads
 
 
+@pytest.mark.parametrize("reports", [False, True])
+@pytest.mark.parametrize("missing_completion", [False, True])
+async def test_a_check_of_an_ended_attempt_is_answered_while_its_run_waits(
+    blob: ArchiveServer, reports: bool, missing_completion: bool
+) -> None:
+    # The run's latest attempt (3) began an hour after the checks completed and waits in the queue:
+    # the checks ran in an earlier attempt, which has ended.
+    fixture = JUnitFixture(blob, "" if reports else "missing")
+    fixture.run_status, fixture.run_attempt = "queued", 3
+    fixture.run_started_at = "2026-11-22T13:00:00Z"
+    fixture.missing_completion = missing_completion
+    api = GitHubReadClient(blob.origin, REPO)
+    budget = JUnitBudget(attempts_left=1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        result = await fetch_checks(
+            api, client, "fixture", FIRST, junit_budget=budget, now=START + timedelta(hours=1)
+        )
+    states = [record.details.get("junit_state") for record in result.records]
+    if missing_completion:
+        # With no completion time the attempt is not known to have ended: the check's own job is
+        # read and its artifact asked by name, as for any live run, and the second check waits.
+        assert fixture.lookups[:2] == ["suite/300", "/actions/jobs/101"]
+        assert states[1] == "deferred"
+        return
+    if not reports:
+        # One run read and one artifact listing answer for both checks, with one lookup.
+        assert states == ["no_report", "no_report"]
+        assert fixture.lookups == ["suite/300", "/actions/runs/300/artifacts"]
+        assert budget.attempts_left == 0
+        return
+    # The run holds reports: each check takes the per-check path, from the one listing.
+    assert result.records[0].details["junit_evidence"] is True
+    assert fixture.lookups[:3] == ["suite/300", "/actions/runs/300/artifacts", "/actions/jobs/101"]
+    assert len(blob.downloads) == 1
+
+
+@pytest.mark.parametrize("missing_completion", [False, True])
+@pytest.mark.parametrize(
+    ("started", "hours", "stalled"),
+    [
+        ("2026-11-22T11:00:00Z", STALLED_RUN_HOURS + 1, True),
+        ("2026-11-22T11:00:00Z", STALLED_RUN_HOURS - 1, False),
+        ("not a time", STALLED_RUN_HOURS + 1, False),
+        ("2026-11-22T11:00:00", STALLED_RUN_HOURS + 1, False),  # no offset
+        (None, STALLED_RUN_HOURS + 1, False),
+    ],
+)
+async def test_a_live_attempt_past_the_limit_is_final_and_said_once_a_run(
+    blob: ArchiveServer,
+    caplog: pytest.LogCaptureFixture,
+    started: str | None,
+    hours: int,
+    stalled: bool,
+    missing_completion: bool,
+) -> None:
+    # The checks completed at noon in the run's latest attempt, which began an hour before and
+    # has not completed. A check with no completion time is never taken as stalled.
+    fixture = JUnitFixture(blob, "missing")
+    fixture.run_status = "queued"
+    fixture.run_started_at = started
+    fixture.missing_completion = missing_completion
+    stalled = stalled and not missing_completion
+    api = GitHubReadClient(blob.origin, REPO)
+    now = START + timedelta(hours=hours)
+    budget = JUnitBudget(attempts_left=1 if stalled else 8)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        result = await fetch_checks(api, client, "fixture", FIRST, junit_budget=budget, now=now)
+        said = [r.getMessage() for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+        if not stalled:
+            assert [record.details["junit_state"] for record in result.records] == [
+                "pending",
+                "pending",
+            ]
+            assert not said
+            return
+        # One charged lookup, the run read and its artifact listing with no report in it, decides
+        # for every check of the run.
+        assert fixture.lookups == ["suite/300", "/actions/runs/300/artifacts"]
+        assert budget.attempts_left == 0
+        cause = (
+            f"JUnitRunStalled, Actions run 300 is queued since 2026-11-22T11:00:00Z, over "
+            f"{STALLED_RUN_HOURS} hours, at junit.py:"
+        )
+        for record in result.records:
+            assert record.details["junit_state"] == "unreadable"
+            assert record.details["junit_final"].startswith(cause)
+            assert record.details["junit_failure"] == record.details["junit_final"]
+        assert len(said) == 1
+        assert cause in said[0]
+        # The final state is carried: no later poll reads or says it again.
+        fixture.lookups.clear()
+        caplog.clear()
+        later = await fetch_checks(api, client, "fixture", FIRST, result, now=now)
+    assert [record.details["junit_state"] for record in later.records] == ["unreadable"] * 2
+    assert not fixture.lookups
+    assert not [r for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+
+
+async def test_a_report_uploaded_in_a_stalled_run_is_still_read(blob: ArchiveServer) -> None:
+    # The run's latest attempt has waited past the limit, but both checks' reports were uploaded:
+    # a stall stops only the wait for a missing report.
+    fixture = JUnitFixture(blob)
+    fixture.run_status = "queued"
+    fixture.run_started_at = "2026-11-22T11:00:00Z"
+    api = GitHubReadClient(blob.origin, REPO)
+    now = START + timedelta(hours=STALLED_RUN_HOURS + 1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        result = await fetch_checks(api, client, "fixture", FIRST, now=now)
+    for record in result.records:
+        assert record.details["junit_evidence"] is True
+        assert "junit_final" not in record.details
+    assert len(blob.downloads) == 2
+
+
+@pytest.mark.parametrize("cooldowns", [True, False])
+async def test_a_read_without_cooldowns_looks_up_a_recent_miss_again(
+    blob: ArchiveServer, cooldowns: bool
+) -> None:
+    fixture = JUnitFixture(blob, "missing", single_check=True)
+    fixture.run_status = "in_progress"
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        missed = await fetch_checks(api, client, "fixture", FIRST)
+        assert missed.records[0].details["junit_miss_remaining"] == JUNIT_MISS_REFRESHES
+        fixture.lookups.clear()
+        again = await fetch_checks(api, client, "fixture", FIRST, missed, junit_cooldowns=cooldowns)
+    assert again.records[0].details["junit_state"] == "pending"
+    # The held pass rations its visits, so it does not wait out the miss's cooldown.
+    assert bool(fixture.lookups) is not cooldowns
+
+
 @pytest.mark.parametrize("state", ["deferred", "retry_deferred", "unavailable"])
 async def test_held_merged_pull_catches_up_on_its_next_read(
     tmp_path: Path, blob: ArchiveServer, state: str
@@ -1231,7 +1370,9 @@ async def test_held_merged_pull_catches_up_on_its_next_read(
                         "system", lambda uow: apply_pull_poll(uow, REPO, None, (observed,), NOW)
                     )
                 else:
-                    assert [pull.number for pull in await ledger.github_pull_targets(REPO)] == [4]
+                    assert not await ledger.github_pull_targets(REPO)
+                    held = await ledger.github_held_pull_targets(REPO)
+                    assert [pull.number for pull in held] == [4]
                     previous = await ledger.github_resource(REPO, CHECKS, FIRST)
                     checks = await fetch_checks(api, client, "fixture", FIRST, previous)
                 await ledger.run(
@@ -1248,6 +1389,7 @@ async def test_held_merged_pull_catches_up_on_its_next_read(
                 assert cursor is not None
                 if restart:
                     assert not await ledger.github_pull_targets(REPO)
+                    assert not await ledger.github_held_pull_targets(REPO)
                     assert [row.details["junit_state"] for row in checks.records] == [
                         "no_report",
                         "no_report",
@@ -1562,6 +1704,7 @@ async def test_detail_poll_rotates_optional_work_past_expiring_misses(
         *,
         passed: bool,
         job: object = None,
+        completed_at: object = None,
     ) -> None:
         _reader.charge()  # a lookup that reads GitHub spends one of the poll's lookups
         attempted.append(fields["id"])
@@ -1628,6 +1771,7 @@ async def test_budget_retries_last_check_after_its_initial_miss(
         *,
         passed: bool,
         job: object = None,
+        completed_at: object = None,
     ) -> list[dict[str, str]] | Literal["pending"]:
         _reader.charge()  # a lookup that reads GitHub spends one of the poll's lookups
         identifier = fields["id"]
