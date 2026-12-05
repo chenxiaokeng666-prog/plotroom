@@ -4,7 +4,7 @@ import asyncio
 import logging
 import traceback
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,7 +51,6 @@ MAX_FAILURE_HISTORY = 100
 JUNIT_MISS_REFRESHES = 4
 JUNIT_UNAVAILABLE_REFRESHES = 2
 UNFINISHED_JOBS_REFRESHES = 4  # polls a cut-off run's kept job list serves between re-reads
-MAX_JUNIT_LOOKUP_SECONDS = 4.0
 PENDING_WORKFLOW_STATUSES = frozenset(
     {"expected", "in_progress", "pending", "queued", "requested", "waiting"}
 )
@@ -62,20 +61,33 @@ JUNIT_IDENTITY = ("app_id", "suite_id")
 
 @dataclass
 class JUnitBudget:
-    """Bound uncached optional lookup time and work within a detail poll."""
+    """Bound uncached optional lookup time and work within a detail poll.
+
+    A lookup may use all the time left: each of its reads has its own bound, and a lookup cut
+    off by this budget keeps the steps it verified.
+    """
 
     attempts_left: int = 8
     seconds_left: float = 8.0
+    seconds: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.seconds = self.seconds_left
 
     @property
     def exhausted(self) -> bool:
         return self.attempts_left <= 0 or self.seconds_left <= 0
 
+    @property
+    def unspent(self) -> bool:
+        """No lookup has spent any of this poll's time yet."""
+        return self.seconds_left >= self.seconds
+
     def claim(self) -> float | None:
         if self.exhausted:
             return None
         self.attempts_left -= 1
-        return min(self.seconds_left, MAX_JUNIT_LOOKUP_SECONDS)
+        return self.seconds_left
 
 
 def _status(row: Row) -> dict[str, Any]:
@@ -155,6 +167,44 @@ def _carry_final_junit(details: Row, fields: Row, cached: GitHubRecord | None) -
             details["junit_final"] = final
 
 
+def _carry_junit_job(details: Row, fields: Row, cached: GitHubRecord | None) -> None:
+    """Keep a check's verified job across refreshes. It came from a finished attempt, so no
+    later read can change it, and a poll that skips the lookup does not lose it."""
+    if cached is None or not isinstance(job := cached.details.get("junit_job"), dict):
+        return
+    completion = details.get("completed_at")
+    prior_completion = cached.details.get("completed_at")
+    prior: Row = cached.details.get("junit_prior_identity", cached.details)
+    if (
+        cached.fields == fields
+        and (completion is None or prior_completion is None or completion == prior_completion)
+        and all(
+            prior.get(key) is not None and details.get(key, prior[key]) == prior[key]
+            for key in JUNIT_IDENTITY
+        )
+    ):
+        details["junit_job"] = job
+        if any(key not in details for key in JUNIT_IDENTITY):
+            # A poll without the suite keeps the identity, so the next one can carry the job.
+            details["junit_prior_identity"] = {key: prior[key] for key in JUNIT_IDENTITY}
+
+
+def _sibling_job(
+    reader: JUnitReader, details: Row, fields: Row, cached: GitHubRecord | None
+) -> None:
+    """Take a check's job from an attempt list already read, at no request. A check whose own
+    read was refused, now or before its cooldown ended, is left to that read: the list must not
+    stand in for it."""
+    if not (
+        "junit_job" in details
+        or "junit_failure" in details
+        or (cached is not None and "junit_failure" in cached.details)
+        or details.get("junit_evidence")
+        or details.get("junit_state") in ("no_report", "unreadable")
+    ) and (job := reader.known_job(fields, details["suite_id"])):
+        details["junit_job"] = job
+
+
 def _junit_waiting_polls(cached: GitHubRecord | None) -> int:
     value = cached.details.get("junit_deferred_polls") if cached is not None else None
     return value if type(value) is int and value > 0 else 0
@@ -224,6 +274,7 @@ async def fetch_checks(
             cached = prior.get(fields["id"])
             if app_slug in (None, "github-actions"):
                 _carry_final_junit(details, fields, cached)
+                _carry_junit_job(details, fields, cached)
             completion = details.get("completed_at")
             prior_completion = cached.details.get("completed_at") if cached is not None else None
             same_completion = completion == prior_completion
@@ -306,6 +357,7 @@ async def fetch_checks(
         ]
         # Give waiting first reads and retries a turn before newly expired cooldowns.
         junit_pending.sort(key=lambda entry: _junit_visit_order(entry[1]))
+        read: list[tuple[GitHubRecord, GitHubRecord | None]] = []
         for check, cached, evidence, passed, can_read in junit_pending:
             if check.details.get("junit_state") == "no_report":
                 continue
@@ -331,6 +383,11 @@ async def fetch_checks(
                     passed=passed,
                     allow_lookup=allow_junit_lookup,
                 )
+                read.append((check, cached))
+        for check, cached in read:
+            # An attempt's job list costs one read for all its checks: a check this poll could
+            # not reach keeps its job from a list another check's lookup already verified.
+            _sibling_job(junit, check.details, check.fields, cached)
     history = dict(previous.attributes.get("prior_failures", {})) if previous else {}
     for check in checks:
         if is_failure(check):
@@ -409,11 +466,34 @@ async def _read_junit(
         return
     clock = asyncio.get_running_loop().time
     start = clock()
+    whole_poll = budget.unspent
+    _sibling_job(reader, details, check.fields, cached)
+    known = "junit_job" in details
+    scope = asyncio.timeout(timeout)
     try:
-        async with asyncio.timeout(timeout):
-            report = await reader.evidence(check.fields, details["suite_id"], passed=passed)
+        try:
+            async with scope:
+                report = await reader.evidence(
+                    check.fields, details["suite_id"], passed=passed, job=details.get("junit_job")
+                )
+        finally:
+            if (job := reader.attributed.get(check.fields["id"])) is not None:
+                details["junit_job"] = job
     except GitHubRateLimited:
         raise
+    except TimeoutError as exc:
+        if scope.expired() and (not whole_poll or (not known and "junit_job" in details)):
+            # Cut off by the poll's budget, not by a slow read: what it verified is kept, and
+            # it goes on next poll. A lookup that had the whole poll and kept nothing is a
+            # failure, so a read that never fits cannot wait in silence.
+            details["junit_deferred_polls"] = _junit_waiting_polls(cached) + 1
+            _keep_failure_cause(details, cached)
+            _unverified_junit(details, evidence, passed=passed, state="retry_deferred")
+            return
+        _say_failure(check, cached, _lookup_failure(exc))
+        details["junit_unavailable_remaining"] = JUNIT_UNAVAILABLE_REFRESHES
+        _unverified_junit(details, evidence, passed=passed, state="unavailable")
+        return
     except JUnitFinal as exc:
         cause = _lookup_failure(exc)
         _say_failure(check, cached, cause)
@@ -423,7 +503,6 @@ async def _read_junit(
         GitHubUnavailable,
         httpx.RequestError,
         httpx.InvalidURL,
-        TimeoutError,
         KeyError,
         ValueError,
         TypeError,
