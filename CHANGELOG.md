@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 (2026-12-05)
+
+## What's Changed
+* fix: end JUnit lookups on heads no pull request reads again by @mgd43b in https://github.com/mgd43b/plotroom/pull/420
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.5.1...v0.5.2
+
 ## 0.5.1 (2026-12-05)
 
 ## What's Changed
