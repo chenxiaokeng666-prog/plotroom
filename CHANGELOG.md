@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3 (2026-12-05)
+
+## What's Changed
+* fix: read a re-run check's JUnit from its own job and attempt by @mgd43b in https://github.com/mgd43b/plotroom/pull/394
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.4.2...v0.4.3
+
 ## 0.4.2 (2026-12-05)
 
 ## What's Changed
