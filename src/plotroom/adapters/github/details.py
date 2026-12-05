@@ -250,9 +250,9 @@ class GitHubDetailPoller:
         # (resource, scope) -> (when its failing streak began, when that was last logged)
         self._failing_logged: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._junit_offset = 0
-        # (PR, head asked about) -> (when its last read began, that read)
+        # (PR, head asked about, open only) -> (when its last read began, that read)
         self._open_pull_reads: dict[
-            tuple[int, str], tuple[float, asyncio.Task[ObservedPull | None]]
+            tuple[int, str, bool], tuple[float, asyncio.Task[ObservedPull | None]]
         ] = {}
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
@@ -286,7 +286,17 @@ class GitHubDetailPoller:
         gets None, which asserts nothing, rather than an answer that may no longer be current.
         Callers with the same head that arrive while a read is under way share it.
         """
-        key = (number, given)
+        return await self._throttled_pull_read(number, given, open_only=True)
+
+    async def read_pull(self, number: int, given: str) -> ObservedPull | None:
+        """A PR in any state (open, closed or merged) as GitHub reports it right now; None when
+        it cannot say. Throttled and shared as ``read_open_pull`` is, apart from it."""
+        return await self._throttled_pull_read(number, given, open_only=False)
+
+    async def _throttled_pull_read(
+        self, number: int, given: str, *, open_only: bool
+    ) -> ObservedPull | None:
+        key = (number, given, open_only)
         seen = self._open_pull_reads.get(key)
         if seen is not None:
             started, task = seen
@@ -300,11 +310,11 @@ class GitHubDetailPoller:
             for known, (began, read) in self._open_pull_reads.items()
             if not read.done() or now - began < PULL_HEAD_CACHE_SECONDS
         }
-        task = asyncio.create_task(self._read_open_pull(number))
+        task = asyncio.create_task(self._read_pull(number, open_only=open_only))
         self._open_pull_reads[key] = (now, task)
         return await asyncio.shield(task)
 
-    async def _read_open_pull(self, number: int) -> ObservedPull | None:
+    async def _read_pull(self, number: int, *, open_only: bool) -> ObservedPull | None:
         try:
             async with (
                 asyncio.timeout(PULL_HEAD_READ_TIMEOUT),
@@ -318,7 +328,7 @@ class GitHubDetailPoller:
                 )
                 if (
                     current.number != number
-                    or current.state != "open"
+                    or (open_only and current.state != "open")
                     or not valid_git_sha(current.head_sha)
                 ):
                     return None

@@ -46,7 +46,7 @@ from plotroom.core.github import (
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.intake import record_claude
 from plotroom.core.lane_binding import SessionCheckout, SessionScope, session_scope
-from plotroom.core.lanes import HeadNotProjected, ProjectionRefusal
+from plotroom.core.lanes import HeadNotProjected, MergeNotProjected, ProjectionRefusal
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
@@ -150,6 +150,8 @@ class Ledger:
         # An open PR as GitHub reports it now, or None when it cannot say. The second argument
         # is the head asked about.
         self.read_open_pull: Callable[[int, str], Awaitable[ObservedPull | None]] | None = None
+        # A PR in any state as GitHub reports it now, or None when it cannot say.
+        self.read_pull: Callable[[int, str], Awaitable[ObservedPull | None]] | None = None
         # Whether the second head only merges the default branch into the first; False when
         # it does anything else or GitHub cannot say.
         self.read_head_merge: Callable[[str, str], Awaitable[bool]] | None = None
@@ -737,9 +739,13 @@ class Ledger:
                 return replay
         try:
             committed = await self._writer.submit(in_transaction)
-        except HeadNotProjected as refusal:
+        except (HeadNotProjected, MergeNotProjected) as refusal:
             try:
-                projection = await self._read_unprojected_head(refusal)
+                projection = await (
+                    self._read_unprojected_head(refusal)
+                    if isinstance(refusal, HeadNotProjected)
+                    else self._read_unprojected_merge(refusal)
+                )
             except LedgerError:
                 # A concurrent request may have committed this receipt during the read.
                 replay = await self._writer.submit(partial(in_transaction, check_only=True))
@@ -751,7 +757,13 @@ class Ledger:
                 committed = await self._writer.submit(partial(in_transaction, prepare=projection))
             except ProjectionRefusal:
                 # What the second run saw includes the rolled-back row.
-                raise LedgerError("conflict", refusal.message) from None
+                moved = (
+                    "; GitHub reports it merged, but a poll changed the PR's row during the read, "
+                    "so retry"
+                    if isinstance(refusal, MergeNotProjected)
+                    else ""
+                )
+                raise LedgerError("conflict", refusal.message + moved) from None
         assert committed is not None
         return committed
 
@@ -794,6 +806,53 @@ class Ledger:
             if refusal.supersedes is not None:  # replaced by this call, so no dropped item
                 await invalidate_checklist(uow, await uow.find_checklist(refusal.supersedes))
             await apply_pull_read(uow, refusal.repository, pull, as_of, merges=merges)
+
+        return project
+
+    async def _read_unprojected_merge(
+        self, refusal: MergeNotProjected
+    ) -> Callable[[UnitOfWork], Awaitable[None]]:
+        """Read the PR whose merge the projection has not seen; return how to project it.
+
+        Only a fresh read showing the PR merged, from the repository, on the checklist's branch
+        and at its head confirms the merge. The row goes through the poll's own projection, so
+        the checklist activates as the next poll would activate it.
+        """
+        read = self.read_pull
+        pull = None
+        if read is not None:
+            with suppress(Exception):  # no answer, so nothing is confirmed
+                pull = await read(refusal.pr, refusal.head)
+        if pull is None:
+            raise LedgerError(
+                "conflict", f"{refusal.message}; the merge could not be confirmed with GitHub"
+            )
+        if pull.state != "merged":
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub reports PR #{refusal.pr} {pull.state}, not merged",
+            )
+        found = (pull.number, pull.head_repository, pull.branch, pull.head_sha)
+        wanted = (refusal.pr, refusal.repository, refusal.branch, refusal.head)
+        if found != wanted:
+            names = ("number", "head repository", "branch", "head")
+            differs = "; ".join(
+                f"{name} {got}, not the checklist's {want}"
+                for name, got, want in zip(names, found, wanted, strict=True)
+                if got != want
+            )
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub reports PR #{refusal.pr} merged with {differs}",
+            )
+        as_of = format_time(self._clock.now())
+
+        async def project(uow: UnitOfWork) -> None:
+            held = await uow.pull_request(refusal.repository, refusal.pr)
+            if (held.version if held is not None else None) != refusal.version:
+                return  # a poll moved the row while GitHub was read, so what it holds stands
+            await apply_pull_read(uow, refusal.repository, pull, as_of)
+            uow.merge_confirmed_live = refusal.pr
 
         return project
 

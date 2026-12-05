@@ -211,7 +211,7 @@ async def propose_lane_archive(uow: UnitOfWork, lane: str) -> None:
     await uow.raise_item(ARCHIVE_PROPOSAL, lane, "orchestrator", context)
 
 
-def _find_step(checklist: Checklist, name: str | None, step_id: int | None) -> ChecklistStep:
+def find_step(checklist: Checklist, name: str | None, step_id: int | None) -> ChecklistStep:
     """The step a close names, by exact text or by id; a miss lists the open steps."""
     for index, step in enumerate(checklist.steps, 1):
         if (step_id is not None and index == step_id) or (step_id is None and step.step == name):
@@ -247,7 +247,7 @@ async def complete_checklist_step(
         raise LedgerError("conflict", "the lane has no active checklist")
     if completion_ref is not None and not completion_ref.strip():
         raise LedgerError("invalid", "completion ref must be non-empty")
-    step = _find_step(checklist, name, step_id)
+    step = find_step(checklist, name, step_id)
     if step.completion_ref is not None:
         return {"changed": False, **checklist.render_step(step)}
     ref = completion_ref or step.ref

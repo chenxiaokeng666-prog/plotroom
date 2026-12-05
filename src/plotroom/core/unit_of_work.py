@@ -119,6 +119,8 @@ class UnitOfWork:
         self.merge_pull_numbers: set[int] = set()
         self.merge_check_heads: set[str] = set()
         self.merge_observations: dict[int, tuple[PullRequest, bool]] = {}
+        # The PR whose merge a fresh read confirmed for this command, before the poll saw it.
+        self.merge_confirmed_live: int | None = None
         self._ask_repositories: set[str] = set()
         self._tick = False
         self._quiet_items = False

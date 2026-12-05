@@ -256,7 +256,7 @@ the `X-RateLimit-*` headers of every response and, per project:
   X-RateLimit-Remaining seen: R of L`. Use it to tune `poll_seconds`: a cycle's cost is mostly the
   detail reads, so a longer interval is the way to spend less. Reads that do not follow
   `poll_seconds` are counted apart, by caller, as `on demand since the last cycle: confirm_gate 12,
-  read_pull_head 3, ticket_tree 2`: a merge-gate confirm, a `lane_ready` pull request read and the
+  read_pull_head 3, ticket_tree 2`: a merge-gate confirm, a `lane_ready` or `checklist_done` pull request read and the
   ticket tree (`read_head_merge` checks whether a pending checklist's new head only merges the
   default branch). A large on-demand count means changing a caller, not the interval.
 - **Under twice the floor, optional reads wait.** Deployments, Kodus reviews of pull requests

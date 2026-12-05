@@ -493,6 +493,20 @@ it closed. Pass one of the two, never both:
 ```
 
 A close that names no step is refused, and the error lists the open steps with their ids and text.
+
+Steps can close once the PR has merged. A close that arrives after the merge but before the poll
+has seen it does not wait for the poll: Plotroom reads the PR from GitHub, and when GitHub
+reports it merged at the checklist's head, it projects the merge as the poll would, activates the
+checklist and closes the step in the same call. The result then carries
+`"merge": "confirmed_live"`. When GitHub reports the PR open or closed without a merge, the close
+is refused and says so. When GitHub cannot answer (an error, the rate-limit floor, or a repeat
+within 10 seconds of a read of the same PR and head), the close is refused, says the merge could
+not be confirmed, and changes nothing; retry after a poll. A PR merged at another head is not
+confirmed live: the next poll decides, as it would have, carrying the checklist to an
+update-behind merge's head and activating it, or dropping it for any other head. A step or `ref`
+the checklist does not have is refused before GitHub is read. The read counts toward the poll
+log's on-demand spend as `read_pull_head`.
+
 An optional `ref` records completion evidence. If omitted, the
 tool uses the declared ref. Open active steps block `lane_archive`. The last
 completion opens one archive proposal and emits a `core.checklist_empty` event.

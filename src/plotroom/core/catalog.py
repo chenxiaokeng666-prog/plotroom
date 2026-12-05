@@ -393,7 +393,7 @@ def build_catalog(
                 FieldSpec("step_id", "int", required=False),
                 FieldSpec("ref", "str", required=False),
             ),
-            checklist_done,
+            partial(checklist_done, repository=github_repository),
             record_if=lambda result: bool(result["changed"]),
             lane_scoped=True,
         ),

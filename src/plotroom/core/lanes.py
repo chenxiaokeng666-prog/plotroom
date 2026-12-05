@@ -14,6 +14,7 @@ from plotroom.core.checklists import (
     complete_checklist_step,
     declare_checklist,
     drop_checklist,
+    find_step,
     invalidate_checklist,
     step_selector,
 )
@@ -34,7 +35,7 @@ PROJECTION_REFUSAL = "the PR and head must match the open GitHub projection"
 
 
 class ProjectionRefusal(LedgerError):
-    """``lane_ready`` refused because of what the projection holds."""
+    """``lane_ready`` or ``checklist_done`` refused because of what the projection holds."""
 
     def __init__(self, message: str) -> None:
         super().__init__("conflict", message)
@@ -69,6 +70,32 @@ class HeadNotProjected(ProjectionRefusal):
         self.mismatch = mismatch
         self.version = version
         self.supersedes = supersedes
+
+
+class MergeNotProjected(ProjectionRefusal):
+    """A step close on a lane whose checklist waits for a merge the projection has not seen.
+
+    The projection trails a merge by up to a poll. The ledger asks GitHub, outside the
+    transaction, and activates the checklist only on what that read confirms: the PR merged at
+    the checklist's head. ``version`` is the PR row's version, or None with no row.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        repository: str,
+        branch: str,
+        pr: int,
+        head: str,
+        version: int | None,
+    ) -> None:
+        super().__init__(message)
+        self.repository = repository
+        self.branch = branch
+        self.pr = pr
+        self.head = head
+        self.version = version
 
 
 @dataclass(frozen=True)
@@ -366,10 +393,39 @@ async def archive_lane(
     return result
 
 
-async def checklist_done(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+async def checklist_done(
+    uow: UnitOfWork, args: dict[str, Any], *, repository: str | None = None
+) -> dict[str, Any]:
     name, step_id = step_selector(args)
     lane = await _current(uow, args["lane"])
-    return await complete_checklist_step(uow, lane.id, name, args.get("ref"), step_id=step_id)
+    checklist = await uow.find_checklist(lane.id)
+    if repository is not None and checklist is not None and checklist.state == "pending":
+        # The steps open when the PR merges; the ledger asks GitHub whether it already has. A
+        # close that would fail anyway is refused first, without spending a read.
+        from plotroom.core.github import PULL_REQUESTS
+
+        if (ref := args.get("ref")) is not None and not ref.strip():
+            raise LedgerError("invalid", "completion ref must be non-empty")
+        find_step(checklist, name, step_id)
+
+        held = await uow.pull_request(checklist.repository, checklist.pr)
+        cursor = await uow.fetch_cursor(checklist.repository, PULL_REQUESTS)
+        as_of = cursor.as_of if cursor is not None else held.as_of if held is not None else None
+        seen = "has no row for it" if held is None else f"holds it as {held.state}"
+        when = f" as of {as_of}" if as_of is not None else ""
+        raise MergeNotProjected(
+            f"the lane has no active checklist: its steps open when PR #{checklist.pr} merges, "
+            f"and the projection {seen}{when}",
+            repository=checklist.repository,
+            branch=checklist.branch,
+            pr=checklist.pr,
+            head=checklist.head_sha,
+            version=held.version if held is not None else None,
+        )
+    result = await complete_checklist_step(uow, lane.id, name, args.get("ref"), step_id=step_id)
+    if uow.merge_confirmed_live is not None:
+        result["merge"] = "confirmed_live"
+    return result
 
 
 async def checklist_import(

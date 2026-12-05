@@ -710,7 +710,10 @@ def build_app(
         ref: str | None = None,
     ) -> dict[str, Any]:
         """Complete an active checklist step. Pass exactly one of step (its exact text) and
-        step_id (the id snapshot(lane=...) lists for it). With no ref, use the declared ref."""
+        step_id (the id snapshot(lane=...) lists for it). With no ref, use the declared ref.
+
+        Right after the PR merges, before a poll has seen it, the merge is confirmed with
+        GitHub and the step closes; the result then carries "merge": "confirmed_live"."""
         args: dict[str, Any] = {"lane": lane}
         if step is not None:
             args["step"] = step
