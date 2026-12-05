@@ -270,11 +270,15 @@ async def _held_items(uow: UnitOfWork, work_items: list[str]) -> list[str]:
     """Each asked item a lane that is not finished holds, with that lane, as ``'item' (lane
     'id')``."""
     holders = await uow.work_item_holders()
+    asked = {item: tuple(dict.fromkeys(holders.get(item, ()))) for item in work_items}
+    # Each holding lane's checklist is read once, however many asked items it holds.
+    distinct = dict.fromkeys(lane for lanes in asked.values() for lane in lanes)
+    finished = {lane: await lane_finished(uow, lane) for lane in distinct}
     return [
         f"{item!r} (lane {lane!r})"
-        for item in dict.fromkeys(work_items)
-        for lane in dict.fromkeys(holders.get(item, ()))
-        if not await lane_finished(uow, lane)
+        for item, lanes in asked.items()
+        for lane in lanes
+        if not finished[lane]
     ]
 
 

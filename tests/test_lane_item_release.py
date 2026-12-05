@@ -1,10 +1,12 @@
 """lane_start names the lane holding an item, and a finished lane releases its items."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from fakes import FixedClock
+from plotroom.core import lanes as lanes_module
 from plotroom.core.events import LedgerError
 from plotroom.core.ledger import Ledger
 from test_checklist_lifecycle import LANE, SHA, STEPS
@@ -119,3 +121,20 @@ async def test_an_item_listed_twice_is_named_once(tmp_path: Path) -> None:
         assert (await refusal(ledger, "T-1", "T-1")).startswith(
             "work items are already assigned: 'T-1' (lane 'post-merge'); "
         )
+
+
+async def test_each_holding_lane_is_judged_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await hold(ledger, STEPS)
+        judged: list[str] = []
+        original = lanes_module.lane_finished
+
+        async def counted(uow: Any, lane: str) -> bool:
+            judged.append(lane)
+            return await original(uow, lane)
+
+        monkeypatch.setattr(lanes_module, "lane_finished", counted)
+        await refusal(ledger, "T-1", "T-2")
+        assert judged == [LANE]
