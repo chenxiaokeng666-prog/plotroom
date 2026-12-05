@@ -1151,8 +1151,11 @@ class MemoryStore:
     async def fetch_retry(self, repository: str, resource: str) -> FetchRetry | None:
         return self._fetch_retries.get((repository, resource))
 
-    async def read_next(self, role: str, offset: int, limit: int) -> tuple[int, list[Item]]:
+    async def read_next(
+        self, role: str, offset: int, limit: int, kind: str | None = None
+    ) -> tuple[int, list[Item]]:
         _, items, _, _ = await self.read_board(role)
+        items = [item for item in items if kind is None or item.kind == kind]
         return self._seq, items[offset : offset + limit]
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:

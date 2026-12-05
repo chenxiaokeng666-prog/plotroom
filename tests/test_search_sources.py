@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from plotroom.core.ask_checks import Ask
-from plotroom.core.events import NewEvent
+from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.github import (
     COMMENTS,
     PULL_REQUESTS,
@@ -148,7 +148,7 @@ async def test_current_sources_use_actual_ids_and_obey_role_kind_and_project_fil
         assert indexed_rows(store.path)[ASK_KIND, ask.ask_id][1] == ask.text
 
         for kind, record_id in expected.items():
-            page = await ledger.search("needle", (kind, kind.upper()), 1, role="orchestrator")
+            page = await ledger.search("needle", (kind,), 1, role="orchestrator")
             assert [(hit.kind, hit.id) for hit in page.hits] == [(kind, record_id)]
             assert page.total == 1
         page = await ledger.search("needle", None, 1, role="worker:fixture")
@@ -158,6 +158,8 @@ async def test_current_sources_use_actual_ids_and_obey_role_kind_and_project_fil
             SearchPage((), 0)
         )
         assert await ledger.search("needle", (), 10, role="orchestrator") == SearchPage((), 0)
+        with pytest.raises(LedgerError, match="unknown search kinds 'DECISION'"):
+            await ledger.search("needle", (DECISION_KIND, "DECISION"), 1, role="orchestrator")
         assert await other.search("needle", None, 10, role="orchestrator") == SearchPage(
             (SearchHit(foreign.id, MESSAGE_KIND, "needle foreign"),), 1
         )

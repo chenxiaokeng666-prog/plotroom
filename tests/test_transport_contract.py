@@ -612,6 +612,11 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert payload["ok"], payload
                 called.add(name)
         await call("lane_update", lane="lane", waiting_on="orchestrator")
+        waiting = await call("next", kind="lane_waiting")
+        assert [row["kind"] for row in waiting["items"]] == ["lane_waiting"]
+        await call("next", kind="core.flake_candidate", error="invalid")
+        await call("next", kind="lane_waiting", item="fixture", error="invalid")
+        await call("search", text="needle", kinds=["flake_candidate"], error="invalid")
         await call("lane_branch", lane="lane", branch="demo-2", error="conflict")  # no pattern
         item = (await call("next"))["items"][0]
         assert (await call("wait", cursor=0, timeout=0))["item"] == item

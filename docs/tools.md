@@ -15,7 +15,16 @@ the lane its git branch binds it to
 Workers `claim` the paths they plan to change, with a reason. Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
 work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
-waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes.
+waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes. With
+`kind`, such as `next(kind="flake_candidate")`, it pages through the open items of that kind only;
+a kind it does not know is refused with the list of item kinds. The item kinds are `archive_lane`,
+`ask_buried`, `ask_optionless`, `ask_orphaned`, `ask_stale`, `branch_update_conflict`,
+`branch_update_reconciliation`, `budget`, `checklist_dropped`, `claim_overlap`,
+`clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
+`duplicate_lane_pr`, `failed_action`, `flake_candidate`, `idle_worker`, `inbound_message`,
+`lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
+`merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `route_missing`,
+`ticket_tree_move`, `trigger_notification` and `watcher_not_running`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
 *Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (acknowledge every open item
@@ -165,8 +174,15 @@ missing.
 **And the rest.**
 - `brief` drafts a worker's handoff from the ticket's full text and the paths other lanes have
   claimed.
-- `search` covers messages, turn reports, decisions, asks, issue comments and PR bodies. It uses
-  full-text search by default, and search by meaning when you configure an embedding endpoint.
+- `search` covers messages, turn reports, flake candidates as they opened, issue comments, PR
+  bodies, and, for the orchestrator, decisions and asks. It uses full-text search by default, and
+  search by meaning when you configure an embedding endpoint. It finds recorded events and texts,
+  not open items: for those, use `next` with `kind`. Its
+  `kinds` are `switchboard.message`, `claude.session_message`, `claude.turn_report`,
+  `core.flake_candidate` (the event recorded when a flake candidate opens; the open item's kind is
+  `flake_candidate`), `github.issue_comment`, `github.pr_body`, and, for the orchestrator only,
+  `decision` and `ask`. A kind that is none of these is refused with the kinds the caller's role
+  may search; another role asking for `decision` or `ask` gets no hits.
 - `budget_open` records a run's spend cap. With a usage meter (OpenRouter is the first), Plotroom
   raises items at 50%, 80% and 100%, and queues a stop request for the lane at 100%.
 - *New in 0.1.2:* the GitHub token can be a 1Password reference

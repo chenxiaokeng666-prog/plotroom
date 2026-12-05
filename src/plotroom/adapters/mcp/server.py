@@ -275,8 +275,13 @@ def build_app(
         ctx: Context[Any, Request],
         offset: int = 0,
         item: str | None = None,
+        kind: str | None = None,
     ) -> dict[str, Any]:
-        """Page through visible next items in rank order, or read one open item in full."""
+        """Page through visible next items in rank order, or read one open item in full.
+
+        With kind (an item kind such as flake_candidate or merge_ready), page through items of
+        that kind only; an unknown kind is refused with the list of item kinds.
+        """
         try:
             caller = board_access(ctx)
             if not 0 <= offset <= 2**63 - 1:
@@ -285,11 +290,13 @@ def build_app(
                 raise LedgerError("unavailable", "the project ledger is unavailable")
             role = caller.identity.role
             if item is not None:
+                if kind is not None:
+                    return err("invalid", "pass item or kind, not both")
                 entry = await caller.ledger.read_open_item(role, item)
                 if entry is None:
                     return err("not_found", "open next item not found")
                 return ok(asdict(entry))
-            cursor, items = await caller.ledger.read_next(role, offset, _NEXT_PAGE_SIZE + 1)
+            cursor, items = await caller.ledger.read_next(role, offset, _NEXT_PAGE_SIZE + 1, kind)
             return ok(
                 render_next(
                     cursor,
@@ -311,7 +318,9 @@ def build_app(
         kinds: list[str] | None = None,
         limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> dict[str, Any]:
-        """Find a word or phrase in the current project's visible committed records."""
+        """Find a word or phrase in the current project's visible committed records: events
+        and texts, not open items (use next with kind for those). An unknown kind is refused
+        with the kinds this role may search."""
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
@@ -625,6 +634,20 @@ def build_app(
         )
 
     @server.tool()
+    async def lane_branch(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        lane: str,
+        branch: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """Bind a lane with a branch_pattern to another branch that matches the pattern.
+
+        Orchestrator only. A pending checklist on the old branch is invalidated."""
+        return await execute_command(
+            ctx, "lane_branch", request_id, {"lane": lane, "branch": branch}
+        )
+
+    @server.tool()
     async def lane_ready(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         lane: str,
@@ -641,20 +664,6 @@ def build_app(
         if checklist is not None:
             args["checklist"] = [entry.model_dump() for entry in checklist]
         return await execute_command(ctx, "lane_ready", request_id, args)
-
-    @server.tool()
-    async def lane_branch(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request],
-        lane: str,
-        branch: str,
-        request_id: str,
-    ) -> dict[str, Any]:
-        """Bind a lane with a branch_pattern to another branch that matches the pattern.
-
-        Orchestrator only. A pending checklist on the old branch is invalidated."""
-        return await execute_command(
-            ctx, "lane_branch", request_id, {"lane": lane, "branch": branch}
-        )
 
     @server.tool()
     async def lane_archive(  # pyright: ignore[reportUnusedFunction]

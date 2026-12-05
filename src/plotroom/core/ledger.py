@@ -220,6 +220,16 @@ class Ledger:
         if not 1 <= limit <= MAX_SEARCH_LIMIT:
             raise LedgerError("invalid", f"search limit must be between 1 and {MAX_SEARCH_LIMIT}")
         if kinds is not None:
+            # A private kind is a search kind other roles get no hits for, as before; only a kind
+            # that is no search kind at all is refused.
+            if unknown := sorted(set(kinds) - SEARCH_KINDS):
+                listed = ", ".join(sorted(visible))
+                raise LedgerError(
+                    "invalid",
+                    f"unknown search kinds {', '.join(map(repr, unknown))}; search covers "
+                    f"recorded events and texts, not open items, and its kinds for this role are: "
+                    f"{listed} (use next's kind for open items)",
+                )
             visible = visible.intersection(kinds)
         selected = tuple(sorted(visible))
         if self._semantic_search is not None:
@@ -960,8 +970,17 @@ class Ledger:
     async def ready_work_items(self) -> tuple[WorkItem, ...]:
         return await self._store.ready_work_items()
 
-    async def read_next(self, role: str, offset: int, limit: int) -> tuple[int, list[Item]]:
-        return await self._store.read_next(role, offset, limit)
+    async def read_next(
+        self, role: str, offset: int, limit: int, kind: str | None = None
+    ) -> tuple[int, list[Item]]:
+        """The role's open items in rank order; only items of ``kind`` when it is given, which
+        must be a registered item kind."""
+        if kind is not None and kind not in self._catalog.items:
+            listed = ", ".join(sorted(self._catalog.items))
+            raise LedgerError(
+                "invalid", f"unknown item kind {kind!r}; the item kinds are: {listed}"
+            )
+        return await self._store.read_next(role, offset, limit, kind)
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:
         return await self._store.read_open_item(role, item_id)
