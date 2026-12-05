@@ -302,9 +302,9 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   When Actions carries a failed job into another attempt of the same run, matching job name,
   start, completion, and runner identify one execution even if GitHub assigns new check IDs.
   A roll-up identified by a failed step such as `Check matrix results` opens no candidate
-  when it reports only the runner's exit status and a job that finished before it in the
-  same attempt already accounts for the failure. If the failed step is unavailable, Plotroom
-  can use a recognizable job name such as `CI checks`.
+  when it reports only the runner's exit status and every possible failed predecessor in the
+  same attempt has a candidate. If the failed step is unavailable, Plotroom can use a
+  recognizable job name such as `CI checks`.
   Plotroom uses job metadata from its existing reads. When the metadata is missing or the
   aggregate cannot be identified, ordinary candidate rules apply.
 - **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a

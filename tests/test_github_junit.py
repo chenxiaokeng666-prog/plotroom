@@ -7,6 +7,7 @@ import logging
 import re
 import zipfile
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -156,6 +157,17 @@ async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None
         previous = None
         for _phase in range(len(attempts)):
             previous = await fetch_checks(api, client, "fixture", FIRST, previous)
+            if _phase == 1:
+                # A failed check-list refresh keeps known failures but invalidates
+                # the current list cache. The next poll can still defer JUnit.
+                previous = await fetch_checks(
+                    api,
+                    client,
+                    "fixture",
+                    FIRST,
+                    replace(previous, complete=False),
+                    allow_junit_lookup=False,
+                )
     assert previous is not None
     uow = create_autospec(UnitOfWork, instance=True)
     uow.find_event.return_value = None

@@ -830,7 +830,8 @@ async def test_a_carried_job_opens_one_same_head_candidate() -> None:
     original = _attempt_check(101, "test shard", 1)
     copy = _attempt_check(102, "test shard", 2)
     success = _attempt_check(103, "test shard", 3, start=50, end=60, conclusion="success")
-    assert await _same_head_candidate_ids((copy, original), success) == [101]
+    another_pass = _attempt_check(104, "test shard", 4, start=70, end=80, conclusion="success")
+    assert await _same_head_candidate_ids((copy, original), success, another_pass) == [101]
 
 
 async def test_late_job_attribution_keeps_an_already_recorded_candidate() -> None:
@@ -838,6 +839,16 @@ async def test_late_job_attribution_keeps_an_already_recorded_candidate() -> Non
     copy = _attempt_check(102, "test shard", 2)
     success = _attempt_check(103, "test shard", 3, start=50, end=60, conclusion="success")
     assert await _same_head_candidate_ids((original, copy), success, recorded=(102,)) == [102]
+
+
+async def test_carried_test_evidence_takes_precedence_over_a_new_check_only_candidate() -> None:
+    original = _attempt_check(101, "test shard", 1)
+    copy = _attempt_check(102, "test shard", 2)
+    named = {"path": "tests/suite.py", "test_id": "tests/suite.py::test_shard"}
+    copy.details["annotations"] = [{**named, "excerpt": "assertion failed"}]
+    success = _attempt_check(103, "test shard", 3, start=50, end=60, conclusion="success")
+    success.details["passed_tests"] = [named]
+    assert await _same_head_candidate_ids((original, copy), success) == [102]
 
 
 @pytest.mark.parametrize(("start", "end", "runner"), [(11, 20, 40), (10, 21, 40), (10, 20, 41)])
@@ -855,6 +866,7 @@ async def test_a_rollup_of_a_candidate_in_its_attempt_opens_nothing() -> None:
     shard = _attempt_check(101, "test shard", 1)
     rollup = _attempt_check(102, "CI checks", 1, start=20, end=25)
     other = _attempt_check(103, "integration tests", 1, start=21, end=35)
+    rollup.details["actions_job"]["preceding_failures"] = [shard.key]
     successes = tuple(
         _attempt_check(index, failure.fields["name"], 2, start=50, end=60, conclusion="success")
         for index, failure in enumerate((shard, rollup, other), 104)
@@ -863,7 +875,12 @@ async def test_a_rollup_of_a_candidate_in_its_attempt_opens_nothing() -> None:
     assert await _same_head_candidate_ids((rollup, shard), *successes, ignored=("test shard",)) == [
         102
     ]
+    # An unrelated candidate does not cover a second possible dependency.
+    dependency = _attempt_check(107, "another shard", 1, start=10, end=19)
+    rollup.details["actions_job"]["preceding_failures"] = [shard.key, dependency.key]
+    assert await _same_head_candidate_ids((rollup, shard, dependency), *successes) == [102, 101]
     # An aggregate name cannot hide a failure in a separate step such as job setup.
+    rollup.details["actions_job"]["preceding_failures"] = [shard.key]
     rollup.details["actions_job"]["checks_dependencies"] = False
     assert await _same_head_candidate_ids((rollup, shard), *successes) == [102, 101]
 

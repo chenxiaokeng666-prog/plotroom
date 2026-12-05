@@ -347,17 +347,17 @@ def _job_execution(failure: GitHubRecord, job: dict[str, Any]) -> tuple[Any, ...
     )
 
 
+def is_rollup_job(check_name: str, dependency_check: bool | None) -> bool:
+    name = check_name.rsplit(" / ", 1)[-1].casefold()
+    return dependency_check is True or (
+        dependency_check is None and name in {"ci checks", "roll-up", "rollup"}
+    )
+
+
 def _is_rollup(failure: GitHubRecord, job: dict[str, Any]) -> bool:
-    # The Jobs API gives no dependency graph. Require a recognizable aggregate and the
-    # runner's bare exit status before treating a preceding job as its likely cause.
-    name = failure.fields["name"].rsplit(" / ", 1)[-1].casefold()
-    dependency_check = job.get("checks_dependencies")
     annotations: list[dict[str, str]] = failure.details.get("annotations") or []
     return (
-        (
-            dependency_check is True
-            or (dependency_check is None and name in {"ci checks", "roll-up", "rollup"})
-        )
+        is_rollup_job(failure.fields["name"], job.get("checks_dependencies"))
         and failure.fields.get("conclusion") == "failure"
         and len(annotations) == 1
         and annotations[0]["path"] == WORKFLOW_CHANNEL
@@ -398,27 +398,33 @@ async def record_same_head(
         if failure.fields["name"] in ignored:
             continue
         require_test_pass = _same_head_requires_test_pass(failure, successes)
+        by_test: dict[tuple[str, str] | None, Candidate] = {}
         for success in successes:
             if not same_head_recovery(failure, success):
                 continue
             candidates, fully_proven = _candidates(
                 failure, success, require_test_pass=require_test_pass
             )
-            if candidates:
-                pending.append((failure, candidates))
+            for candidate in candidates:
+                evidence = candidate.evidence
+                test = (evidence["path"], evidence["test_id"]) if evidence is not None else None
+                by_test.setdefault(test, candidate)
             if fully_proven:
                 break
+        if by_test:
+            pending.append((failure, tuple(by_test.values())))
     attempts: dict[tuple[Any, ...], set[int]] = {}
-    prior_ends: dict[tuple[int, int], float] = {}
-    for failure, _ in pending:
+    preferred: dict[tuple[Any, ...], tuple[int, int]] = {}
+    sources: dict[tuple[int, int], set[str]] = {}
+    for failure, candidates in pending:
         if job := failure.details.get("actions_job"):
             if (execution := _job_execution(failure, job)) is not None:
                 attempts.setdefault(execution, set()).add(job["attempt"])
-            if job["completed_at"] is not None and not _is_rollup(failure, job):
-                attempt = (job["run_id"], job["attempt"])
-                prior_ends[attempt] = min(
-                    prior_ends.get(attempt, job["completed_at"]), job["completed_at"]
-                )
+                named = any(candidate.evidence is not None for candidate in candidates)
+                rank = (0 if named else 1, job["attempt"])
+                preferred[execution] = min(preferred.get(execution, rank), rank)
+            if not _is_rollup(failure, job):
+                sources.setdefault((job["run_id"], job["attempt"]), set()).add(failure.key)
     # If attribution arrived late, keep the check ID already used for this execution.
     recorded: dict[tuple[Any, ...], int] = {}
     for failure, candidates in pending:
@@ -434,16 +440,12 @@ async def record_same_head(
             execution = _job_execution(failure, job)
             if (
                 execution is not None
-                and recorded.get(execution, min(attempts[execution])) != job["attempt"]
+                and recorded.get(execution, preferred[execution][1]) != job["attempt"]
             ):
                 continue
-            earlier = prior_ends.get((job["run_id"], job["attempt"]))
-            if (
-                earlier is not None
-                and job["started_at"] is not None
-                and earlier <= job["started_at"]
-                and _is_rollup(failure, job)
-            ):
+            earlier: list[str | None] = job.get("preceding_failures", [])
+            accounted_for = sources.get((job["run_id"], job["attempt"]), set())
+            if earlier and accounted_for.issuperset(earlier) and _is_rollup(failure, job):
                 continue
         await _record_candidates(uow, repository, candidates)
 

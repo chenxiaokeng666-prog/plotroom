@@ -42,6 +42,13 @@ One quick pass, four findings verified and patched.
 - Patched late attribution. The already recorded candidate ID takes precedence when matching executions become visible on a later poll.
 - Patched case-sensitive check links. The metadata join now follows the JUnit reader's case-insensitive attribution, exercised with a differently cased URL.
 
+Kody review, four findings verified and patched.
+
+- Recover Actions attribution from the durable failure history after an incomplete refresh.
+- Require a candidate for every possible failed predecessor in the attempt job list. An unrelated candidate cannot cover a different failed prerequisite.
+- Select the carried copy with named test evidence when opening a new candidate. Keep the existing check identity when a candidate was already recorded.
+- Group proposals by failure and test before reading or appending flake events, so repeated passes do not repeat candidate lookups.
+
 ## Verification
 
 - `uv run pytest -n auto` — all tests pass, including carried executions, roll-ups, and distinct failures.
