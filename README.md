@@ -141,6 +141,10 @@ default_tools_approval_mode = "approve"
   full pass once, so a restart refreshes every open pull request. `snapshot().github.backfill`
   shows the pass while it runs. More in
   [Features and configuration](docs/features.md#local-github-reads).
+- **Main CI dispatch.** Set `wait_for_main_tip = true` in the project's GitHub table to wait for
+  the configured workflow on the default branch's tip. `main_tip_grace_seconds` sets the maximum
+  age of main CI evidence for a merge and the grace period for delayed dispatch. It defaults to
+  90 seconds. See the [merge gate configuration](docs/features.md#local-merge-readiness).
 - **Without installing.** Write `uvx --python 3.14 --managed-python plotroom` wherever the steps
   say `plotroom`, including in the client snippets. If uv already has an older Python 3.14,
   `uv python install 3.14 --upgrade` gets the latest patch release.

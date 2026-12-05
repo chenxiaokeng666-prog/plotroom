@@ -364,7 +364,7 @@ class GitHubDetailPoller:
             workflow,
             snapshot.main_ci,
             None,
-            name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+            tip_clock=self.clock if self.ledger.merge_gate_policy.wait_for_main_tip else None,
         )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
@@ -438,7 +438,7 @@ class GitHubDetailPoller:
                 attributes={**statuses.attributes, "checks_generation": checks.generation},
                 as_of=observed_at,
             ),
-            main_ci=replace(main_ci, as_of=observed_at),
+            main_ci=replace(main_ci, as_of=main_ci.as_of or observed_at),
             main=main,
             threads=replace(threads, as_of=observed_at),
             labels=replace(bind_overlap_labels(labels, snapshot.labels, pull), as_of=observed_at),
@@ -695,13 +695,29 @@ class GitHubDetailPoller:
         """Refresh the resources. ``live`` limits Kodus reads (and, with ``gate_only``, every
         pull request read) to the pull requests with an open merge verdict."""
         api = self.api
+        wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
+        tip_clock = self.clock if wait_for_tip else None
+        previous_ci = (
+            await self.ledger.github_resource(api.repository, MAIN_CI) if wait_for_tip else None
+        )
         main = await self._refresh(
             MAIN,
             "",
-            lambda previous: fetch_main(api, client, token, self.image_jobs, previous),
+            lambda previous: fetch_main(
+                api,
+                client,
+                token,
+                self.image_jobs,
+                previous,
+                tip_clock=tip_clock,
+                previous_ci=previous_ci,
+            ),
         )
         main_ci = None
         if (workflow := self.ci_workflow) is not None:
+            ci_branch = main
+            if ci_branch is None and wait_for_tip:
+                ci_branch = await self.ledger.github_resource(api.repository, MAIN)
             main_ci = await self._refresh(
                 MAIN_CI,
                 "",
@@ -711,8 +727,8 @@ class GitHubDetailPoller:
                     token,
                     workflow,
                     previous,
-                    main,
-                    name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+                    ci_branch,
+                    tip_clock=tip_clock,
                 ),
             )
         issues = (
@@ -1383,7 +1399,7 @@ class GitHubDetailPoller:
             if resource == LABELS and pull is not None:
                 previous_labels = await uow.github_resource(repository, LABELS, scope)
                 observed = bind_overlap_labels(result, previous_labels, pull)
-            as_of = started_at or format_time(self.clock.now())
+            as_of = started_at or observed.as_of or format_time(self.clock.now())
             await apply_resource(
                 uow,
                 repository,
