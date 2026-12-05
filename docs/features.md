@@ -281,7 +281,10 @@ Plotroom reads a check's own job and only that job's attempt, however often the 
 An artifact that has expired, is over these limits or is not a valid report is not read again.
 Neither is a check that is not an Actions job, or whose job name is not unique in its attempt.
 Such a check keeps its annotations. Its JUnit state is recorded as `unreadable` with the cause,
-and the cause is logged once.
+and the cause is logged once. A completed attempt with no reserved artifact for the job has
+final JUnit state `no_report` and keeps its annotations. If the attempt is still active, a missing
+artifact stays pending for a bounded retry. A merged PR leaves the JUnit re-read queue once its
+head has no pending reads.
 See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
