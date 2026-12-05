@@ -15,6 +15,7 @@ from plotroom.core.checklists import (
     declare_checklist,
     drop_checklist,
     invalidate_checklist,
+    step_selector,
 )
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.lane_binding import overlapping_keys
@@ -366,8 +367,9 @@ async def archive_lane(
 
 
 async def checklist_done(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    name, step_id = step_selector(args)
     lane = await _current(uow, args["lane"])
-    return await complete_checklist_step(uow, lane.id, args["step"], args.get("ref"))
+    return await complete_checklist_step(uow, lane.id, name, args.get("ref"), step_id=step_id)
 
 
 async def checklist_import(

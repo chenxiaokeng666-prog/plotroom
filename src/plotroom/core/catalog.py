@@ -387,7 +387,12 @@ def build_catalog(
     catalog.commands.register(
         Command(
             "checklist_done",
-            (lane, FieldSpec("step", "str"), FieldSpec("ref", "str", required=False)),
+            (
+                lane,
+                FieldSpec("step", "str", required=False),
+                FieldSpec("step_id", "int", required=False),
+                FieldSpec("ref", "str", required=False),
+            ),
             checklist_done,
             record_if=lambda result: bool(result["changed"]),
             lane_scoped=True,

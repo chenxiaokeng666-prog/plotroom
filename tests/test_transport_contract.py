@@ -630,7 +630,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         checklist = await call("checklist_import", lane="lane", rows=rows, error=local_only)
         imported = await call("clerk_import", triggers=[], pulls=[], skips=[], error=local_only)
         if transport == "stdio":
-            assert checklist["steps"] == [{**rows[0], "completion_ref": None}]
+            assert checklist["steps"] == [{"id": 1, **rows[0], "completion_ref": None}]
             assert imported == {"triggers": {}, "lanes": {}, "items": {}}
         assert (await call("claim", lane="lane", globs=["src/**"], reason="fixture"))["changed"]
         assert (await call("claims", lane="lane"))["claims"][0]["reason"] == "fixture"

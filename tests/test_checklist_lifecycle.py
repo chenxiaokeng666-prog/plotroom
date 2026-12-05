@@ -95,7 +95,12 @@ async def test_steps_guard_archive_and_share_the_proposal(tmp_path: Path) -> Non
         assert denial.value.code == "forbidden"
 
         done = await ledger.execute("worker:desktop", "checklist_done", "first", first)
-        assert done.result == {**STEPS[0], "completion_ref": "fixture evidence", "changed": True}
+        assert done.result == {
+            "id": 1,
+            **STEPS[0],
+            "completion_ref": "fixture evidence",
+            "changed": True,
+        }
         duplicate = await ledger.execute("worker:desktop", "checklist_done", "first", first)
         assert duplicate.replayed
         assert duplicate.result == done.result
@@ -108,13 +113,110 @@ async def test_steps_guard_archive_and_share_the_proposal(tmp_path: Path) -> Non
 
         last = {"lane": LANE, "step": STEPS[1]["step"]}
         result = await ledger.execute("orchestrator", "checklist_done", "last", last)
-        assert result.result == {**STEPS[1], "completion_ref": STEPS[1]["ref"], "changed": True}
+        assert result.result == {
+            "id": 2,
+            **STEPS[1],
+            "completion_ref": STEPS[1]["ref"],
+            "changed": True,
+        }
         [proposal] = await archive_ids(ledger)
         await trigger(ledger, "same-proposal", {"propose_archive": {"lane": LANE}})
         assert await runtime(ledger, clock).run_one_action()
         assert await archive_ids(ledger) == [proposal]
         await ledger.execute("orchestrator", "lane_archive", "approved", {"lane": LANE})
         assert await archive_ids(ledger) == []
+
+
+async def lane_steps(ledger: Ledger) -> list[dict[str, object]]:
+    board, *_ = await ledger.snapshot_summary("orchestrator", checklist_lane=LANE)
+    [lane] = [lane for lane in board[3] if lane.id == LANE]
+    return lane.render()["checklist"]["steps"]
+
+
+async def test_a_step_closes_by_the_id_the_lane_lists(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        await pull(ledger, 1)
+        assert [(step["id"], step["step"]) for step in await lane_steps(ledger)] == [
+            (1, "Inspect smoke"),
+            (2, "Record evidence"),
+        ]
+        by_id = {"lane": LANE, "step_id": 2, "ref": "fixture evidence"}
+        done = await ledger.execute("worker:desktop", "checklist_done", "by-id", by_id)
+        assert done.result == {
+            "id": 2,
+            **STEPS[1],
+            "completion_ref": "fixture evidence",
+            "changed": True,
+        }
+        by_text = {"lane": LANE, "step": "Inspect smoke"}
+        text = await ledger.execute("worker:desktop", "checklist_done", "by-text", by_text)
+        assert (text.result["id"], text.result["changed"]) == (1, True)
+        assert [step["completion_ref"] for step in await lane_steps(ledger)] == [
+            "logs/smoke",
+            "fixture evidence",
+        ]
+
+
+async def test_a_step_id_survives_new_wording(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        reworded = [{**STEPS[0], "step": "Inspect the smoke run"}, STEPS[1]]
+        await ledger.execute(
+            "worker:desktop",
+            "lane_ready",
+            "reworded",
+            {"lane": LANE, "pr": 1, "head_sha": SHA, "checklist": reworded},
+        )
+        await pull(ledger, 1)
+        old = {"lane": LANE, "step": "Inspect smoke"}
+        with pytest.raises(LedgerError) as miss:
+            await ledger.execute("worker:desktop", "checklist_done", "old-text", old)
+        assert miss.value.code == "not_found"
+        assert miss.value.message == (
+            "checklist step 'Inspect smoke' not found; open steps (id: text): "
+            "1: 'Inspect the smoke run'; 2: 'Record evidence'"
+        )
+        done = await ledger.execute(
+            "worker:desktop", "checklist_done", "by-id", {"lane": LANE, "step_id": 1}
+        )
+        assert done.result["step"] == "Inspect the smoke run"
+        with pytest.raises(LedgerError, match=r"step id 3 not found; .*2: 'Record evidence'$"):
+            await ledger.execute(
+                "worker:desktop", "checklist_done", "no-id", {"lane": LANE, "step_id": 3}
+            )
+
+
+@pytest.mark.parametrize(
+    ("selector", "message"),
+    [
+        ({}, "exactly one of step and step_id"),
+        ({"step": "Inspect smoke", "step_id": 1}, "exactly one of step and step_id"),
+        ({"step_id": 0}, "step_id must be a positive integer"),
+    ],
+)
+async def test_a_close_names_one_step(
+    tmp_path: Path, selector: dict[str, object], message: str
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        await pull(ledger, 1)
+        with pytest.raises(LedgerError) as refusal:
+            await ledger.execute(
+                "worker:desktop", "checklist_done", "bad", {"lane": LANE, **selector}
+            )
+        assert (refusal.value.code, message in refusal.value.message) == ("invalid", True)
+
+
+async def test_a_step_named_like_an_id_closes_by_its_text(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        steps = [{"step": "2", "owner": "desktop", "ref": "r"}, STEPS[0]]
+        await prepare(ledger, steps)
+        await pull(ledger, 1)
+        done = await ledger.execute(
+            "worker:desktop", "checklist_done", "text", {"lane": LANE, "step": "2"}
+        )
+        assert (done.result["id"], done.result["step"]) == (1, "2")
 
 
 async def test_empty_ready_proposes_archive_only_when_merged(tmp_path: Path) -> None:

@@ -704,12 +704,18 @@ def build_app(
     async def checklist_done(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         lane: str,
-        step: str,
         request_id: str,
+        step: str | None = None,
+        step_id: int | None = None,
         ref: str | None = None,
     ) -> dict[str, Any]:
-        """Complete an active checklist step. With no ref, use the step's declared ref."""
-        args = {"lane": lane, "step": step}
+        """Complete an active checklist step. Pass exactly one of step (its exact text) and
+        step_id (the id snapshot(lane=...) lists for it). With no ref, use the declared ref."""
+        args: dict[str, Any] = {"lane": lane}
+        if step is not None:
+            args["step"] = step
+        if step_id is not None:
+            args["step_id"] = step_id
         if ref is not None:
             args["ref"] = ref
         return await execute_command(ctx, "checklist_done", request_id, args)

@@ -481,7 +481,19 @@ without an item. A PR closed at the same head invalidates the
 checklist without an item.
 
 The owning worker or orchestrator can call `checklist_done` with the lane and
-step name. An optional `ref` records completion evidence. If omitted, the
+one step: `step_id`, the id `snapshot(lane=...)` and the lane that `lane_ready` returns list for
+it, or `step`, its exact text. A step's id is its position in the declared checklist, starting at
+1, so it does not depend on the wording: a checklist declared again with new wording keeps the ids
+of steps in the same place. A declaration that inserts, removes or reorders steps numbers them
+again, so read the ids after the last `lane_ready`; the result of `checklist_done` names the step
+it closed. Pass one of the two, never both:
+
+```json
+{"lane": "lane-12", "step_id": 2, "ref": "https://example.org/run/7"}
+```
+
+A close that names no step is refused, and the error lists the open steps with their ids and text.
+An optional `ref` records completion evidence. If omitted, the
 tool uses the declared ref. Open active steps block `lane_archive`. The last
 completion opens one archive proposal and emits a `core.checklist_empty` event.
 An orchestrator's `checklist_empty` predicate also matches a current active
