@@ -147,6 +147,47 @@ def _junit_visit_order(cached: GitHubRecord | None) -> tuple[int, int]:
     return tier, -_junit_waiting_polls(cached)
 
 
+def _retain_actions_jobs(junit: JUnitReader, checks: list[GitHubRecord]) -> None:
+    """Project job evidence from the attempt lists fetched for JUnit."""
+    by_link = {f"{junit.api.endpoint}/check-runs/{check.key}".lower(): check for check in checks}
+    for (run, attempt), jobs in sorted(junit.jobs.items(), reverse=True):
+        for job in jobs:
+            link = job.get("check_run_url")
+            check = by_link.get(link.lower()) if isinstance(link, str) else None
+            if check is None or not is_failure(check):
+                continue
+            suite = check.details.get("suite_id")
+            if (
+                type(suite) is not int
+                or junit.runs.get(suite, {}).get("id") != run
+                or job.get("run_id") != run
+                or job.get("run_attempt", attempt) != attempt
+                or job.get("head_sha") != check.fields["head_sha"]
+                or any(job.get(key) != check.fields.get(key) for key in ("status", "conclusion"))
+            ):
+                continue
+            try:
+                steps = rows(job.get("steps"))
+            except ValueError:
+                steps = None
+            failed_steps = [step for step in steps or [] if step.get("conclusion") == "failure"]
+            runner = job.get("runner_id")
+            checks_dependencies = all(
+                isinstance(name := step.get("name"), str)
+                and name.casefold()
+                in {"check job results", "check matrix results", "check ci results"}
+                for step in failed_steps
+            )
+            check.details["actions_job"] = {
+                "run_id": run,
+                "attempt": attempt,
+                "started_at": _optional_time(job.get("started_at")),
+                "completed_at": _optional_time(job.get("completed_at")),
+                "runner_id": runner if type(runner) is int and runner > 0 else None,
+                "checks_dependencies": checks_dependencies if failed_steps else None,
+            }
+
+
 async def fetch_checks(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
@@ -208,6 +249,8 @@ async def fetch_checks(
         passed = fields["status"] == "completed" and fields.get("conclusion") == "success"
         if is_failure(check) or passed:
             cached = prior.get((fields["id"], details.get("completed_at")))
+            if cached is not None and cached.fields == fields and "actions_job" in cached.details:
+                details["actions_job"] = cached.details["actions_job"]
             _carry_final_junit(details, fields, cached)
             evidence = "passed_tests" if passed else "annotations"
             actions_check = junit is not None and app_slug == "github-actions"
@@ -295,6 +338,7 @@ async def fetch_checks(
                     passed=passed,
                     allow_lookup=allow_junit_lookup,
                 )
+        _retain_actions_jobs(junit, checks)
     history = dict(previous.attributes.get("prior_failures", {})) if previous else {}
     for check in checks:
         if is_failure(check):

@@ -8,6 +8,7 @@ import re
 import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import create_autospec
 
@@ -53,6 +54,7 @@ from plotroom.core.merge_flakes import (
 )
 from plotroom.core.unit_of_work import UnitOfWork
 from test_merge_flakes import (
+    API,
     FAILED_MAIN,
     FIRST,
     MAIN_SHA,
@@ -74,6 +76,95 @@ RESULTS = {
 }
 RUNS = {FIRST: 300, FAILED_MAIN: 200, MAIN_SHA: 201}
 PRIVATE_MARKER = "synthetic-raw-report-only"
+
+
+async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None:
+    attempts = (
+        ((101, "test shard", "failure", 0, 10),),
+        ((109, "test shard", "failure", 0, 10), (108, "Results", "failure", 11, 12)),
+        ((102, "test shard", "success", 20, 30), (110, "Results", "success", 31, 32)),
+    )
+    _phase = 0
+    requests: list[str] = []
+
+    def stamp(seconds: int) -> str:
+        return f"2026-11-22T12:00:{seconds:02}Z"
+
+    jobs = {
+        identifier: {
+            **status(identifier, name, conclusion),
+            "run_id": 300,
+            "run_attempt": attempt,
+            "head_sha": FIRST,
+            "check_run_url": f"{API}/repos/{REPO.upper()}/check-runs/{identifier}",
+            "started_at": stamp(start),
+            "completed_at": stamp(end),
+            "runner_id": 41,
+            "steps": (
+                [{"name": "Check matrix results", "conclusion": "failure"}]
+                if identifier == 108
+                else [{"started_at": stamp(start + 1)}]
+            ),
+        }
+        for attempt, entries in enumerate(attempts, 1)
+        for identifier, name, conclusion, start, end in entries
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        requests.append(path)
+        assert request.method == "GET"
+        if path == f"/commits/{FIRST}/check-runs":
+            current = [
+                {
+                    **check(identifier, name, conclusion, FIRST, int(conclusion == "failure")),
+                    "app": {"id": 8, "slug": "github-actions"},
+                    "completed_at": stamp(end),
+                }
+                for identifier, name, conclusion, _, end in attempts[_phase]
+            ]
+            return httpx.Response(200, json={"check_runs": current, "total_count": len(current)})
+        if path == "/actions/runs":
+            identity = {"id": 70, "full_name": REPO}
+            run = {
+                "id": 300,
+                "check_suite_id": 7,
+                "head_sha": FIRST,
+                "repository": identity,
+                "head_repository": identity,
+                "run_attempt": 3,
+            }
+            return httpx.Response(200, json={"workflow_runs": [run], "total_count": 1})
+        if path.startswith("/actions/jobs/"):
+            return httpx.Response(200, json=jobs[int(path.rsplit("/", 1)[-1])])
+        if path == f"/actions/runs/300/attempts/{_phase + 1}/jobs":
+            listed = [jobs[entry[0]] for entry in attempts[_phase]]
+            return httpx.Response(200, json={"jobs": listed, "total_count": len(listed)})
+        if path == "/actions/runs/300/artifacts":
+            return httpx.Response(200, json={"artifacts": [], "total_count": 0})
+        if path.endswith("/annotations"):
+            return httpx.Response(
+                200,
+                json=[
+                    {**annotation(".github", ""), "message": "Process completed with exit code 1."}
+                ],
+            )
+        raise AssertionError(path)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        api = GitHubReadClient(API, REPO)
+        previous = None
+        for _phase in range(len(attempts)):
+            previous = await fetch_checks(api, client, "fixture", FIRST, previous)
+    assert previous is not None
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.return_value = None
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_same_head(uow, REPO, previous)
+    assert [call.args[0].fields["check_id"] for call in uow.append.await_args_list] == [101]
+    assert requests.count("/actions/runs") == 3
+    assert sum(path.startswith("/actions/jobs/") for path in requests) == 5
+    assert sum(path.endswith("/jobs") for path in requests) == 3
 
 
 def zipped(document: str | bytes, *, members: tuple[str, ...] = ("junit.xml",)) -> bytes:

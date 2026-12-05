@@ -1024,7 +1024,7 @@ class GitHubDetailPoller:
                     repository=api.repository,
                     pair=pair,
                     comparison=comparison,
-                    ignored_checks=self.ledger.merge_gate_policy.ignore_checks,
+                    record_same_head_candidate=False,
                 ),
             )
 

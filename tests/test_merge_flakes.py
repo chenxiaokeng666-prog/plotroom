@@ -768,6 +768,106 @@ def _same_head_pair(
     return failure, success
 
 
+def _attempt_check(
+    identifier: int,
+    name: str,
+    attempt: int,
+    *,
+    start: int = 10,
+    end: int = 20,
+    runner: int = 40,
+    conclusion: str = "failure",
+) -> GitHubRecord:
+    return GitHubRecord(
+        str(identifier),
+        "check_run",
+        {**status(identifier, name, conclusion), "head_sha": FIRST},
+        details={
+            "app_id": 8,
+            "suite_id": 7,
+            "run_url": "https://example.test/run/500",
+            "completed_at": end,
+            "annotations": [RUNNER_EXIT] if conclusion == "failure" else [],
+            "actions_job": {
+                "run_id": 500,
+                "attempt": attempt,
+                "started_at": start,
+                "completed_at": end,
+                "runner_id": runner,
+            },
+        },
+    )
+
+
+async def _same_head_candidate_ids(
+    failures: tuple[GitHubRecord, ...],
+    *successes: GitHubRecord,
+    ignored: tuple[str, ...] = (),
+    recorded: tuple[int, ...] = (),
+) -> list[int]:
+    checks = GitHubResource(
+        successes,
+        attributes={
+            "prior_failures": {
+                failure.key: {"fields": failure.fields, "details": failure.details}
+                for failure in failures
+            }
+        },
+    )
+    events = {f"{REPO}:{FIRST}:{identifier}": SimpleNamespace() for identifier in recorded}
+
+    def find_event(_source: str, _kind: str, key: str) -> SimpleNamespace | None:
+        return events.get(key)
+
+    uow = create_autospec(UnitOfWork, instance=True)
+    uow.find_event.side_effect = find_event
+    uow.append.return_value = SimpleNamespace(created=False)
+    await record_same_head(uow, REPO, checks, ignored_checks=ignored)
+    return [call.args[0].fields["check_id"] for call in uow.append.await_args_list]
+
+
+async def test_a_carried_job_opens_one_same_head_candidate() -> None:
+    original = _attempt_check(101, "test shard", 1)
+    copy = _attempt_check(102, "test shard", 2)
+    success = _attempt_check(103, "test shard", 3, start=50, end=60, conclusion="success")
+    assert await _same_head_candidate_ids((copy, original), success) == [101]
+
+
+async def test_late_job_attribution_keeps_an_already_recorded_candidate() -> None:
+    original = _attempt_check(101, "test shard", 1)
+    copy = _attempt_check(102, "test shard", 2)
+    success = _attempt_check(103, "test shard", 3, start=50, end=60, conclusion="success")
+    assert await _same_head_candidate_ids((original, copy), success, recorded=(102,)) == [102]
+
+
+@pytest.mark.parametrize(("start", "end", "runner"), [(11, 20, 40), (10, 21, 40), (10, 20, 41)])
+async def test_distinct_same_head_failures_each_open_a_candidate(
+    start: int, end: int, runner: int
+) -> None:
+    original = _attempt_check(101, "test shard", 1)
+    copy = _attempt_check(102, "test shard", 2)
+    distinct = _attempt_check(103, "test shard", 3, start=start, end=end, runner=runner)
+    success = _attempt_check(104, "test shard", 4, start=50, end=60, conclusion="success")
+    assert await _same_head_candidate_ids((original, copy, distinct), success) == [101, 103]
+
+
+async def test_a_rollup_of_a_candidate_in_its_attempt_opens_nothing() -> None:
+    shard = _attempt_check(101, "test shard", 1)
+    rollup = _attempt_check(102, "CI checks", 1, start=20, end=25)
+    other = _attempt_check(103, "integration tests", 1, start=21, end=35)
+    successes = tuple(
+        _attempt_check(index, failure.fields["name"], 2, start=50, end=60, conclusion="success")
+        for index, failure in enumerate((shard, rollup, other), 104)
+    )
+    assert await _same_head_candidate_ids((rollup, shard, other), *successes) == [101, 103]
+    assert await _same_head_candidate_ids((rollup, shard), *successes, ignored=("test shard",)) == [
+        102
+    ]
+    # An aggregate name cannot hide a failure in a separate step such as job setup.
+    rollup.details["actions_job"]["checks_dependencies"] = False
+    assert await _same_head_candidate_ids((rollup, shard), *successes) == [102, 101]
+
+
 @pytest.mark.parametrize(
     ("failure_details", "success_details", "proven"),
     [

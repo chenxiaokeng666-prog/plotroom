@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from plotroom.core.events import Event, FieldSpec, NewEvent
 from plotroom.core.github_projection import GitHubRecord, GitHubResource
+from plotroom.core.job_failure import is_exit_status
 
 if TYPE_CHECKING:
     from plotroom.core.github import PullRequest
@@ -289,6 +290,10 @@ async def retire_flake_candidates(uow: UnitOfWork, ignored_checks: Iterable[str]
             await uow.retire_item(FLAKE_CANDIDATE, subject)
 
 
+def _test_key(evidence: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps([evidence["path"], evidence["test_id"]]).encode()).hexdigest()
+
+
 async def _record_candidates(
     uow: UnitOfWork, repository: str, candidates: tuple[Candidate, ...]
 ) -> None:
@@ -311,8 +316,7 @@ async def _record_candidates(
             if await uow.find_event(SOURCE, FLAKE_EVENT, identity) is not None:
                 continue
             path, test_id = candidate.evidence["path"], candidate.evidence["test_id"]
-            test_key = hashlib.sha256(json.dumps([path, test_id]).encode()).hexdigest()
-            identity = f"{identity}:{test_key}"
+            identity = f"{identity}:{_test_key(candidate.evidence)}"
             fields.update(path=path, test_id=test_id)
             if "test_identity" in candidate.evidence:
                 fields["test_identity"] = candidate.evidence["test_identity"]
@@ -329,6 +333,55 @@ async def _record_candidates(
             await uow.raise_item(FLAKE_CANDIDATE, identity, "clerk", {**fields, "excerpt": excerpt})
 
 
+def _job_execution(failure: GitHubRecord, job: dict[str, Any]) -> tuple[Any, ...] | None:
+    start, end, runner = (job.get(key) for key in ("started_at", "completed_at", "runner_id"))
+    if start is None or end is None or end < start or runner is None:
+        return None
+    return (
+        failure.fields["head_sha"],
+        job["run_id"],
+        failure.fields["name"],
+        start,
+        end,
+        runner,
+    )
+
+
+def _is_rollup(failure: GitHubRecord, job: dict[str, Any]) -> bool:
+    # The Jobs API gives no dependency graph. Require a recognizable aggregate and the
+    # runner's bare exit status before treating a preceding job as its likely cause.
+    name = failure.fields["name"].rsplit(" / ", 1)[-1].casefold()
+    dependency_check = job.get("checks_dependencies")
+    annotations: list[dict[str, str]] = failure.details.get("annotations") or []
+    return (
+        (
+            dependency_check is True
+            or (dependency_check is None and name in {"ci checks", "roll-up", "rollup"})
+        )
+        and failure.fields.get("conclusion") == "failure"
+        and len(annotations) == 1
+        and annotations[0]["path"] == WORKFLOW_CHANNEL
+        and not annotations[0]["test_id"]
+        and is_exit_status(annotations[0]["excerpt"])
+    )
+
+
+async def _candidate_was_recorded(
+    uow: UnitOfWork, repository: str, failure: GitHubRecord, candidates: tuple[Candidate, ...]
+) -> bool:
+    key = _failure_key(repository, failure.fields["head_sha"], failure.fields["id"])
+    if await uow.find_event(SOURCE, FLAKE_EVENT, key) is not None:
+        return True
+    for candidate in candidates:
+        if (
+            candidate.evidence is not None
+            and await uow.find_event(SOURCE, FLAKE_EVENT, f"{key}:{_test_key(candidate.evidence)}")
+            is not None
+        ):
+            return True
+    return False
+
+
 async def record_same_head(
     uow: UnitOfWork,
     repository: str,
@@ -340,6 +393,7 @@ async def record_same_head(
         return
     ignored = frozenset(ignored_checks)
     successes = [check for check in checks.records if _is_success(check)]
+    pending: list[tuple[GitHubRecord, tuple[Candidate, ...]]] = []
     for failure in prior_check_failures(checks):
         if failure.fields["name"] in ignored:
             continue
@@ -350,9 +404,48 @@ async def record_same_head(
             candidates, fully_proven = _candidates(
                 failure, success, require_test_pass=require_test_pass
             )
-            await _record_candidates(uow, repository, candidates)
+            if candidates:
+                pending.append((failure, candidates))
             if fully_proven:
                 break
+    attempts: dict[tuple[Any, ...], set[int]] = {}
+    prior_ends: dict[tuple[int, int], float] = {}
+    for failure, _ in pending:
+        if job := failure.details.get("actions_job"):
+            if (execution := _job_execution(failure, job)) is not None:
+                attempts.setdefault(execution, set()).add(job["attempt"])
+            if job["completed_at"] is not None and not _is_rollup(failure, job):
+                attempt = (job["run_id"], job["attempt"])
+                prior_ends[attempt] = min(
+                    prior_ends.get(attempt, job["completed_at"]), job["completed_at"]
+                )
+    # If attribution arrived late, keep the check ID already used for this execution.
+    recorded: dict[tuple[Any, ...], int] = {}
+    for failure, candidates in pending:
+        if (
+            (job := failure.details.get("actions_job"))
+            and (execution := _job_execution(failure, job)) is not None
+            and len(attempts[execution]) > 1
+            and await _candidate_was_recorded(uow, repository, failure, candidates)
+        ):
+            recorded[execution] = min(recorded.get(execution, job["attempt"]), job["attempt"])
+    for failure, candidates in pending:
+        if job := failure.details.get("actions_job"):
+            execution = _job_execution(failure, job)
+            if (
+                execution is not None
+                and recorded.get(execution, min(attempts[execution])) != job["attempt"]
+            ):
+                continue
+            earlier = prior_ends.get((job["run_id"], job["attempt"]))
+            if (
+                earlier is not None
+                and job["started_at"] is not None
+                and earlier <= job["started_at"]
+                and _is_rollup(failure, job)
+            ):
+                continue
+        await _record_candidates(uow, repository, candidates)
 
 
 async def record_pull_flakes(
@@ -508,6 +601,7 @@ async def record_main_flakes(
     comparison: GitHubResource | None,
     *,
     ignored_checks: Iterable[str] = (),
+    record_same_head_candidate: bool = True,
 ) -> None:
     paths: set[str] | None = None
     if pair.base != pair.head:
@@ -520,8 +614,10 @@ async def record_main_flakes(
         changed_paths=paths,
         require_test_pass=pair.require_test_pass,
     )
-    if pair.base == pair.head and pair.failure.fields["name"] in frozenset(ignored_checks):
-        # A named job's same-head retry opens no candidate, but still proves the main failure flaky.
+    if pair.base == pair.head and (
+        not record_same_head_candidate or pair.failure.fields["name"] in frozenset(ignored_checks)
+    ):
+        # The check-list writer handles same-head candidates. Main still needs per-check proof.
         candidates = ()
     await _record_candidates(uow, repository, candidates)
     if fully_proven:
