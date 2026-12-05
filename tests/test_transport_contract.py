@@ -447,8 +447,12 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             assert "result" in discovered, discovered
         listed = await send(message(era, 1, "tools/list"))
         names = {tool["name"] for tool in listed["result"]["tools"]}
-        assert names == TOOL_NAMES
+        assert names == (TOOL_NAMES | {"session_worktree"} if transport == "stdio" else TOOL_NAMES)
         for tool in listed["result"]["tools"]:
+            if tool["name"] == "session_worktree":
+                schema = tool["inputSchema"]
+                assert schema["required"] == ["directory"]
+                assert schema["properties"]["directory"]["type"] == "string"
             if tool["name"] in WRITER_TOOLS:
                 assert "request_id" in tool["inputSchema"]["required"]
             if tool["name"] == "brief":
@@ -495,6 +499,9 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             assert payload["ok"], payload
             return payload["data"]
 
+        if transport == "stdio":
+            directory = str(endpoint.config.parent)
+            assert await call("session_worktree", directory=directory) == {"directory": directory}
         assert (await call("snapshot"))["lanes"] == {}
         assert await call("search", text="needle") == {
             "hits": [
@@ -826,7 +833,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 "settles": [],
             },
         }
-        for number, name in enumerate(sorted(names), start=1):
+        for number, name in enumerate(sorted(TOOL_NAMES), start=1):
             args = arguments.get(name, {}).copy()
             if name in WRITER_TOOLS:
                 args["request_id"] = f"drain-{name}"
@@ -1050,7 +1057,7 @@ async def test_modern_listen_stays_open_while_tools_answer(
                 proxy.send(listing)
                 assert {
                     tool["name"] for tool in (await proxy.answer(2))["result"]["tools"]
-                } == TOOL_NAMES
+                } == TOOL_NAMES | {"session_worktree"}
                 assert proxy.process.returncode is None
             finally:
                 await proxy.close()

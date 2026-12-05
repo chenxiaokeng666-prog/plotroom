@@ -7,7 +7,7 @@ A client either starts the proxy in the session's worktree or starts it in the m
 the client itself works in the worktree. So when the proxy's own directory is a main checkout, the
 working directory of its parent is looked at too, ``uv`` and ``uvx`` launchers not counting as a
 parent. Nothing above the parent is read: a client started in the main checkout never takes the
-lane of whatever started it.
+lane of whatever started it. A client can also name its worktree explicitly.
 """
 
 from __future__ import annotations
@@ -157,6 +157,14 @@ def session_checkout(directory: str | None, ancestors: AncestorProcesses) -> Ses
         return own.checkout
     found = _resolve(parent)
     return found.checkout if found.linked and found.common == own.common else own.checkout
+
+
+def selected_checkout(worktree: str, repository: str | None) -> SessionCheckout:
+    """Resolve a named directory without falling back to the proxy's checkout or its parent."""
+    selected = _resolve(worktree)
+    if selected.linked and (repository is None or selected.common != _resolve(repository).common):
+        return _UNREADABLE
+    return selected.checkout
 
 
 def parse_stat_parent(content: bytes) -> int:

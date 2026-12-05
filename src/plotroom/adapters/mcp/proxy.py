@@ -1,9 +1,10 @@
 """The stdio proxy behind ``plotroom connect --stdio`` (AD-7).
 
-It forwards each JSON-RPC message body unchanged as one HTTP POST to the daemon and derives the
-HTTP envelope from the message: the protocol-version, method and name headers in the 2026 era, and
-the negotiated version after ``initialize`` in the handshake era. Calls run concurrently and SSE
-responses are relayed as they arrive. Stdout carries protocol only; logs go to stderr.
+Except for the local ``session_worktree`` tool, it forwards JSON-RPC message bodies unchanged as
+HTTP POSTs and derives the HTTP envelope from the message: the protocol-version, method and name
+headers in the 2026 era, and the negotiated version after ``initialize`` in the handshake era. Calls
+run concurrently and SSE responses are relayed as they arrive. Stdout carries protocol only; logs
+go to stderr.
 """
 
 from __future__ import annotations
@@ -21,21 +22,32 @@ import stat
 import struct
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
-from contextlib import aclosing, asynccontextmanager, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
+from threading import Thread
 from typing import Any, BinaryIO, Protocol, cast
 from urllib.parse import quote_from_bytes, urlsplit, urlunsplit
 
 import httpx
-from mcp.shared.inbound import NAME_BEARING_METHODS, encode_header_value
-from mcp_types import PROTOCOL_VERSION_META_KEY
+from mcp.shared.inbound import (
+    MCP_METHOD_HEADER,
+    NAME_BEARING_METHODS,
+    InboundLadderRejection,
+    classify_inbound_request,
+    encode_header_value,
+)
+from mcp_types import PROTOCOL_VERSION_META_KEY, CallToolRequestParams, CallToolResult, TextContent
+from mcp_types.jsonrpc import JSONRPC_VERSION
+from pydantic import ValidationError
 
 from plotroom.adapters.mcp.checkout import (
     AncestorProcesses,
     ancestor_processes,
     report_headers,
+    selected_checkout,
     session_checkout,
 )
+from plotroom.core.envelope import err, ok
 from plotroom.core.lane_binding import SessionCheckout
 
 log = logging.getLogger("plotroom.proxy")
@@ -44,12 +56,26 @@ JSONRPC_INTERNAL_ERROR = -32603
 LISTEN_METHOD = "subscriptions/listen"  # 2026 era: a request whose stream ends only when canceled
 DEFAULT_MAX_PENDING = 256
 _PARTIAL_LINE_DRAIN_SECONDS = 1.0
+_SELECTED_CHECKOUT_TIMEOUT = 2.0
+_MAX_SELECTED_CHECKOUT_READS = 4
 _BASE_HEADERS = {
     "content-type": "application/json",
     "accept": "application/json, text/event-stream",
 }
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 DIRECTORY_HEADER = "x-plotroom-cwd"  # read by the server's access check for a bound token
+_WORKTREE_TOOL = {
+    "name": "session_worktree",
+    "description": (
+        "Select this session's lane worktree on the machine running the proxy. "
+        "Later calls report its current Git branch to the local Plotroom daemon."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {"directory": {"type": "string", "description": "Absolute worktree path."}},
+        "required": ["directory"],
+    },
+}
 
 
 class UpstreamStartError(Exception):
@@ -138,7 +164,7 @@ def envelope_headers(message: Mapping[str, Any], negotiated: str | None) -> dict
     method = message.get("method")
     if isinstance(version, str) and isinstance(method, str):
         headers["mcp-protocol-version"] = version
-        headers["mcp-method"] = method
+        headers[MCP_METHOD_HEADER] = method
         name_key = NAME_BEARING_METHODS.get(method)
         if name_key is not None and isinstance(params, dict):
             name: Any = params.get(name_key)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
@@ -208,6 +234,7 @@ class StdioProxy:
         current_endpoint: Callable[[], Awaitable[LocalEndpoint | None]] | None = None,
         directory: str | None = None,
         ancestors: AncestorProcesses = ancestor_processes,
+        repository_root: str | None = None,
     ) -> None:
         if bearer is not None and not _BEARER.fullmatch(bearer):
             raise EndpointError("invalid bearer token")
@@ -216,6 +243,9 @@ class StdioProxy:
         self._bearer = bearer
         self._directory = directory  # an override; otherwise read afresh for each request
         self._ancestors = ancestors  # where the client may work, when the proxy does not
+        self._repository_root = repository_root
+        self._selected_worktree: str | None = None
+        self._selected_checkout_slots = asyncio.BoundedSemaphore(_MAX_SELECTED_CHECKOUT_READS)
         self._shown_url = _display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
@@ -420,7 +450,12 @@ class StdioProxy:
             if target is not None and _valid_id(target) and (pending := self._inflight.get(target)):
                 pending.cancel()
             return None
-        task = asyncio.ensure_future(self._forward(http, body, message))
+        if (local_reply := self._select_worktree(message)) is not None:
+            task = asyncio.ensure_future(self._emit(local_reply))
+        else:
+            task = asyncio.ensure_future(
+                self._forward(http, body, message, worktree=self._selected_worktree)
+            )
         if method == LISTEN_METHOD:
             self._streams.add(task)
             task.add_done_callback(self._streams.discard)
@@ -433,6 +468,57 @@ class StdioProxy:
 
             task.add_done_callback(forget)
         return task
+
+    def _select_worktree(self, message: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Handle a local selection in input order, before another request can be dispatched."""
+        params = message.get("params")
+        request_id = message.get("id")
+        if (
+            message.get("method") != "tools/call"
+            or message.get("jsonrpc") != JSONRPC_VERSION
+            or request_id is None
+            or not isinstance(params, dict)
+            or cast("dict[str, Any]", params).get("name") != _WORKTREE_TOOL["name"]
+            or self._bearer is None
+            # Config-derived connections use the verified local socket once the daemon is ready.
+            or (self._current_endpoint is None and not _is_local(self._target))
+        ):
+            return None
+        metadata = cast("dict[str, Any]", params).get("_meta")
+        if (
+            isinstance(metadata, dict)
+            and PROTOCOL_VERSION_META_KEY in metadata
+            and isinstance(
+                classify_inbound_request(
+                    message, headers=envelope_headers(message, self._negotiated)
+                ),
+                InboundLadderRejection,
+            )
+        ):
+            return None
+        try:
+            call = CallToolRequestParams.model_validate(params, strict=True)
+        except ValidationError:
+            return None
+        if call.task is not None:
+            return None
+        directory = (call.arguments or {}).get("directory")
+        valid = isinstance(directory, str) and os.path.isabs(directory) and "\0" not in directory
+        if valid:
+            self._selected_worktree = directory
+            data = ok({"directory": directory})
+        else:
+            data = err("invalid", "directory must be an absolute filesystem path")
+        result = CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(data))],
+            structured_content=data,
+            is_error=not valid,
+        )
+        return {
+            "jsonrpc": JSONRPC_VERSION,
+            "id": request_id,
+            "result": result.model_dump(by_alias=True, exclude_none=True),
+        }
 
     async def _ensure_ready(self) -> asyncio.Task[_Endpoint | None] | None:
         """Wait until the server is up, starting it once however many requests wait on it.
@@ -478,6 +564,7 @@ class StdioProxy:
         body: bytes,
         message: dict[str, Any],
         *,
+        worktree: str | None,
         retried: bool = False,
     ) -> None:
         request_id = message.get("id")
@@ -488,12 +575,13 @@ class StdioProxy:
             relied_on = await self._ensure_ready()
             headers = envelope_headers(message, self._negotiated)
             target = self._target
+            credentialed_local = self._bearer is not None and _is_local(target)
             if self._bearer is not None:
                 headers["authorization"] = f"Bearer {self._bearer}"
                 # A bound token needs to know where its caller runs, and a shared one which
                 # checkout. Only a local daemon is told: a remote endpoint does not share this
                 # filesystem and learns nothing about it.
-                if _is_local(target):
+                if credentialed_local:
                     directory = (
                         self._directory if self._directory is not None else _working_directory()
                     )
@@ -501,7 +589,7 @@ class StdioProxy:
                         headers[DIRECTORY_HEADER] = quote_from_bytes(
                             os.fsencode(directory), safe="/"
                         )
-                    headers.update(await self._checkout_headers(directory))
+                    headers.update(await self._checkout_headers(directory, worktree))
             stream = (
                 target.stream("POST", content=body, headers=headers)
                 if isinstance(target, LocalEndpoint)
@@ -509,9 +597,14 @@ class StdioProxy:
             )
             async with stream as response:
                 content_type = response.headers.get("content-type", "")
+                advertise_worktree = (
+                    credentialed_local
+                    and response.is_success
+                    and message.get("method") == "tools/list"
+                )
                 if "text/event-stream" in content_type:
                     async for payload in _sse_payloads(response):
-                        relayed = await self._relay(payload, message)
+                        relayed = await self._relay(payload, message, advertise_worktree)
                         answered = answered or (relayed and _answers(payload, request_id))
                     if is_request and not answered:
                         log.error("event stream ended without a response to request %s", request_id)
@@ -522,7 +615,7 @@ class StdioProxy:
                         )
                     return
                 raw = await response.aread()
-                if raw.strip() and await self._relay(raw.strip(), message):
+                if raw.strip() and await self._relay(raw.strip(), message, advertise_worktree):
                     return
                 if is_request or response.status_code >= 400:  # a notification's 202 is expected
                     log.error("daemon answered HTTP %s with no JSON-RPC body", response.status_code)
@@ -553,7 +646,7 @@ class StdioProxy:
                 if self._starting is relied_on:
                     self._ready = False
                     self._starting = None
-                await self._forward(http, body, message, retried=True)
+                await self._forward(http, body, message, worktree=worktree, retried=True)
                 return
             log.error("cannot reach plotroom at %s: ConnectError", self._shown_url)
             if is_request:
@@ -581,15 +674,56 @@ class StdioProxy:
                     _error_response(request_id, "the message cannot be forwarded to plotroom")
                 )
 
-    async def _checkout_headers(self, directory: str | None) -> dict[str, str]:
+    async def _checkout_headers(
+        self, directory: str | None, worktree: str | None
+    ) -> dict[str, str]:
         """The checkout the session works in, read afresh so a branch switch shows at once."""
         try:
-            return await asyncio.to_thread(
-                lambda: report_headers(session_checkout(directory, self._ancestors))
-            )
+            if worktree is None:
+                checkout = await asyncio.to_thread(session_checkout, directory, self._ancestors)
+            else:
+                repository = (
+                    self._repository_root if self._repository_root is not None else directory
+                )
+                checkout = await self._read_selected_checkout(worktree, repository)
+            return report_headers(checkout)
         except Exception as exc:  # the call still goes; the daemon is told nothing could be read
             log.warning("could not read the session's checkout: %s", type(exc).__name__)
             return report_headers(SessionCheckout("unreadable"))
+
+    async def _read_selected_checkout(
+        self, worktree: str, repository: str | None
+    ) -> SessionCheckout:
+        """A named path can stall in the filesystem. Keep those reads away from stdio's executor."""
+        loop = asyncio.get_running_loop()
+        result: asyncio.Future[SessionCheckout | Exception] = loop.create_future()
+        slots = self._selected_checkout_slots
+
+        def finish(outcome: SessionCheckout | Exception) -> None:
+            # A timed-out read holds its slot until the underlying filesystem call returns.
+            slots.release()
+            if not result.done():
+                result.set_result(outcome)
+
+        def read() -> None:
+            try:
+                outcome: SessionCheckout | Exception = selected_checkout(worktree, repository)
+            except Exception as exc:
+                outcome = exc
+            with suppress(RuntimeError):  # the proxy can exit while a read still runs
+                loop.call_soon_threadsafe(finish, outcome)
+
+        async with asyncio.timeout(_SELECTED_CHECKOUT_TIMEOUT):
+            await slots.acquire()
+            try:
+                Thread(target=read, daemon=True).start()
+            except Exception:
+                slots.release()
+                raise
+            outcome = await result
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     def _client_gone(self) -> None:
         """Nobody reads stdout any more: abort every call, so the server stops working for them."""
@@ -598,7 +732,9 @@ class StdioProxy:
         for task in list(self._tasks):
             task.cancel()
 
-    async def _relay(self, payload: bytes, request: Mapping[str, Any]) -> bool:
+    async def _relay(
+        self, payload: bytes, request: Mapping[str, Any], advertise_worktree: bool
+    ) -> bool:
         """Write one server message to stdout; ``False`` when it is not JSON-RPC."""
         try:
             decoded: Any = json.loads(payload)
@@ -606,12 +742,15 @@ class StdioProxy:
             return False
         if not isinstance(decoded, dict) or "jsonrpc" not in decoded:
             return False
+        reply = cast("dict[str, Any]", decoded)
         if request.get("method") == "initialize":
-            result: Any = decoded.get("result")  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+            result = reply.get("result")
             version: Any = result.get("protocolVersion") if isinstance(result, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
             if isinstance(version, str):
                 self._negotiated = version
-        await self._emit(cast("dict[str, Any]", decoded))  # one line, whatever the server sent
+        elif advertise_worktree:
+            _advertise_worktree(reply, request)
+        await self._emit(reply)
         return True
 
     async def _emit(self, message: dict[str, Any]) -> None:
@@ -765,6 +904,26 @@ def _answers(payload: bytes, request_id: Any) -> bool:
         return False
     body = cast("dict[str, Any]", decoded)
     return body.get("id") == request_id and ("result" in body or "error" in body)
+
+
+def _advertise_worktree(reply: dict[str, Any], request: Mapping[str, Any]) -> None:
+    """Append the local tool once, to the first page of a successful tools/list reply."""
+    request_id = request.get("id")
+    if (
+        request_id is None
+        or reply.get("id") != request_id
+        or reply.get("jsonrpc") != JSONRPC_VERSION
+        or "error" in reply
+    ):
+        return
+    params = request.get("params")
+    if isinstance(params, dict) and cast("dict[str, Any]", params).get("cursor") is not None:
+        return
+    result = reply.get("result")
+    if isinstance(result, dict) and isinstance(
+        tools := cast("dict[str, Any]", result).get("tools"), list
+    ):
+        cast("list[object]", tools).append(_WORKTREE_TOOL)
 
 
 async def _sse_payloads(response: httpx.Response):

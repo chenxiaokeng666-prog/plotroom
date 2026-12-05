@@ -121,13 +121,36 @@ use unique ones: reusing another lane's is refused rather than answered with its
 (`git worktree add`) on a branch:
 
 - When the proxy's own working directory is in a linked worktree, that worktree counts. Codex
-  starts the proxy there, and so does the Claude Code CLI.
+  CLI sessions started with `codex exec -C <worktree>` and Claude Code CLI sessions started
+  in the worktree launch the proxy there.
 - When the proxy starts in the repository's main checkout, for a client that does that while it
   works in a worktree, the parent process's working directory counts if it is a linked worktree of
   the same repository. `uv` and `uvx` launchers are not counted as the parent, and nothing above
   the parent is read, so a client started in the main checkout never takes the lane of whatever
   started it. A shell wrapper that does not `exec` the proxy leaves the session unbound. This
   lookup reads `/proc` on Linux and asks libproc on macOS.
+
+**Codex Desktop threads.** Desktop can start the stdio proxy in the app's own per-thread
+worktree on a detached `HEAD`, even when the thread runs commands in an existing lane
+worktree. In that thread, call `session_worktree` with
+`{"directory": "/absolute/path/to/lane-worktree"}` before the first lane write. The selection
+belongs to that proxy, so repeat it after restarting the session. The proxy checks the selected
+directory against its own checkout's Git repository. If the proxy starts outside that repository,
+add `--repository-root /absolute/path/to/repository-checkout` to its `plotroom connect --stdio`
+arguments. The daemon applies the usual lane checks using the selected worktree's current
+branch. A selection replaces the previous path even if the new directory is missing or belongs
+to another repository, in which case the daemon refuses scoped writes. A directory-bound token
+still uses the proxy's actual working directory.
+
+With a 0.4.0 or 0.4.1 proxy, start a second stdio proxy by hand from the lane worktree and use its
+stdin and stdout for the thread's MCP calls. For example, launch this command with the thread's
+MCP client:
+
+```sh
+cd /absolute/path/to/lane-worktree && exec plotroom connect --stdio --existing-local \
+  --config /absolute/path/to/plotroom.toml \
+  --token-id AGENT_TOKEN_ID
+```
 
 The Claude Code CLI was measured on 2026-12-03 (version 2.1.332, macOS, headless `-p`): started
 inside a worktree, it starts the server in that worktree, directly or through `uv run`; an entry
@@ -154,16 +177,16 @@ only on the lane's `branch`, so name the branch the session works on there. When
 Nothing is cached: after a branch switch the next call is judged by the new branch. Keep the session
 on its lane's branch until the post-merge steps are recorded with `checklist_done`.
 
-**Older clients and remote daemons.** A proxy from before this version, a direct HTTP caller and a
+**Older clients and remote daemons.** A proxy from before 0.4.0, a direct HTTP caller and a
 proxy talking to a remote endpoint report no checkout (a remote daemon is told nothing about the
-filesystem, so it cannot bind). While their worker holds two or more open lanes they are
-**read-only**: board reads, `pr_ci` and `ci_log` work as before, for all of the worker's lanes, and
-every write is refused. With one open lane they work as before.
+filesystem, so it cannot bind). While their worker holds two or more open lanes, clients that report
+no checkout are **read-only**: board reads, `pr_ci` and `ci_log` work as before, for all of the
+worker's lanes, and every write is refused. With one open lane they work as before.
 
-**Rollout.** Restart `plotroom serve`; it migrates the ledger on start, after saving a backup, and an
-older daemon does not open the migrated ledger. A running proxy keeps its version when the daemon is
-upgraded, so update any version pin in the client configuration and restart the sessions. Declare
-shared workers before starting their lanes.
+**Rollout.** To pick up `session_worktree`, update the proxy binary or version pin and restart
+the Desktop session. When upgrading from before 0.4.0, restart `plotroom serve`. It saves a backup
+and migrates the ledger on startup. An older daemon cannot open the migrated ledger. Declare shared
+workers before starting their lanes.
 
 **Limits.** As with a directory binding, the client reports its own checkout: this tells sessions
 apart to stop mistakes and is not access control against a process of the same user. Delivery is
@@ -174,8 +197,9 @@ claims with the other lanes' claims.
 
 **The tools a lane session needs** are `snapshot`, `next`, `wait`, `ack`, `claim`, `release`,
 `claims`, `overlaps`, `lane_update`, `lane_ready`, `checklist_done`, `deploy_report`, `run_report`,
-`ingest`, `pr_ci` and `ci_log`. Under Codex's `approval_policy = "never"` each needs approval in
-advance, for example in the repository's `.codex/config.toml`:
+`ingest`, `pr_ci` and `ci_log`. Include `session_worktree` for Desktop threads that need to select
+a worktree. Under Codex's `approval_policy = "never"` each needs approval in advance, for example
+in the repository's `.codex/config.toml`:
 
 ```toml
 approval_policy = "never"
@@ -184,6 +208,8 @@ approval_policy = "never"
 command = "plotroom"
 args = ["connect", "--stdio", "--existing-local", "--token-id", "AGENT_TOKEN_ID"]
 
+[mcp_servers.plotroom.tools.session_worktree]
+approval_mode = "approve"
 [mcp_servers.plotroom.tools.snapshot]
 approval_mode = "approve"
 [mcp_servers.plotroom.tools.next]
