@@ -28,8 +28,8 @@ DOWNLOAD_TIMEOUT = 15.0
 STEP_SECONDS = 6.0
 
 
-async def _step[T](read: Awaitable[T]) -> T:
-    async with asyncio.timeout(STEP_SECONDS):
+async def _step[T](read: Awaitable[T], *, reads: int = 1) -> T:
+    async with asyncio.timeout(reads * STEP_SECONDS):
         return await read
 
 
@@ -89,10 +89,12 @@ class JUnitReader:
                 )
             )
             while True:
-                # Each page, with the re-read that confirms its boundary, has its own bound;
-                # rows within a page cost nothing.
+                # Rows within a page cost nothing. Each later page is read with the page before
+                # it again, to confirm their boundary: two reads, so two bounds.
                 try:
-                    job = await _step(anext(listing))
+                    job = await _step(
+                        anext(listing), reads=2 if jobs and not len(jobs) % 100 else 1
+                    )
                 except StopAsyncIteration:
                     break
                 # A repeated job is a faulty read, not a long list: refuse it before the limit.

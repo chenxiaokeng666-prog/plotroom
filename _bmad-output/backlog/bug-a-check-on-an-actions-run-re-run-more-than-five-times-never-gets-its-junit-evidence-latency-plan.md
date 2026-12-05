@@ -113,3 +113,12 @@ Pass 1 (quick lens): high 0, medium 1, low 4, false 0, maybe-false 0. All five p
 | 3 | "Each page is one read" is wrong: `verify_boundaries` re-reads the page before for pages 2 and up | low | patch | Comment corrected. |
 | 4 | The docs claim every cut picks up at the artifact | low | patch | Reworded: only after a job is verified in a finished attempt. |
 | 5 | The slow-list test's poll-3 headroom was thin under `-n auto` | low | patch | Poll 3 now has an 8 s budget and the step bound is 2 s, so every timed condition has 0.8 s or more. |
+
+Pass 2 (Kody on PR 403): four inline findings. Three fixed, one declined.
+
+| # | Finding | Verdict | Route | Evidence |
+|---|---------|---------|-------|----------|
+| K1 | Once a refused check's cooldown ends, a sibling list can stand in for its direct read | medium | patch | Real: `details` has no `junit_failure` before the retry, only `cached.details` does. `_sibling_job` now consults the cached cause too. Test `test_a_refused_read_is_not_replaced_by_a_list_after_its_cooldown` added. |
+| K2 | A poll with neither suite nor completion carries `junit_job` but not its identity, so the next poll drops it | low | patch | Real: it cost a repeated job read and list. The carry now saves `junit_prior_identity`, as `no_report` does. Test `test_a_kept_job_outlasts_a_poll_without_the_suite_or_completion` added. |
+| K3 | A later page and its boundary re-read share one step bound | low | patch | Real for lists over 100 jobs. That advance now gets two bounds. |
+| K4 | Sibling attribution scans cached rows for each check | false | declined | It is bounded: at most 300 rows per attempt list, a few lists per head, and about 50 checks. That is a few thousand comparisons in memory, which is nothing next to one request. An index would add state for no measurable gain. |

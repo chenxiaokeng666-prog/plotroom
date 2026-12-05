@@ -180,14 +180,21 @@ def _carry_junit_job(details: Row, fields: Row, cached: GitHubRecord | None) -> 
         )
     ):
         details["junit_job"] = job
+        if any(key not in details for key in JUNIT_IDENTITY):
+            # A poll without the suite keeps the identity, so the next one can carry the job.
+            details["junit_prior_identity"] = {key: prior[key] for key in JUNIT_IDENTITY}
 
 
-def _sibling_job(reader: JUnitReader, details: Row, fields: Row) -> None:
+def _sibling_job(
+    reader: JUnitReader, details: Row, fields: Row, cached: GitHubRecord | None
+) -> None:
     """Take a check's job from an attempt list already read, at no request. A check whose own
-    read was refused is left to that read: the list must not stand in for it."""
+    read was refused, now or before its cooldown ended, is left to that read: the list must not
+    stand in for it."""
     if not (
         "junit_job" in details
         or "junit_failure" in details
+        or (cached is not None and "junit_failure" in cached.details)
         or details.get("junit_evidence")
         or details.get("junit_state") in ("no_report", "unreadable")
     ) and (job := reader.known_job(fields, details["suite_id"])):
@@ -346,7 +353,7 @@ async def fetch_checks(
         ]
         # Give waiting first reads and retries a turn before newly expired cooldowns.
         junit_pending.sort(key=lambda entry: _junit_visit_order(entry[1]))
-        read: list[GitHubRecord] = []
+        read: list[tuple[GitHubRecord, GitHubRecord | None]] = []
         for check, cached, evidence, passed, can_read in junit_pending:
             if check.details.get("junit_state") == "no_report":
                 continue
@@ -372,11 +379,11 @@ async def fetch_checks(
                     passed=passed,
                     allow_lookup=allow_junit_lookup,
                 )
-                read.append(check)
-        for check in read:
+                read.append((check, cached))
+        for check, cached in read:
             # An attempt's job list costs one read for all its checks: a check this poll could
             # not reach keeps its job from a list another check's lookup already verified.
-            _sibling_job(junit, check.details, check.fields)
+            _sibling_job(junit, check.details, check.fields, cached)
     history = dict(previous.attributes.get("prior_failures", {})) if previous else {}
     for check in checks:
         if is_failure(check):
@@ -456,7 +463,7 @@ async def _read_junit(
     clock = asyncio.get_running_loop().time
     start = clock()
     whole_poll = budget.unspent
-    _sibling_job(reader, details, check.fields)
+    _sibling_job(reader, details, check.fields, cached)
     known = "junit_job" in details
     scope = asyncio.timeout(timeout)
     try:

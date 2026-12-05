@@ -788,6 +788,63 @@ async def test_a_slow_attempt_list_resolves_over_later_polls(
     assert not [r for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
 
 
+async def test_a_kept_job_outlasts_a_poll_without_the_suite_or_completion(
+    blob: ArchiveServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(junit_adapter, "STEP_SECONDS", 2.0, raising=False)
+    fixture = JUnitFixture(blob, single_check=True)
+    requested: list[list[str]] = []
+    handle = slowed(fixture, requested, jobs=0.7, artifacts=0.9)
+    api = GitHubReadClient(blob.origin, REPO)
+    observed: GitHubResource | None = None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        for poll in range(3):
+            requested.append([])
+            fixture.check_gap = "suite" if poll == 1 else ""
+            fixture.missing_completion = poll == 1
+            observed = await fetch_checks(
+                api,
+                client,
+                "fixture",
+                FIRST,
+                observed,
+                junit_budget=JUnitBudget(seconds_left=1.5 if poll == 0 else 8.0),
+            )
+            assert observed.records[0].details["junit_job"]["attempt"] == 1
+    assert observed is not None
+    assert observed.records[0].details["junit_evidence"] is True
+    assert not [path for path in requested[2] if "/actions/jobs/" in path or "/attempts/" in path]
+
+
+async def test_a_refused_read_is_not_replaced_by_a_list_after_its_cooldown(
+    blob: ArchiveServer,
+) -> None:
+    fixture = JUnitFixture(blob, "listed_name_differs")
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        waiting = await fetch_checks(api, client, "fixture", FIRST, allow_junit_lookup=False)
+        # 101's direct read was refused and its cooldown has just ended; 103 waits for a first
+        # read, so its lookup lists attempt 1 before 101's turn.
+        refused, sibling = waiting.records
+        refused = replace(
+            refused,
+            details={
+                **refused.details,
+                "junit_state": "unavailable",
+                "junit_failure": "JUnitEvidenceError, inconsistent",
+                "junit_unavailable_remaining": 0,
+            },
+        )
+        observed = await fetch_checks(
+            api, client, "fixture", FIRST, replace(waiting, records=(refused, sibling))
+        )
+    own, other = (record.details for record in observed.records)
+    assert other["junit_evidence"] is True
+    assert "/actions/jobs/101" in fixture.lookups
+    assert own["junit_state"] == "unavailable"
+    assert "junit_job" not in own
+
+
 @pytest.mark.parametrize("case", ["whole_poll", "late", "slow_read"])
 async def test_only_a_lookup_cut_off_by_the_poll_waits_quietly(
     blob: ArchiveServer,
