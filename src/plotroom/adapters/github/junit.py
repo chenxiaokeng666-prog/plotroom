@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from ipaddress import ip_address
 from typing import Literal, cast
@@ -26,6 +27,14 @@ DOWNLOAD_TIMEOUT = 15.0
 # Each read of a lookup has its own bound; the lookup as a whole runs on the poll's budget. A
 # re-run attempt's job list alone can take most of five seconds.
 STEP_SECONDS = 6.0
+# A late attempt of a much re-run workflow lists its jobs in about six seconds, so a list page
+# gets two bounds: a read cut off at its bound keeps nothing.
+LIST_PAGE_READS = 2
+# One completed run's artifacts are listed whole, up to this many pages of 100.
+MAX_ARTIFACT_PAGES = 3
+JUNIT_PREFIX = "plotroom-junit-"
+CACHED_ATTEMPTS = 64  # finished attempts' job lists kept across polls
+CACHED_JOBS = 4096  # completed jobs' own reads kept across polls
 
 
 async def _step[T](read: Awaitable[T], *, reads: int = 1) -> T:
@@ -38,23 +47,61 @@ class JUnitFinal(JUnitEvidenceError):
     artifacts and digest-verified reports. The check's JUnit is not read again."""
 
 
+class JUnitCache:
+    """What a lookup reads that no later read can change, kept across polls by the detail
+    poller: a finished attempt's job list, and a completed job's own read. Both are bounded,
+    oldest out first, and both are lost with the daemon, which only costs the reads again."""
+
+    def __init__(self) -> None:
+        self.jobs: OrderedDict[tuple[int, int], list[Row]] = OrderedDict()
+        self.job_reads: OrderedDict[int, Row] = OrderedDict()
+
+    def keep_jobs(self, run: int, attempt: int, jobs: list[Row]) -> None:
+        self.jobs[(run, attempt)] = jobs
+        self.jobs.move_to_end((run, attempt))
+        while len(self.jobs) > CACHED_ATTEMPTS:
+            self.jobs.popitem(last=False)
+
+    def keep_job(self, check_id: int, job: Row) -> None:
+        self.job_reads[check_id] = job
+        self.job_reads.move_to_end(check_id)
+        while len(self.job_reads) > CACHED_JOBS:
+            self.job_reads.popitem(last=False)
+
+
 class JUnitReader:
     """Reuse checked run and attempt metadata within one check-list refresh.
 
     ``attributed`` holds each check's verified job, from a finished attempt, as soon as it is
-    verified: a lookup cut off after that point keeps it for the next poll.
+    verified: a lookup cut off after that point keeps it for the next poll. ``cache`` keeps
+    what cannot change across polls (``JUnitCache``); without one, a reader keeps its own.
+    ``charge`` is called before each request, so a lookup answered from what is held costs
+    the poll nothing; it may raise to refuse the request. ``direct`` holds the completed jobs
+    this reader's lookups read on their own, for checks no attempt list covers.
     """
 
-    def __init__(self, api: GitHubReadClient, client: httpx.AsyncClient, token: str) -> None:
+    def __init__(
+        self,
+        api: GitHubReadClient,
+        client: httpx.AsyncClient,
+        token: str,
+        cache: JUnitCache | None = None,
+    ) -> None:
         self.api = api
         self.client = client
         self.token = token
+        self.cache = cache if cache is not None else JUnitCache()
+        self.shared = cache is not None  # what this reader keeps outlasts its poll
+        self.charge: Callable[[], None] = lambda: None
         self.runs: dict[int, Row] = {}
         self.jobs: dict[tuple[int, int], list[Row]] = {}
         self.attributed: dict[int, Row] = {}
+        self.direct: dict[int, Row] = {}
+        self.artifacts: dict[int, list[Row] | None] = {}
 
     async def _run(self, suite: int) -> Row:
         if suite not in self.runs:
+            self.charge()
             runs, more = await _step(
                 self.api.page(
                     self.client,
@@ -71,10 +118,45 @@ class JUnitReader:
                     "GitHub could not attribute the check suite to one Actions run"
                 )
             self.runs[suite] = runs[0]
+            run_id = number(runs[0]["id"])
+            # The lists an earlier poll kept for this run serve this poll's checks too.
+            for (listed, attempt), jobs in self.cache.jobs.items():
+                if listed == run_id and _finished(runs[0], attempt):
+                    self.jobs.setdefault((listed, attempt), jobs)
         return self.runs[suite]
 
-    async def _jobs(self, run: int, attempt: int) -> list[Row]:
+    async def _run_artifacts(self, run: Row) -> list[Row] | None:
+        """All of a completed run's artifacts, read once per poll; None when the run is not
+        completed or has more than ``MAX_ARTIFACT_PAGES`` pages of them."""
+        run_id = number(run["id"])
+        if run.get("status") != "completed":
+            return None
+        if run_id not in self.artifacts:
+            listed: list[Row] | None = []
+            for page in range(1, MAX_ARTIFACT_PAGES + 1):
+                self.charge()
+                rows, more = await _step(
+                    self.api.page(
+                        self.client,
+                        self.token,
+                        f"/actions/runs/{run_id}/artifacts",
+                        page,
+                        key="artifacts",
+                        verify_total=True,
+                    )
+                )
+                listed.extend(rows)
+                if not more:
+                    break
+            else:
+                listed = None
+            self.artifacts[run_id] = listed
+        return self.artifacts[run_id]
+
+    async def _jobs(self, run: int, attempt: int, *, finished: bool = False) -> list[Row]:
         key = (run, attempt)
+        if key not in self.jobs and finished and key in self.cache.jobs:
+            self.jobs[key] = self.cache.jobs[key]
         if key not in self.jobs:
             jobs: list[Row] = []
             ids: set[int] = set()
@@ -89,12 +171,14 @@ class JUnitReader:
                 )
             )
             while True:
-                # Rows within a page cost nothing. Each later page is read with the page before
-                # it again, to confirm their boundary: two reads, so two bounds.
+                # Rows within a page cost nothing. Each page is a request, and a later page is
+                # read with the page before it again, to confirm their boundary.
+                new_page = not jobs or not len(jobs) % 100
+                if new_page:
+                    self.charge()
+                bounds = (2 if jobs else 1) * LIST_PAGE_READS if new_page else 1
                 try:
-                    job = await _step(
-                        anext(listing), reads=2 if jobs and not len(jobs) % 100 else 1
-                    )
+                    job = await _step(anext(listing), reads=bounds)
                 except StopAsyncIteration:
                     break
                 # A repeated job is a faulty read, not a long list: refuse it before the limit.
@@ -107,6 +191,8 @@ class JUnitReader:
                     # A job list only grows, so an attempt over the limit stays over it.
                     raise JUnitFinal("Actions attempt exceeded the JUnit job limit")
             self.jobs[key] = jobs
+            if finished:
+                self.cache.keep_jobs(run, attempt, jobs)
         return self.jobs[key]
 
     def _check_id(self, job: Row) -> int:
@@ -117,19 +203,23 @@ class JUnitReader:
             raise JUnitEvidenceError("GitHub returned an invalid Actions job check link")
         return number(int(check_id))
 
-    async def _job_by_check(self, run: int, attempts: int, check: Row) -> tuple[int, str]:
-        """Read the check's own job, then only the attempt it reports.
+    async def _own_job(self, run: int, attempts: int, check: Row) -> tuple[int, str]:
+        """Read the check's own job: its attempt and name, verified against the check.
 
         An Actions job's id is its check run's id. Reading it directly bounds the requests
-        per check, however many times the run was re-run.
+        per check, however many times the run was re-run. A completed job's read is kept
+        across polls.
         """
         check_id = number(check["id"])
-        try:
-            job = obj(
-                await _step(self.api.get(self.client, self.token, f"/actions/jobs/{check_id}"))
-            )
-        except GitHubNotFound:
-            raise JUnitFinal("The check is not an Actions job") from None
+        job = self.cache.job_reads.get(check_id)
+        if job is None:
+            self.charge()
+            try:
+                job = obj(
+                    await _step(self.api.get(self.client, self.token, f"/actions/jobs/{check_id}"))
+                )
+            except GitHubNotFound:
+                raise JUnitFinal("The check is not an Actions job") from None
         attempt = number(job["run_attempt"])
         if (
             number(job["id"]) != check_id
@@ -144,26 +234,54 @@ class JUnitReader:
             or job["conclusion"] != check["conclusion"]
         ):
             raise JUnitEvidenceError("GitHub returned inconsistent Actions job evidence")
-        jobs = await self._jobs(run, attempt)
+        name = string(job["name"])
+        if not name:
+            raise JUnitFinal("Actions job name is empty or not unique within its attempt")
+        if check_id not in self.cache.job_reads:
+            self.cache.keep_job(check_id, job)
+        self.direct[check_id] = job
+        return attempt, name
+
+    async def _listed_job(
+        self, run: int, attempt: int, check: Row, name: str, *, finished: bool
+    ) -> None:
+        """Verify the job in its attempt's list: listed once, consistent, its name unique."""
+        check_id = number(check["id"])
+        job = self.direct[check_id]
+        jobs = await self._jobs(run, attempt, finished=finished)
         listed = [row for row in jobs if number(row["id"]) == check_id]
-        if not listed:
-            # The direct read found the job, so the listing may yet catch up.
+        if len(listed) != 1:
+            # The direct read found the job, so the listing may yet catch up: read it again.
+            self._forget_jobs(run, attempt)
             raise JUnitEvidenceError("The check's Actions job is not listed in its own attempt")
         (row,) = listed
-        name = string(row["name"])
         if (
             self._check_id(row) != check_id
             or number(row["run_id"]) != run
             or row["head_sha"] != check["head_sha"]
             or number(row.get("run_attempt", attempt)) != attempt
-            or name != string(job["name"])
+            or string(row["name"]) != name
             or row["status"] != job["status"]
             or row["conclusion"] != job["conclusion"]
         ):
+            self._forget_jobs(run, attempt)
             raise JUnitEvidenceError("GitHub returned inconsistent Actions job evidence")
         if not name or [string(other["name"]) for other in jobs].count(name) != 1:
             raise JUnitFinal("Actions job name is empty or not unique within its attempt")
-        return attempt, name
+
+    def _forget_jobs(self, run: int, attempt: int) -> None:
+        """Keep a list a check could not be verified against for this poll only, as before the
+        cache: a retry on a later poll reads it again."""
+        self.cache.jobs.pop((run, attempt), None)
+
+    async def _attribute(self, run: Row, attempt: int, check: Row, name: str) -> None:
+        """Verify the job in its attempt's list and, for a finished attempt, keep it."""
+        run_id = number(run["id"])
+        finished = _finished(run, attempt)
+        await self._listed_job(run_id, attempt, check, name, finished=finished)
+        if finished:
+            # A finished attempt's job list no longer changes, so neither does this.
+            self.attributed[number(check["id"])] = {"run": run_id, "attempt": attempt, "name": name}
 
     def known_job(self, check: Row, suite: int) -> Row | None:
         """Attribute a check from a finished attempt's job list this reader already holds.
@@ -237,37 +355,56 @@ class JUnitReader:
             # The run is positively identified as using a foreign head.
             return None
         stored = _stored_job(job, run_id, attempts)
+        listing = await self._run_artifacts(run)
+        if (
+            stored is None
+            and listing is not None
+            and not any(
+                str(row.get("name", "")).startswith(f"{JUNIT_PREFIX}{run_id}-") for row in listing
+            )
+        ):
+            # A completed run whose artifacts include no report has none for any of its jobs:
+            # every attempt has ended, and an attempt's artifacts are uploaded within it. One
+            # read answers for all of the run's checks, with no read of their jobs.
+            return "no_report"
+        listed = stored is not None
         if stored is not None:
             attempt, job_name = stored
         else:
-            attempt, job_name = await self._job_by_check(run_id, attempts, check)
-            if _finished(run, attempt):
-                # A finished attempt's job list no longer changes, so neither does this.
-                self.attributed[number(check["id"])] = {
-                    "run": run_id,
-                    "attempt": attempt,
-                    "name": job_name,
-                }
-        name = f"plotroom-junit-{run_id}-{attempt}-{hashlib.sha256(job_name.encode()).hexdigest()}"
-        artifacts, more = await _step(
-            self.api.page(
-                self.client,
-                self.token,
-                f"/actions/runs/{run_id}/artifacts",
-                1,
-                key="artifacts",
-                params={"name": name},
-                verify_total=True,
+            attempt, job_name = await self._own_job(run_id, attempts, check)
+            if check["conclusion"] in ("failure", "timed_out"):
+                # A failed job's attempt list also gives the poll the job's place among its
+                # attempt's other failures, for one candidate per execution and for roll-ups.
+                await self._attribute(run, attempt, check, job_name)
+                listed = True
+        name = f"{JUNIT_PREFIX}{run_id}-{attempt}-{hashlib.sha256(job_name.encode()).hexdigest()}"
+        if listing is not None:
+            artifacts, more = [row for row in listing if row.get("name") == name], False
+        else:
+            self.charge()
+            artifacts, more = await _step(
+                self.api.page(
+                    self.client,
+                    self.token,
+                    f"/actions/runs/{run_id}/artifacts",
+                    1,
+                    key="artifacts",
+                    params={"name": name},
+                    verify_total=True,
+                )
             )
-        )
         if more or len(artifacts) > 1:
             raise JUnitEvidenceError("GitHub returned ambiguous JUnit artifacts")
         if not artifacts:
             # A completed job can still belong to a live workflow attempt. The run row
             # describes its latest attempt, and a newer attempt means this one has ended.
+            # No artifact has the job's name, so no job of that name has a report: the
+            # attempt's list, which only proves the name unique, is not needed.
             if _finished(run, attempt):
                 return "no_report"
             return "pending"
+        if not listed:
+            await self._attribute(run, attempt, check, job_name)
         artifact = artifacts[0]
         context = obj(artifact["workflow_run"])
         size = number(artifact["size_in_bytes"])
@@ -287,9 +424,11 @@ class JUnitReader:
             raise JUnitFinal("JUnit artifact expired")
         if size > MAX_ARCHIVE:
             raise JUnitFinal("JUnit artifact exceeded the size limit")
+        self.charge()
         location = await _step(
             self.api.artifact_location(self.client, self.token, number(artifact["id"]))
         )
+        self.charge()
         archive = await _step(_download(_download_url(location, self.api.api_url), size))
         if f"sha256:{hashlib.sha256(archive).hexdigest()}" != digest:
             raise JUnitEvidenceError("JUnit artifact digest did not match")

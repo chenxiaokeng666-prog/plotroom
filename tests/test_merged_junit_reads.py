@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -68,6 +68,65 @@ async def test_a_merged_pr_stays_polled_until_its_junit_reads_end(
             for _ in range(MAX_JUNIT_WAITS - 1):
                 assert await read(state)
             assert not await read(state)  # the reads had their turns
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+@pytest.mark.parametrize("shared", ["", "open", "merged"])
+async def test_a_merged_pr_leaving_with_unread_checks_closes_them_and_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, shared: str
+) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(github_repository=REPO), clock, github_repository=REPO)
+    ledger.start()
+    poller = GitHubDetailPoller(
+        ledger,
+        clock,
+        GitHubReadClient(API, REPO),
+        LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+    )
+    try:
+        pulls = [ObservedPull(4, "worker", FIRST, REPO, "merged", NOW, "")]
+        if shared:  # another PR on the same head, open or merged later, goes on reading it
+            state: Literal["open", "merged"] = "open" if shared == "open" else "merged"
+            pulls.append(ObservedPull(5, "other", FIRST, REPO, state, NOW, ""))
+        await ledger.run("system", lambda uow: apply_pull_poll(uow, REPO, None, tuple(pulls), NOW))
+        checks = head_checks("retry_deferred")
+        history = {"1": {"fields": checks.records[0].fields, "details": checks.records[0].details}}
+        checks = GitHubResource(checks.records, attributes={"prior_failures": history})
+        await ledger.run(
+            "system", lambda uow: apply_resource(uow, REPO, CHECKS, FIRST, checks, NOW)
+        )
+        pull = await ledger.pull_request(REPO, 4)
+        assert pull is not None
+        for _ in range(MAX_JUNIT_WAITS + 1):
+            await poller._record_pull_attempt(pull, True)  # pyright: ignore[reportPrivateUsage]
+        assert not any(target.number == 4 for target in await ledger.github_pull_targets(REPO))
+        stored = await ledger.github_resource(REPO, CHECKS, FIRST)
+        assert stored is not None
+        details = stored.records[0].details
+        prior = stored.attributes["prior_failures"]["1"]["details"]
+        said = [r.getMessage() for r in caplog.records if "left the poll" in r.getMessage()]
+        assert said == [
+            f"Merged PR #4 left the poll after {MAX_JUNIT_WAITS} passes with 1 checks unread on "
+            f"head {FIRST}" + ("; another PR on that head goes on reading them" if shared else "")
+        ]
+        if shared:
+            assert details["junit_state"] == prior["junit_state"] == "retry_deferred"
+            return
+        # A final state that proves nothing, with a cause that says the check was not read.
+        assert details["junit_state"] == prior["junit_state"] == "unreadable"
+        assert (
+            details["junit_final"]
+            == prior["junit_final"]
+            == (
+                f"not read: the merged PR left the poll after {MAX_JUNIT_WAITS} passes with this "
+                "read open"
+            )
+        )
     finally:
         await ledger.stop()
         await store.close()

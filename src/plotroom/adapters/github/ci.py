@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from plotroom.adapters.github import GitHubHTTPError, GitHubRateLimited, GitHubUnavailable
-from plotroom.adapters.github.junit import JUnitFinal, JUnitReader
+from plotroom.adapters.github.junit import JUnitCache, JUnitFinal, JUnitReader
 from plotroom.adapters.github.junit_xml import JUnitEvidenceError
 from plotroom.adapters.github.kodus_review import parse_review_check
 from plotroom.adapters.github.read import (
@@ -62,17 +62,26 @@ PRECEDING_MISSING = "preceding_attempt_missing"  # GitHub answered 404 for the a
 JUNIT_IDENTITY = ("app_id", "suite_id")
 
 
+class JUnitBudgetSpent(Exception):
+    """A lookup needs a request and the poll has no lookup left to spend on it."""
+
+
 @dataclass
 class JUnitBudget:
-    """Bound uncached optional lookup time and work within a detail poll.
+    """Bound optional lookup time and work within a detail poll.
 
+    ``attempts_left`` counts lookups that read GitHub: a lookup spends one at its first
+    request, and one answered from what the poll or an earlier poll already read spends none.
     A lookup may use all the time left: each of its reads has its own bound, and a lookup cut
-    off by this budget keeps the steps it verified.
+    off by this budget keeps the steps it verified. ``cut_off`` and ``deferred`` count this
+    poll's lookups stopped by the budget mid-way and those it left for a later poll.
     """
 
     attempts_left: int = 8
     seconds_left: float = 8.0
     seconds: float = field(init=False)
+    cut_off: int = 0
+    deferred: int = 0
 
     def __post_init__(self) -> None:
         self.seconds = self.seconds_left
@@ -87,10 +96,24 @@ class JUnitBudget:
         return self.seconds_left >= self.seconds
 
     def claim(self) -> float | None:
-        if self.exhausted:
-            return None
-        self.attempts_left -= 1
-        return self.seconds_left
+        """The time a lookup may take, or None when the poll has none left."""
+        return self.seconds_left if self.seconds_left > 0 else None
+
+    def charger(self) -> Any:
+        """A ``JUnitReader.charge`` for one lookup: its first request spends one attempt, or
+        is refused with ``JUnitBudgetSpent`` when none is left."""
+        charged = False
+
+        def charge() -> None:
+            nonlocal charged
+            if charged:
+                return
+            if self.attempts_left <= 0:
+                raise JUnitBudgetSpent
+            self.attempts_left -= 1
+            charged = True
+
+        return charge
 
 
 def _status(row: Row) -> dict[str, Any]:
@@ -271,6 +294,34 @@ def _retain_actions_jobs(junit: JUnitReader, checks: list[GitHubRecord]) -> None
                     preceding.append(peer.key if peer is not None and end is not None else None)
                 details["preceding_failures"] = preceding
             check.details["actions_job"] = details
+    # A failed check whose attempt was not listed gets what its own job read says. With no list
+    # of the attempt's other jobs, no predecessor is known, so it is never left out as a roll-up.
+    for check in checks:
+        job = junit.direct.get(int(check.key))
+        if job is None or "actions_job" in check.details or not is_failure(check):
+            continue
+        suite = check.details.get("suite_id")
+        run = job.get("run_id")
+        if (
+            type(suite) is not int
+            or junit.runs.get(suite, {}).get("id") != run
+            or job.get("head_sha") != check.fields["head_sha"]
+            or any(job.get(key) != check.fields.get(key) for key in ("status", "conclusion"))
+        ):
+            continue
+        try:
+            steps = rows(job.get("steps"))
+        except ValueError:
+            steps = None
+        runner = job.get("runner_id")
+        check.details["actions_job"] = {
+            "run_id": run,
+            "attempt": job.get("run_attempt"),
+            "started_at": _optional_time(job.get("started_at")),
+            "completed_at": _optional_time(job.get("completed_at")),
+            "runner_id": runner if type(runner) is int and runner > 0 else None,
+            "checks_dependencies": job_checks_dependencies(steps or []),
+        }
 
 
 async def fetch_checks(
@@ -285,10 +336,11 @@ async def fetch_checks(
     junit_budget: JUnitBudget | None = None,
     allow_junit_lookup: bool = True,
     kodus_review: KodusReviewPolicy | None = None,
+    junit_cache: JUnitCache | None = None,
 ) -> GitHubResource:
     checks: list[GitHubRecord] = []
     history: Row = dict(previous.attributes.get("prior_failures", {})) if previous else {}
-    junit = JUnitReader(api, client, token) if include_junit else None
+    junit = JUnitReader(api, client, token, junit_cache) if include_junit else None
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
         {record.fields["id"]: record for record in previous.records} if previous is not None else {}
@@ -524,18 +576,25 @@ async def _read_junit(
             or cached.details.get("junit_state") == "retry_deferred"
         )
     timeout = budget.claim() if allow_lookup else None
-    if timeout is None:
+
+    def defer() -> None:
+        budget.deferred += 1
         state = "retry_deferred" if previously_attempted else "deferred"
         details["junit_deferred_polls"] = _junit_waiting_polls(cached) + 1
         _keep_failure_cause(details, cached)
         _unverified_junit(details, evidence, passed=passed, state=state)
+
+    if timeout is None:
+        defer()
         return
     clock = asyncio.get_running_loop().time
     start = clock()
     whole_poll = budget.unspent
     _sibling_job(reader, details, check.fields, cached)
     known = "junit_job" in details
+    held = check.fields["id"] in reader.cache.job_reads
     scope = asyncio.timeout(timeout)
+    reader.charge = budget.charger()
     try:
         try:
             async with scope:
@@ -543,15 +602,26 @@ async def _read_junit(
                     check.fields, details["suite_id"], passed=passed, job=details.get("junit_job")
                 )
         finally:
+            reader.charge = lambda: None
             if (job := reader.attributed.get(check.fields["id"])) is not None:
                 details["junit_job"] = job
     except GitHubRateLimited:
         raise
+    except JUnitBudgetSpent:
+        # Refused at its first request: nothing was read, so it waits like a lookup the budget
+        # never started.
+        defer()
+        return
     except TimeoutError as exc:
-        if scope.expired() and (not whole_poll or (not known and "junit_job" in details)):
+        # A job read counts as kept only where the next poll will find it.
+        kept = (not known and "junit_job" in details) or (
+            reader.shared and not held and check.fields["id"] in reader.cache.job_reads
+        )
+        if scope.expired() and (not whole_poll or kept):
             # Cut off by the poll's budget, not by a slow read: what it verified is kept, and
             # it goes on next poll. A lookup that had the whole poll and kept nothing is a
             # failure, so a read that never fits cannot wait in silence.
+            budget.cut_off += 1
             details["junit_deferred_polls"] = _junit_waiting_polls(cached) + 1
             _keep_failure_cause(details, cached)
             _unverified_junit(details, evidence, passed=passed, state="retry_deferred")
