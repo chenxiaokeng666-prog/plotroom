@@ -64,6 +64,16 @@ Quick review. Three medium findings and one low finding, all patched.
 Focused coverage exercises a projected move during live confirmation, a
 main CI read aging during a merge-ready write, and the loaded TOML timings.
 
+
+Kody's review on PR #406 added two findings, both patched.
+
+- Keep the live main tip, CI and comparison together. Compare a conflicting
+  projected tip's time with the start of the final live ref check. Refuse if
+  that conflict may be newer. Cover both orders in the pinned-call test.
+- Use a current comparison bound to the projected PR and tip to preserve a
+  known overlap refusal during CI expiry. Cover the refusal and verify it
+  makes no GitHub confirmation requests.
+
 ## Verification
 
 - Covered at a 300-second poll with the default 90-second dispatch wait and a read

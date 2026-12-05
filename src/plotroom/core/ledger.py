@@ -1147,11 +1147,25 @@ class Ledger:
             or replace(latest.pull, as_of=snapshot.pull.as_of) != snapshot.pull
         ):
             return judge(replace(latest, github_unavailable=True))
+        # A poll can observe a different tip while its CI read is still pending.
+        # Keep the live bundle together and refuse a conflict that could be newer.
+        projected, live = latest.main, fresh.main
+        if (
+            projected != snapshot.main
+            and projected is not None
+            and live is not None
+            and any(
+                projected.attributes.get(key) != live.attributes.get(key)
+                for key in ("branch", "head_sha")
+            )
+        ):
+            projected_at = observation_time(projected.as_of)
+            live_at = observation_time(live.as_of)
+            if projected_at is None or live_at is None or projected_at >= live_at:
+                return judge(replace(latest, github_unavailable=True))
         return judge(
             replace(
                 fresh,
-                # A poll can observe a new main tip while its CI read is still pending.
-                main=latest.main if latest.main != snapshot.main else fresh.main,
                 freeze_reason=latest.freeze_reason,
                 lane=latest.lane,
                 earlier_pull=latest.earlier_pull,

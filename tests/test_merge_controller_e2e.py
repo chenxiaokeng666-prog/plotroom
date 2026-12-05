@@ -951,19 +951,27 @@ async def test_pinned_gate_rereads_expired_main_ci(
         confirm = ledger.confirm_merge_gate
         assert confirm is not None
 
-        async def publish_main_move(uow: UnitOfWork) -> None:
+        async def publish_tip(uow: UnitOfWork, sha: str, observed_at: str) -> None:
             main = await uow.github_resource(REPO, MAIN_RESOURCE)
             assert main is not None
-            moved = replace(main, attributes={**main.attributes, "head_sha": OTHER})
+            moved = replace(
+                main, attributes={**main.attributes, "head_sha": sha}, as_of=observed_at
+            )
             await uow.save_github_resource(REPO, MAIN_RESOURCE, "", moved)
+
+        projected_at = format_time(clock.now())
 
         async def confirm_then_move(snapshot: GateSnapshot) -> GateSnapshot | None:
             live = await confirm(snapshot)
-            await ledger.run("system", publish_main_move)
+            await ledger.run("system", lambda uow: publish_tip(uow, OTHER, projected_at))
             return live
 
         with monkeypatch.context() as patch:
             patch.setattr(ledger, "confirm_merge_gate", confirm_then_move)
+            clock.advance(1)
+            assert (await call(clerk, "merge_gate", **pins))["verdict"] == "MERGE"
+            await ledger.run("system", lambda uow: publish_tip(uow, MAIN, projected_at))
+            projected_at = format_time(clock.now())
             assert (await call(clerk, "merge_gate", **pins))["verdict"] == "REFUSE"
 
         repository.main_head = OTHER
@@ -1004,6 +1012,20 @@ async def test_expired_main_ci_preserves_a_duplicate_lane_refusal(
         before = repository.request_count
         verdict = await call(clerk, "merge_gate", pr=pull.number, expected_head_sha=pull.head)
         assert verdict["reasons"][0]["code"] == "duplicate_lane_pr"
+        assert repository.request_count == before
+
+
+async def test_expired_main_ci_preserves_a_current_overlap_refusal(
+    tmp_path: Path, repository: Repository
+) -> None:
+    pull = Pull(1, path="shared.py")
+    repository.add(pull)
+    async with running_daemon(tmp_path, wait_for_main_tip=True) as (daemon, _, clerk, _):
+        await repository.refresh()
+        await age_main_ci(daemon, 121)
+        before = repository.request_count
+        verdict = await call(clerk, "merge_gate", pr=pull.number, expected_head_sha=pull.head)
+        assert verdict["reasons"][0]["code"] == "stale_ci"
         assert repository.request_count == before
 
 

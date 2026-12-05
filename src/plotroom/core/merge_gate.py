@@ -745,10 +745,15 @@ def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) ->
 STALE_CI = "stale_ci"
 
 
-def _rule_overlap(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
+def _rule_overlap(
+    snapshot: GateSnapshot, policy: GatePolicy, now: datetime, *, use_projected_tip: bool = False
+) -> GateReason | None:
     pull, main, comparison = snapshot.pull, snapshot.main, snapshot.comparison
-    verdict = determine_main_verdict(snapshot, policy, now)
-    branch, tip = verdict.branch, verdict.head_sha
+    if use_projected_tip and main is not None:
+        branch, tip = main.attributes.get("branch"), main.attributes.get("head_sha")
+    else:
+        verdict = determine_main_verdict(snapshot, policy, now)
+        branch, tip = verdict.branch, verdict.head_sha
     unreadable = GateReason(
         "overlap_unreadable", "could not compare the PR with the default branch"
     )
@@ -758,8 +763,10 @@ def _rule_overlap(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> 
         )
     if (
         pull is None
-        or branch is None
-        or tip is None
+        or not isinstance(branch, str)
+        or not branch
+        or not isinstance(tip, str)
+        or not tip
         or main is None
         or not main.complete
         or not fresh(main.as_of, now, policy.max_age)
@@ -1009,6 +1016,10 @@ def evaluate_gate(
     if (reason := _rule_kodus_review(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
     if main_ci_expired:
+        # Only an actual overlap is conclusive without the workflow verdict's tip.
+        overlap = _rule_overlap(snapshot, policy, now, use_projected_tip=True)
+        if overlap is not None and overlap.code == STALE_CI:
+            return verdict("REFUSE", overlap)
         return verdict("REFUSE", MAIN_CI_READ_EXPIRED)
     if (reason := _rule_main_tip(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
