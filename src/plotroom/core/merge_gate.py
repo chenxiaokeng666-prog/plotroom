@@ -93,6 +93,7 @@ class GatePolicy:
     required_checks: tuple[str, ...] = ()
     # Wait for the configured workflow to dispatch and finish for the default branch's tip.
     wait_for_main_tip: bool = False
+    # Dispatch wait. Main CI evidence ages under max_age like the other poll reads.
     main_tip_grace: timedelta = timedelta(seconds=DEFAULT_MAIN_TIP_GRACE_SECONDS)
 
 
@@ -667,6 +668,26 @@ def authorized_label(
     return event_id
 
 
+MAIN_TIP_UNFINISHED = "main_tip_unfinished"
+MAIN_CI_READ_EXPIRED = GateReason(
+    MAIN_TIP_UNFINISHED, "the main CI read is older than the evidence window"
+)
+
+
+def _main_ci_read_expired(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> bool:
+    """Recognize an aged observation of the configured workflow for pinned confirmation."""
+    ci = snapshot.main_ci
+    return (
+        policy.wait_for_main_tip
+        and policy.ci_workflow is not None
+        and ci is not None
+        and ci.complete
+        and ci.attributes.get("workflow") == policy.ci_workflow
+        and (read_at := observation_time(ci.as_of)) is not None
+        and now - read_at > policy.max_age
+    )
+
+
 def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     verdict = determine_main_verdict(snapshot, policy, now)
     if verdict.kind == "green":
@@ -685,12 +706,6 @@ def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> Gat
     )
 
 
-MAIN_TIP_UNFINISHED = "main_tip_unfinished"
-MAIN_CI_READ_EXPIRED = GateReason(
-    MAIN_TIP_UNFINISHED, "the main CI read is older than the tip grace period"
-)
-
-
 def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     """Require current evidence of CI dispatch and wait for an unfinished run of a green tip.
 
@@ -702,9 +717,6 @@ def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) ->
     if not policy.wait_for_main_tip or ci is None:
         return None
     grace = policy.main_tip_grace
-    read_at = observation_time(ci.as_of)
-    if read_at is None or not timedelta() <= now - read_at <= grace:
-        return MAIN_CI_READ_EXPIRED
     runs = ci.attributes.get(TIP_UNFINISHED)
     has_run = ci.attributes.get(TIP_HAS_RUN)
     if runs == [] and has_run is True:
@@ -716,7 +728,8 @@ def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) ->
     if runs == []:
         seen = ci.attributes.get(TIP_FIRST_SEEN)
         first_seen = observation_time(seen) if isinstance(seen, str) else None
-        if first_seen is None or has_run is not False:
+        read_at = observation_time(ci.as_of)
+        if first_seen is None or read_at is None or has_run is not False:
             return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has not been checked for a CI run")
         if now - first_seen < grace:
             return GateReason(MAIN_TIP_UNFINISHED, f"no CI run has started for {tip} yet")
@@ -958,8 +971,12 @@ def evaluate_gate(
     if active_skip_label(snapshot, policy, now):
         reason = GateReason("skip_label", "the pull request has the skip label")
         return verdict("REFUSE", reason)
-    if expected_main_sha is not None and (
-        determine_main_verdict(snapshot, policy, now).head_sha != expected_main_sha
+    main_ci_expired = _main_ci_read_expired(snapshot, policy, now)
+    # An expired CI read cannot establish a main pin. The live verdict will check it.
+    if (
+        expected_main_sha is not None
+        and not main_ci_expired
+        and determine_main_verdict(snapshot, policy, now).head_sha != expected_main_sha
     ):
         reason = GateReason("main_moved", "the default branch moved", 1)
         return verdict("REFUSE", reason)
@@ -970,6 +987,9 @@ def evaluate_gate(
         )
         return verdict("REFUSE", reason)
     for rule in GATE_RULES:
+        # Check independent refusals before offering to refresh expired main CI.
+        if main_ci_expired and rule in (_rule_main, _rule_overlap):
+            continue
         if (reason := rule(snapshot, policy, now)) is not None:
             return verdict("REFUSE", reason)
     if policy.skip_label is not None and current_label_evidence(snapshot, policy, now) is None:
@@ -988,6 +1008,8 @@ def evaluate_gate(
         return verdict("REFUSE", reason)
     if (reason := _rule_kodus_review(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
+    if main_ci_expired:
+        return verdict("REFUSE", MAIN_CI_READ_EXPIRED)
     if (reason := _rule_main_tip(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
     return verdict("MERGE")

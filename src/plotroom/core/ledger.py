@@ -50,6 +50,7 @@ from plotroom.core.lanes import HeadNotProjected, ProjectionRefusal
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
+    MAIN_CI_READ_EXPIRED,
     GatePolicy,
     GateSnapshot,
     GateVerdict,
@@ -1121,9 +1122,14 @@ class Ledger:
                 expected_main_sha=expected_main_sha,
             )
 
+        def permits_confirmation(verdict: GateVerdict) -> bool:
+            return verdict.verdict == "MERGE" or verdict.reasons == (MAIN_CI_READ_EXPIRED,)
+
         snapshot = await current()
         verdict = judge(snapshot)
-        if verdict.verdict != "MERGE" or (expected_head_sha is None and expected_main_sha is None):
+        if (expected_head_sha is None and expected_main_sha is None) or not permits_confirmation(
+            verdict
+        ):
             return verdict
         confirm = self.confirm_merge_gate
         fresh = await confirm(snapshot) if confirm is not None else None
@@ -1133,7 +1139,7 @@ class Ledger:
         # Local policy (freeze, branch ownership and availability) can change while reading.
         latest = await current()
         latest_verdict = judge(latest)
-        if latest_verdict.verdict != "MERGE":
+        if not permits_confirmation(latest_verdict):
             return latest_verdict
         if latest.pull != snapshot.pull and (
             latest.pull is None
@@ -1144,11 +1150,14 @@ class Ledger:
         return judge(
             replace(
                 fresh,
+                # A poll can observe a new main tip while its CI read is still pending.
+                main=latest.main if latest.main != snapshot.main else fresh.main,
                 freeze_reason=latest.freeze_reason,
                 lane=latest.lane,
                 earlier_pull=latest.earlier_pull,
                 ambiguous_lane=latest.ambiguous_lane,
                 github_unavailable=latest.github_unavailable,
+                detail_capacity_exceeded=latest.detail_capacity_exceeded,
             )
         )
 
