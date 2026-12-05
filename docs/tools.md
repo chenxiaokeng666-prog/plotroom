@@ -66,6 +66,34 @@ has inputs with the read's time and no `pull_list_poll`; one that refuses on wha
 instead, because something changed during the read, lists the stored inputs. The recorded verdict
 event keeps these fields as they were when the verdict was first reached.
 
+*From a script:* `plotroom gate PR --head SHA` reads the same verdict once, pinned to that head
+(as `expected_head_sha`; `--main SHA` adds `expected_main_sha`), prints it as JSON and exits. It
+acts on nothing and never starts a daemon: it uses the running local daemon and a locally stored
+clerk or orchestrator token (`--token-id`, or `PLOTROOM_TOKEN_ID`), or `--url` with
+`PLOTROOM_TOKEN`. Its exit status:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | the verdict is `MERGE` |
+| 3 | the verdict is `REFUSE`; the JSON gives the reasons and their `exit_class` |
+| 1 | the call failed: no daemon, no usable config or local token, a refused token (a worker's, say), an invalid PR, or an answer with no verdict. When the daemon answered, stdout holds its `{"ok": false, "error": {...}}` |
+| 2 | a usage error, such as a missing `--head` |
+
+On 0 and 3, stdout holds the verdict itself, as the `merge_gate` tool returns it.
+
+A merge script that decides on its own can print whether the gate agrees:
+
+```bash
+pr=42
+head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+verdict=$(plotroom gate "$pr" --head "$head" --token-id "$CLERK_TOKEN_ID")
+case $? in
+  0) echo "gate agrees: MERGE" ;;
+  3) echo "gate says REFUSE: $(jq -r '[.reasons[].code] | join(", ")' <<<"$verdict")" ;;
+  *) echo "gate unavailable" ;;
+esac
+```
+
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
 failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name

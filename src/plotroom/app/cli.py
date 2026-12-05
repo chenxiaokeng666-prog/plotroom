@@ -12,6 +12,7 @@ import sys
 from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
+from typing import Any, cast
 
 from plotroom.app.clerk_import import run_import
 from plotroom.app.config import ConfigError, load_config
@@ -22,6 +23,7 @@ from plotroom.app.tokens import LocalCleanupError, TokenError, TokenRegistry, se
 EXIT_FAILURE = 1
 EXIT_CONFIG = 2
 EXIT_LOCKED = 4  # not 3: uvicorn exits 3 when it cannot start, e.g. when its port is taken
+EXIT_REFUSE = 3  # ``gate``: the verdict is REFUSE (``serve`` never returns it)
 
 log = logging.getLogger("plotroom")
 
@@ -93,6 +95,23 @@ def _parser() -> argparse.ArgumentParser:
         help="require a running verified local daemon and a locally stored token",
     )
     watch.add_argument("--cursor", type=int, help="resume after this board sequence")
+    gate = commands.add_parser(
+        "gate",
+        help="read the merge gate's verdict for a pull request and head once, as JSON",
+        description="Print the merge gate's verdict for PR at HEAD as JSON and exit: 0 when it "
+        "is MERGE, 3 when it is REFUSE, 1 when the call fails (no daemon, no usable config or "
+        "token, a refused token, an invalid PR), 2 for a usage error. Never starts a daemon and "
+        "acts on nothing.",
+    )
+    gate.add_argument("pr", type=int, help="the pull request number")
+    gate.add_argument("--head", required=True, help="the head SHA the verdict must be for")
+    gate.add_argument("--main", help="the default branch's SHA the verdict must be for")
+    gate.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
+    gate_target = gate.add_mutually_exclusive_group()
+    gate_target.add_argument("--token-id", help="local token ID (default: PLOTROOM_TOKEN_ID)")
+    gate_target.add_argument(
+        "--url", help="MCP endpoint, with PLOTROOM_TOKEN (default: the running local daemon)"
+    )
     bridge = commands.add_parser("bridge", help="relay local Switchboard mail to an MCP server")
     bridge.add_argument("--url", required=True, help="server MCP endpoint")
     bridge.add_argument("--board", required=True, help="the configured Switchboard board")
@@ -143,6 +162,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _watch(
             args.url, args.config, args.token_id, args.cursor, existing_local=args.existing_local
         )
+    if args.command == "gate":
+        return _gate(args.pr, args.head, args.main, args.url, args.config, args.token_id)
     if args.command == "bridge":
         from plotroom.app.bridge import run_bridge
 
@@ -301,6 +322,73 @@ def _watch(
         return 130
     except Exception as exc:
         log.error("watch connection failed", extra={"reason": type(exc).__name__})
+        return EXIT_FAILURE
+
+
+def gate_request(pr: int, head: str, main_sha: str | None) -> dict[str, Any]:
+    """The ``merge_gate`` arguments ``plotroom gate`` sends: pinned to the head, and to the
+    default branch's SHA when one is given."""
+    request: dict[str, Any] = {"pr": pr, "expected_head_sha": head}
+    if main_sha is not None:
+        request["expected_main_sha"] = main_sha
+    return request
+
+
+def gate_exit(result: dict[str, Any]) -> int:
+    """The exit status for a ``merge_gate`` tool result: 0 for MERGE, 3 for REFUSE, 1 when the
+    call failed or the answer carries no verdict."""
+    data: Any = result.get("data") if result.get("ok") is True else None
+    verdict = cast(Any, data).get("verdict") if isinstance(data, dict) else None
+    if verdict == "MERGE":
+        return 0
+    return EXIT_REFUSE if verdict == "REFUSE" else EXIT_FAILURE
+
+
+def _gate(
+    pr: int,
+    head: str,
+    main_sha: str | None,
+    url: str | None,
+    config: Path | None,
+    token_id: str | None,
+) -> int:
+    """Read the merge gate once through the stdio proxy, print its answer and exit by it.
+
+    Without ``--url`` it uses only a running local daemon and a locally stored token, so a merge
+    script never starts one.
+    """
+    from mcp.client.client import Client
+    from mcp.client.stdio import StdioServerParameters
+    from mcp_types import TextContent
+
+    args = ["-m", "plotroom", "connect", "--stdio"]
+    if url is None:
+        args.append("--existing-local")
+    for flag, value in (("--url", url), ("--config", config), ("--token-id", token_id)):
+        if value is not None:
+            args.extend((flag, str(value)))
+    request = gate_request(pr, head, main_sha)
+
+    async def read() -> int:
+        proxy = StdioServerParameters(command=sys.executable, args=args, env=os.environ.copy())
+        async with Client(proxy, mode="legacy") as client:
+            response = await client.call_tool("merge_gate", request)
+        first = next(iter(response.content), None)
+        if not isinstance(first, TextContent):
+            raise ValueError("merge_gate returned no JSON result")
+        result: Any = json.loads(first.text)
+        if not isinstance(result, dict):
+            raise ValueError("merge_gate returned no JSON object")
+        result = cast(dict[str, Any], result)
+        print(json.dumps(result["data"] if result.get("ok") is True else result))
+        return gate_exit(result)
+
+    try:
+        return asyncio.run(read())
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        log.error("gate connection failed", extra={"reason": type(exc).__name__})
         return EXIT_FAILURE
 
 
