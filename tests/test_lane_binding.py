@@ -391,6 +391,75 @@ async def test_a_bound_session_reads_only_the_ci_of_its_own_lane(tmp_path: Path)
         assert (await ledger.read_pull_ci("clerk", 6, checkout=IN_A)).number == 6
 
 
+@pytest.mark.parametrize(
+    ("name", "conclusion", "code", "reason"),
+    [
+        ("check", "cancelled", "forbidden", "Job did not fail (cancelled)."),
+        ("check", "success", "forbidden", "Job did not fail (success)."),
+        ("Merge gate", "failure", "forbidden", "This check is ignored by ignore_checks."),
+        ("check", None, "forbidden", "Job completion has not been recorded yet."),
+        ("check", "timed_out", "not_found", "No log has been recorded for this job yet."),
+    ],
+)
+async def test_owned_job_log_refusals_explain_why_without_exposing_foreign_jobs(
+    tmp_path: Path, name: str, conclusion: str | None, code: str, reason: str
+) -> None:
+    async with open_ledger(tmp_path) as ledger:
+        await seed(ledger, *two_lanes())
+        await seed_pulls(ledger)
+        recorded = check(40, name, conclusion, pulls=[5])
+        failed = check(12, "check", "failure", pulls=[5])
+        await ledger.run(
+            "system",
+            lambda uow: uow.save_github_resource(
+                REPO, CHECKS, HEAD_A, GitHubResource((failed, recorded), as_of=NOW)
+            ),
+        )
+
+        ownership = await refusal(ledger.read_pull_ci(AGENT, 5, checkout=IN_B))
+        for job in (12, 40, 999):
+            assert await refusal(ledger.read_job_log(AGENT, job, checkout=IN_B)) == ownership
+        assert (await ledger.read_job_log(AGENT, 12, checkout=IN_A))["text"] == "boom"
+
+        with pytest.raises(LedgerError) as error:
+            await ledger.read_job_log(AGENT, 40, checkout=IN_A)
+        assert error.value.code == code
+        assert reason in str(error.value)
+        if conclusion in (None, "timed_out"):
+            assert "try again after the next github read." in str(error.value).lower()
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "reason"),
+    [
+        ("cancelled", "Job did not fail (cancelled)."),
+        ("failure", "The recorded job was not selected for log retention."),
+    ],
+)
+async def test_an_older_same_name_check_can_be_identified_on_the_owned_head(
+    tmp_path: Path, conclusion: str, reason: str
+) -> None:
+    async with open_ledger(tmp_path) as ledger:
+        await seed(ledger, *two_lanes())
+        await seed_pulls(ledger)
+        attempts = (
+            check(41, "check", conclusion, pulls=[5]),
+            check(42, "check", "failure", pulls=[5]),
+        )
+        checks = tuple(replace(row, details={**row.details, "app_id": 1}) for row in attempts)
+        await ledger.run(
+            "system",
+            lambda uow: uow.save_github_resource(
+                REPO, CHECKS, HEAD_A, GitHubResource(checks, as_of=NOW)
+            ),
+        )
+
+        assert await refusal(ledger.read_job_log(AGENT, 41, checkout=IN_A)) == reason
+        assert await refusal(ledger.read_job_log(AGENT, 41, checkout=IN_B)) == await refusal(
+            ledger.read_job_log(AGENT, 999, checkout=IN_B)
+        )
+
+
 async def test_a_claim_on_an_unmatched_branch_counts_only_for_the_bound_lane(
     tmp_path: Path,
 ) -> None:
