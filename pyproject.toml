@@ -1,6 +1,6 @@
 [project]
 name = "plotroom"
-version = "0.4.3"
+version = "0.4.4"
 description = "Orchestration control plane for multi-session coding work"
 readme = "README.md"
 license = "MIT"
