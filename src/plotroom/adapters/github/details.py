@@ -368,11 +368,6 @@ class GitHubDetailPoller:
         )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
-        main = GitHubResource(
-            (),
-            attributes={"branch": branch, "head_sha": head},
-            as_of=observed_at,
-        )
         checks = await fetch_checks(
             api,
             client,
@@ -426,8 +421,14 @@ class GitHubDetailPoller:
             or format_time(datetime.fromisoformat(string(current["updated_at"]))) != pull.updated_at
         ):
             return None
+        main_checked_at = format_time(self.clock.now())
         if await fetch_default_branch_head(api, client, token) != (branch, head):
             return None
+        main = GitHubResource(
+            (),
+            attributes={"branch": branch, "head_sha": head},
+            as_of=main_checked_at,
+        )
         return replace(
             snapshot,
             pull=replace(pull, draft=draft, as_of=observed_at),
