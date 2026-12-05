@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 (2026-12-05)
+
+## What's Changed
+* fix: drain merged PRs held for JUnit reads in a bounded number of polls by @mgd43b in https://github.com/mgd43b/plotroom/pull/417
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.5.0...v0.5.1
+
 ## 0.5.0 (2026-12-05)
 
 ## What's Changed
