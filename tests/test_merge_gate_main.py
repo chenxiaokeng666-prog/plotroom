@@ -773,6 +773,38 @@ def test_main_tip_grace_configuration(tmp_path: Path) -> None:
             load_config(path, {})
 
 
+@pytest.mark.parametrize("grace", [None, 600])
+def test_main_tip_evidence_age_follows_the_poll_period(tmp_path: Path, grace: int | None) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f'[projects.fixture.github]\nrepository = "{REPO}"\nci_workflow = "{WORKFLOW}"\n'
+        "wait_for_main_tip = true\npoll_seconds = 300\n"
+        + (f"main_tip_grace_seconds = {grace}\n" if grace is not None else ""),
+        encoding="utf-8",
+    )
+    policy = load_config(path, {}).github["fixture"].merge_gate_policy
+    assert policy.main_tip_grace == timedelta(seconds=90 if grace is None else grace)
+    history = main(record(4, "success"))
+    history = replace(
+        history, attributes={**history.attributes, TIP_HAS_RUN: True, TIP_UNFINISHED: []}
+    )
+    snapshot = GateSnapshot(None, None, main_ci=history)
+    expired = merge_gate._main_ci_read_expired  # pyright: ignore[reportPrivateUsage]
+    tip_rule = merge_gate._rule_main_tip  # pyright: ignore[reportPrivateUsage]
+    after_poll = CHECKED_AT + timedelta(seconds=300)
+    assert not expired(snapshot, policy, after_poll)
+    assert tip_rule(snapshot, policy, after_poll) is None
+    assert expired(snapshot, policy, CHECKED_AT + timedelta(seconds=601))
+
+    undispatched = replace(
+        history,
+        as_of=format_time(after_poll),
+        attributes={**history.attributes, TIP_HAS_RUN: False, TIP_FIRST_SEEN: NOW},
+    )
+    reason = tip_rule(replace(snapshot, main_ci=undispatched), policy, after_poll)
+    assert (reason is None) == (grace is None)
+
+
 async def test_tip_observation_tracks_the_sha_and_finds_completed_runs_beyond_history() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         history = [run(7, "success", OTHER_SHA), run(6, "success")]

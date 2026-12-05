@@ -83,7 +83,7 @@ def new_event_id() -> str:
 
 
 class EventExpired(Exception):
-    """The evidence for an event expired before the event was recorded."""
+    """Evidence expired before its result could be recorded."""
 
 
 class UnitOfWork:
@@ -525,16 +525,22 @@ class UnitOfWork:
             await self._tx.record_item_change(item)
 
     async def raise_item(
-        self, kind: str, subject_ref: str, role: str, context: dict[str, Any]
+        self,
+        kind: str,
+        subject_ref: str,
+        role: str,
+        context: dict[str, Any],
+        *,
+        current_at: Callable[[datetime], bool] | None = None,
     ) -> Item:
-        """Open an occurrence or update the active one when its condition changes."""
+        """Open or update an occurrence while its evidence is current."""
         registered = self.item_kind(kind)
         role_family(role)
         key = f"{kind}:{subject_ref}"
         current = await self._tx.active_item(key)
-        if current is not None:
-            if not registered.state_backed or current.context == context:
-                return current
+        if current is not None and (not registered.state_backed or current.context == context):
+            item = current
+        elif current is not None:
             item = replace(current, state="open", context=context, seq=await self.allocate_seq())
         else:
             seq = await self.allocate_seq()
@@ -552,7 +558,10 @@ class UnitOfWork:
                 context,
                 registered.suggested_actions,
             )
-        await self.save_item(item)
+        if current_at is not None and not current_at(self.now()):
+            raise EventExpired
+        if item is not current:
+            await self.save_item(item)
         return item
 
     async def active_item(self, kind: str, subject_ref: str) -> Item | None:

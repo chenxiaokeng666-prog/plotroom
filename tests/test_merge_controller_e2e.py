@@ -33,10 +33,12 @@ from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry
 from plotroom.core.events import AppendResult, Event, NewEvent, format_time
 from plotroom.core.github import PULL_DETAIL_ATTEMPT_PREFIX, PullRequest
-from plotroom.core.github_projection import PULL_TEXT, GitHubResource
+from plotroom.core.github_projection import MAIN as MAIN_RESOURCE
+from plotroom.core.github_projection import MAIN_CI, PULL_TEXT, GitHubResource
 from plotroom.core.kodus_review import KodusReviewPolicy
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot
+from plotroom.core.next_items import Item
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/epic4"
@@ -859,7 +861,13 @@ async def test_controller_main_ci_dispatch_grace(
     repository.add(pull)
     repository.runs = [Run(19, "success", OTHER, NOW)]
     clock = FixedClock(datetime.fromisoformat(LATER))
-    async with running_daemon(tmp_path, clock=clock, wait_for_main_tip=waits) as (
+    async with running_daemon(
+        tmp_path,
+        clock=clock,
+        poll_seconds=300,
+        max_age=timedelta(seconds=600),
+        wait_for_main_tip=waits,
+    ) as (
         daemon,
         _,
         clerk,
@@ -902,6 +910,124 @@ async def test_controller_main_ci_dispatch_grace(
             "verdict"
         ] == "MERGE"
 
+        clock.advance(299)
+        await daemon.ledgers["epic4"].refresh_merge_controller()
+        assert (await call(clerk, "merge_gate", pr=1))["verdict"] == "MERGE"
+        assert await next_items(clerk, "merge_ready") == [ready]
+
+
+async def age_main_ci(daemon: Daemon, seconds: int) -> None:
+    async def age_read(uow: UnitOfWork) -> None:
+        main_ci = await uow.github_resource(REPO, MAIN_CI)
+        assert main_ci is not None
+        as_of = format_time(uow.now() - timedelta(seconds=seconds))
+        await uow.save_github_resource(REPO, MAIN_CI, "", replace(main_ci, as_of=as_of))
+
+    await daemon.ledgers["epic4"].run("system", age_read)
+
+
+async def test_pinned_gate_rereads_expired_main_ci(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pull = Pull(1)
+    repository.add(pull)
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(
+        tmp_path,
+        clock=clock,
+        poll_seconds=300,
+        max_age=timedelta(seconds=600),
+        wait_for_main_tip=True,
+    ) as (daemon, _, clerk, _):
+        await repository.refresh()
+        [ready] = await next_items(clerk, "merge_ready")
+        pins = ready["context"]["merge_gate"]
+        await age_main_ci(daemon, 601)
+        before = repository.request_count
+        assert (await call(clerk, "merge_gate", **pins))["verdict"] == "MERGE"
+        assert repository.request_count > before
+
+        ledger = daemon.ledgers["epic4"]
+        confirm = ledger.confirm_merge_gate
+        assert confirm is not None
+
+        async def publish_tip(uow: UnitOfWork, sha: str, observed_at: str) -> None:
+            main = await uow.github_resource(REPO, MAIN_RESOURCE)
+            assert main is not None
+            moved = replace(
+                main, attributes={**main.attributes, "head_sha": sha}, as_of=observed_at
+            )
+            await uow.save_github_resource(REPO, MAIN_RESOURCE, "", moved)
+
+        projected_at = format_time(clock.now())
+
+        async def confirm_then_move(snapshot: GateSnapshot) -> GateSnapshot | None:
+            live = await confirm(snapshot)
+            await ledger.run("system", lambda uow: publish_tip(uow, OTHER, projected_at))
+            return live
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger, "confirm_merge_gate", confirm_then_move)
+            clock.advance(1)
+            assert (await call(clerk, "merge_gate", **pins))["verdict"] == "MERGE"
+            await ledger.run("system", lambda uow: publish_tip(uow, MAIN, projected_at))
+            projected_at = format_time(clock.now())
+            assert (await call(clerk, "merge_gate", **pins))["verdict"] == "REFUSE"
+
+        repository.main_head = OTHER
+        repository.runs.insert(0, Run(21, "success", OTHER, LATER))
+        verdict = await call(clerk, "merge_gate", **pins)
+        assert verdict["reasons"][0]["code"] == "main_moved"
+        assert (await call(clerk, "merge_gate", pr=1, expected_head_sha=pull.head))[
+            "verdict"
+        ] == "MERGE"
+
+        before = repository.request_count
+        stored = await call(clerk, "merge_gate", pr=1)
+        assert (
+            stored["reasons"][0]["detail"] == "the main CI read is older than the evidence window"
+        )
+        assert repository.request_count == before
+        assert await next_items(clerk, "merge_ready") == []
+        await assert_live_verdict(daemon, pull, stored)
+
+
+async def test_expired_main_ci_preserves_a_duplicate_lane_refusal(
+    tmp_path: Path, repository: Repository
+) -> None:
+    pull = Pull(2, lane="feature")
+    repository.add(Pull(1, lane="feature"), pull)
+    async with running_daemon(tmp_path, wait_for_main_tip=True) as (daemon, orch, clerk, _):
+        await call(
+            orch,
+            "lane_start",
+            lane="feature",
+            worker="worker",
+            branch="feature",
+            work_items=[],
+            request_id="start-feature",
+        )
+        await repository.refresh()
+        await age_main_ci(daemon, 121)
+        before = repository.request_count
+        verdict = await call(clerk, "merge_gate", pr=pull.number, expected_head_sha=pull.head)
+        assert verdict["reasons"][0]["code"] == "duplicate_lane_pr"
+        assert repository.request_count == before
+
+
+async def test_expired_main_ci_preserves_a_current_overlap_refusal(
+    tmp_path: Path, repository: Repository
+) -> None:
+    pull = Pull(1, path="shared.py")
+    repository.add(pull)
+    async with running_daemon(tmp_path, wait_for_main_tip=True) as (daemon, _, clerk, _):
+        await repository.refresh()
+        await age_main_ci(daemon, 121)
+        before = repository.request_count
+        verdict = await call(clerk, "merge_gate", pr=pull.number, expected_head_sha=pull.head)
+        assert verdict["reasons"][0]["code"] == "stale_ci"
+        assert repository.request_count == before
+
 
 async def test_dispatch_grace_starts_when_main_is_seen_even_if_workflow_read_fails(
     tmp_path: Path, repository: Repository
@@ -940,9 +1066,7 @@ async def test_dispatch_grace_starts_when_main_is_seen_even_if_workflow_read_fai
         assert await next_items(clerk, "merge_ready") == []
 
 
-@pytest.mark.parametrize(
-    ("waits", "delay_in_append"), [(False, False), (True, False), (True, True)]
-)
+@pytest.mark.parametrize(("waits", "delay_in_append"), [(False, False), (True, True)])
 async def test_controller_will_not_store_merge_from_an_old_main_ci_read(
     tmp_path: Path,
     repository: Repository,
@@ -962,7 +1086,7 @@ async def test_controller_will_not_store_merge_from_an_old_main_ci_read(
 
         with monkeypatch.context() as patch:
             if delay_in_append:
-                clock.advance(89)
+                await age_main_ci(daemon, 299)
                 append = UnitOfWork.append
 
                 async def delayed_append(
@@ -1005,7 +1129,7 @@ async def test_controller_clears_merge_ready_if_ci_ages_during_verdict_deduplica
         assert await next_items(clerk, "merge_ready")
         prior = await events(daemon, "core.merge_verdict")
         assert prior[-1].fields["verdict"] == "MERGE"
-        clock.advance(89)
+        await age_main_ci(daemon, 299)
 
         original = UnitOfWork.latest_merge_verdict
 
@@ -1023,6 +1147,37 @@ async def test_controller_clears_merge_ready_if_ci_ages_during_verdict_deduplica
         assert logged[:-1] == prior
         assert logged[-1].fields["verdict"] == "REFUSE"
         assert logged[-1].fields["reasons"][0]["code"] == "main_tip_unfinished"
+
+
+async def test_controller_expires_main_ci_during_merge_ready_write(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository.add(Pull(1))
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(tmp_path, clock=clock, wait_for_main_tip=True) as (
+        daemon,
+        _,
+        clerk,
+        _,
+    ):
+        await repository.refresh()
+        assert await next_items(clerk, "merge_ready")
+        await age_main_ci(daemon, 119)
+        original = UnitOfWork.raise_item
+
+        async def delayed_ready(uow: UnitOfWork, kind: str, *args: Any, **kwargs: Any) -> Item:
+            if kind == "merge_ready":
+                clock.advance(2)
+            return await original(uow, kind, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(UnitOfWork, "raise_item", delayed_ready)
+            await daemon.ledgers["epic4"].refresh_merge_controller()
+
+        assert await next_items(clerk, "merge_ready") == []
+        verdicts = await events(daemon, "core.merge_verdict")
+        assert verdicts[-1].fields["verdict"] == "REFUSE"
+        assert verdicts[-1].fields["reasons"][0]["code"] == "main_tip_unfinished"
 
 
 async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(

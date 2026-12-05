@@ -162,7 +162,12 @@ after a merge. From the time Plotroom first observes a new tip, it allows
 that grace period, an otherwise mergeable PR gets
 `main_tip_unfinished` if the configured workflow has no run for the tip. If a read after the
 grace period still finds no run, the gate falls back to the completed-run verdict.
-A main CI read older than the grace period cannot support a `MERGE` verdict.
+
+Main CI evidence uses the gate's polling-based evidence window described below. With
+`poll_seconds = 300`, the window starts at 600 seconds and the default dispatch grace
+remains 90 seconds. An unpinned call refuses an expired main CI read, and the controller
+clears `merge_ready` when it evaluates that evidence. A call pinned to the PR head or
+main SHA can recover from this age refusal by confirming the evidence live with GitHub.
 
 The gate applies this wait after the other rules and opens no `merge_refusal` item for it.
 The `main_red` and `main_unverified` items continue to judge completed runs. The fix label

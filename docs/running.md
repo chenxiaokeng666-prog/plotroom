@@ -308,6 +308,15 @@ the user's other tools. The floor applies to an App's limit as well, as a share 
 GraphQL reads (review threads and merge records) count in a separate bucket that the floor does not
 watch.
 
+## Configure the main CI dispatch wait
+
+In a project's `[projects.example.github]` table, `main_tip_grace_seconds` defaults to 90
+and applies to dispatch when `wait_for_main_tip = true`. The gate's main CI evidence
+window starts at twice `poll_seconds` and can widen with the measured cadence.
+Existing values for `main_tip_grace_seconds` still load and set the dispatch wait.
+If you raised the grace to cover a long poll in 0.4.4, remove the override to restore the
+90-second dispatch wait after upgrading. See [merge readiness](features.md#local-merge-readiness).
+
 ## When a GitHub read keeps failing
 
 A read that fails without being refused or rate limited (an HTTP error such as a 503, a timeout, or

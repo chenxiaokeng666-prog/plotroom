@@ -51,6 +51,7 @@ from plotroom.core.lanes import HeadNotProjected, MergeNotProjected, ProjectionR
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
+    MAIN_CI_READ_EXPIRED,
     GatePolicy,
     GateSnapshot,
     GateVerdict,
@@ -1211,9 +1212,14 @@ class Ledger:
                 expected_main_sha=expected_main_sha,
             )
 
+        def permits_confirmation(verdict: GateVerdict) -> bool:
+            return verdict.verdict == "MERGE" or verdict.reasons == (MAIN_CI_READ_EXPIRED,)
+
         snapshot = await current()
         verdict = judge(snapshot)
-        if verdict.verdict != "MERGE" or (expected_head_sha is None and expected_main_sha is None):
+        if (expected_head_sha is None and expected_main_sha is None) or not permits_confirmation(
+            verdict
+        ):
             return verdict
         confirm = self.confirm_merge_gate
         fresh = await confirm(snapshot) if confirm is not None else None
@@ -1223,7 +1229,7 @@ class Ledger:
         # Local policy (freeze, branch ownership and availability) can change while reading.
         latest = await current()
         latest_verdict = judge(latest)
-        if latest_verdict.verdict != "MERGE":
+        if not permits_confirmation(latest_verdict):
             return latest_verdict
         if latest.pull != snapshot.pull and (
             latest.pull is None
@@ -1231,6 +1237,22 @@ class Ledger:
             or replace(latest.pull, as_of=snapshot.pull.as_of) != snapshot.pull
         ):
             return judge(replace(latest, github_unavailable=True))
+        # A poll can observe a different tip while its CI read is still pending.
+        # Keep the live bundle together and refuse a conflict that could be newer.
+        projected, live = latest.main, fresh.main
+        if (
+            projected != snapshot.main
+            and projected is not None
+            and live is not None
+            and any(
+                projected.attributes.get(key) != live.attributes.get(key)
+                for key in ("branch", "head_sha")
+            )
+        ):
+            projected_at = observation_time(projected.as_of)
+            live_at = observation_time(live.as_of)
+            if projected_at is None or live_at is None or projected_at >= live_at:
+                return judge(replace(latest, github_unavailable=True))
         return judge(
             replace(
                 fresh,
@@ -1239,6 +1261,7 @@ class Ledger:
                 earlier_pull=latest.earlier_pull,
                 ambiguous_lane=latest.ambiguous_lane,
                 github_unavailable=latest.github_unavailable,
+                detail_capacity_exceeded=latest.detail_capacity_exceeded,
             )
         )
 

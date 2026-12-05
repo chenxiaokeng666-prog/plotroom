@@ -27,6 +27,7 @@ from plotroom.core.merge_gate import (
     evaluate_gate,
     fresh,
     load_gate_snapshot,
+    widen_for_cycle,
 )
 from plotroom.core.merge_lane import MergeLaneIndex
 from plotroom.core.next_items import ItemKind
@@ -198,6 +199,11 @@ async def log_verdict(
     await uow.save_merge_verdict(pull.repository, pull.number, result.event.seq)
 
 
+def _main_ci_current_at(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> bool:
+    ci = snapshot.main_ci
+    return ci is not None and fresh(ci.as_of, now, widen_for_cycle(snapshot, policy, now).max_age)
+
+
 async def _merge_item(
     uow: UnitOfWork,
     pull: PullRequest,
@@ -206,8 +212,13 @@ async def _merge_item(
     *,
     clerk: bool,
     stage_fixture_merges: bool,
+    current_at: Callable[[datetime], bool] | None,
 ) -> None:
-    main = determine_main_verdict(snapshot, policy, uow.now())
+    subject = str(pull.number)
+    now = uow.now()
+    if current_at is not None and not current_at(now):
+        raise EventExpired
+    main = determine_main_verdict(snapshot, policy, now)
     if main.head_sha is None:
         return
     marked_fix = authorized_label(snapshot, policy, uow.now(), policy.fix_label) is not None
@@ -238,11 +249,10 @@ async def _merge_item(
         "command": command,
         "command_pin": "head_sha",
     }
-    subject = str(pull.number)
     item = await uow.active_item(MERGE_READY, subject)
     if item is not None and (item.context != context or item.role != role):
         await uow.clear_item(MERGE_READY, subject)
-    ready = await uow.raise_item(MERGE_READY, subject, role, context)
+    ready = await uow.raise_item(MERGE_READY, subject, role, context, current_at=current_at)
     if (
         stage_fixture_merges
         and policy.controller_merges is True
@@ -418,10 +428,22 @@ async def reconcile_merge_controller(
         verdict = evaluate_gate(snapshot, policy, uow.now() if policy.wait_for_main_tip else now)
         lane_id = snapshot.lane.id if snapshot.lane else None
         current_at = None
-        if policy.wait_for_main_tip and verdict.verdict == "MERGE" and snapshot.main_ci is not None:
-            current_at = partial(fresh, snapshot.main_ci.as_of, max_age=policy.main_tip_grace)
+        if policy.wait_for_main_tip and verdict.verdict == "MERGE":
+            current_at = partial(_main_ci_current_at, snapshot, policy)
         try:
             await log_verdict(uow, pull, verdict, lane_id, current_at=current_at)
+            if verdict.verdict == "MERGE":
+                await uow.clear_item(MERGE_REFUSAL, subject)
+                await _merge_item(
+                    uow,
+                    pull,
+                    snapshot,
+                    policy,
+                    clerk=clerk,
+                    stage_fixture_merges=stage_fixture_merges,
+                    current_at=current_at,
+                )
+                continue
         except EventExpired:
             verdict = replace(
                 verdict,
@@ -430,22 +452,11 @@ async def reconcile_merge_controller(
                 exit_class=MAIN_CI_READ_EXPIRED.exit_class,
             )
             await log_verdict(uow, pull, verdict, lane_id)
-        if verdict.verdict == "MERGE":
-            await uow.clear_item(MERGE_REFUSAL, subject)
-            await _merge_item(
-                uow,
-                pull,
-                snapshot,
-                policy,
-                clerk=clerk,
-                stage_fixture_merges=stage_fixture_merges,
-            )
-        else:
-            await uow.clear_item(MERGE_READY, subject)
-            await _refusal_item(uow, pull, snapshot, verdict)
-            if (
-                branch_updates
-                and not github_unavailable
-                and (update := eligible_branch_update(snapshot, policy, now)) is not None
-            ):
-                await stage_branch_update(uow, update)
+        await uow.clear_item(MERGE_READY, subject)
+        await _refusal_item(uow, pull, snapshot, verdict)
+        if (
+            branch_updates
+            and not github_unavailable
+            and (update := eligible_branch_update(snapshot, policy, now)) is not None
+        ):
+            await stage_branch_update(uow, update)
