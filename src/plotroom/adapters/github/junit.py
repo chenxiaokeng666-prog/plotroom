@@ -5,6 +5,7 @@ import hashlib
 import re
 from collections.abc import Callable
 from ipaddress import ip_address
+from typing import Literal
 
 import httpx
 
@@ -136,8 +137,10 @@ class JUnitReader:
             raise JUnitFinal("Actions job name is empty or not unique within its attempt")
         return attempt, name
 
-    async def evidence(self, check: Row, suite: int, *, passed: bool) -> list[Row] | None:
-        """Return None for verified absence or ineligibility."""
+    async def evidence(
+        self, check: Row, suite: int, *, passed: bool
+    ) -> list[Row] | Literal["pending", "no_report"] | None:
+        """Return a report, the state of a missing artifact, or None for ineligibility."""
         run = await self._run(suite)
         repository = obj(run["repository"])
         head_repository = obj(run["head_repository"])
@@ -174,7 +177,11 @@ class JUnitReader:
         if more or len(artifacts) > 1:
             raise JUnitEvidenceError("GitHub returned ambiguous JUnit artifacts")
         if not artifacts:
-            return None
+            # A completed job can still belong to a live workflow attempt. The run row
+            # describes its latest attempt, and a newer attempt means this one has ended.
+            if attempt < attempts or run.get("status") == "completed":
+                return "no_report"
+            return "pending"
         artifact = artifacts[0]
         context = obj(artifact["workflow_run"])
         size = number(artifact["size_in_bytes"])

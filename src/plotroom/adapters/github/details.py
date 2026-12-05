@@ -107,6 +107,7 @@ from plotroom.core.main_red import (
 )
 from plotroom.core.merge_flakes import (
     FLAKE_COMPARISONS,
+    JUNIT_OPEN_STATES,
     MainPair,
     main_pairs,
     main_recovery_check_ids,
@@ -194,8 +195,7 @@ async def _held_merged_mark(
         return REVIEW_WAIT
     checks = await uow.github_resource(pull.repository, CHECKS, pull.head_sha)
     if checks is None or not any(
-        row.details.get("junit_state") in ("deferred", "retry_deferred", "unavailable")
-        for row in checks.records
+        row.details.get("junit_state") in JUNIT_OPEN_STATES for row in checks.records
     ):
         return watermark
     used = int(prior.watermark.rsplit(":", 1)[1]) if prior is not None and held else 0
