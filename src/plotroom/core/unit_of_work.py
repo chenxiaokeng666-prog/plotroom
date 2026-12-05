@@ -82,6 +82,10 @@ def new_event_id() -> str:
     return f"evt_{uuid.uuid7()}"
 
 
+class EventExpired(Exception):
+    """The evidence for an event expired before the event was recorded."""
+
+
 class UnitOfWork:
     """One input's transaction, its role and the services its work may use.
 
@@ -571,12 +575,15 @@ class UnitOfWork:
             seq = await self.allocate_seq()
             await self.save_item(replace(item, state="closed", closed_seq=seq, seq=seq))
 
-    async def append(self, event: NewEvent) -> AppendResult:
+    async def append(
+        self, event: NewEvent, *, current_at: Callable[[datetime], bool] | None = None
+    ) -> AppendResult:
         """Validate, deduplicate, number and store ``event``.
 
         A duplicate of ``(source, kind, upstream_id)`` returns the stored event with
         ``created=False`` and touches nothing: no ``seq`` is consumed. The identity is checked
         first, the duplicate lookup next, and the declared fields only for a new event.
+        A new event whose evidence fails ``current_at`` at its observation time is not inserted.
         """
         registered = self._events.validate_identity(self._append_role, event)
         existing = await self._tx.find_event(event.source, event.kind, event.upstream_id)
@@ -586,16 +593,21 @@ class UnitOfWork:
         # this input awaits the store.
         fields = copy.deepcopy(event.fields)
         validate_fields(registered.fields, fields, event.kind)
+        seq = await self._tx.allocate_seq()
+        event_id = self._id_factory()
+        observed_at = self._clock.now()
+        if current_at is not None and not current_at(observed_at):
+            raise EventExpired
         stored = Event(
-            seq=await self._tx.allocate_seq(),
-            id=self._id_factory(),
+            seq=seq,
+            id=event_id,
             source=event.source,
             kind=event.kind,
             upstream_id=event.upstream_id,
             lane_id=event.lane_id,
             fields=fields,
             body=event.body,
-            observed_at=format_time(self._clock.now()),
+            observed_at=format_time(observed_at),
         )
         await self._tx.insert_event(stored)
         if event.kind == "core.tick":

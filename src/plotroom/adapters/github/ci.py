@@ -25,8 +25,11 @@ from plotroom.adapters.github.read import (
     rows,
     string,
 )
+from plotroom.core.events import format_time
 from plotroom.core.github_projection import (
     MAIN_CI_WINDOW,
+    TIP_FIRST_SEEN,
+    TIP_HAS_RUN,
     TIP_UNFINISHED,
     GitHubRecord,
     GitHubResource,
@@ -39,6 +42,7 @@ from plotroom.core.merge_flakes import (
     prior_check_failures,
     same_head_recovery,
 )
+from plotroom.ports.clock import Clock
 
 log = logging.getLogger(__name__)
 
@@ -592,8 +596,12 @@ async def fetch_main(
     token: str,
     image_jobs: tuple[str, ...],
     previous: GitHubResource | None,
+    *,
+    tip_clock: Clock | None = None,
+    previous_ci: GitHubResource | None = None,
 ) -> GitHubResource:
     branch, sha = await fetch_default_branch_head(api, client, token)
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     old = (
         {row.key: row for row in previous.records}
         if previous and previous.attributes.get("branch") == branch
@@ -656,7 +664,12 @@ async def fetch_main(
         )
         for run in merged[:100]
     )
-    return GitHubResource(projected, attributes={"branch": branch, "head_sha": sha})
+    attributes: Row = {"branch": branch, "head_sha": sha}
+    if tip_seen_at is not None:
+        attributes[TIP_FIRST_SEEN] = _tip_first_seen(
+            branch, sha, tip_seen_at, previous, previous_ci
+        )
+    return GitHubResource(projected, attributes=attributes)
 
 
 def _without_preceding(run: GitHubRecord) -> GitHubRecord:
@@ -709,6 +722,20 @@ async def fetch_default_branch_head(
     return branch, string(obj(branch_tip["commit"])["sha"])
 
 
+def _tip_first_seen(branch: str, sha: str, observed_at: str, *prior: GitHubResource | None) -> str:
+    """Use the latest tip change known to either reader, including during a failed lookup."""
+    latest_at = ""
+    latest_tip = None
+    for resource in prior:
+        if resource is None:
+            continue
+        seen = resource.attributes.get(TIP_FIRST_SEEN)
+        if isinstance(seen, str) and seen >= latest_at:
+            latest_at = seen
+            latest_tip = (resource.attributes.get("branch"), resource.attributes.get("head_sha"))
+    return latest_at if latest_tip == (branch, sha) else observed_at
+
+
 async def fetch_main_ci(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
@@ -717,20 +744,23 @@ async def fetch_main_ci(
     previous: GitHubResource | None,
     main: GitHubResource | None,
     *,
-    name_unfinished_tip: bool = False,
+    tip_clock: Clock | None = None,
 ) -> GitHubResource:
     """The configured workflow's completed history on the default branch.
 
-    ``name_unfinished_tip`` also names the runs of the tip still queued or running, for a gate
-    that waits for them: one more request.
+    A gate that waits for the tip supplies ``tip_clock``. The CI read's age starts before it
+    contacts GitHub. The grace period starts when the SHA is known. One more request establishes
+    whether the tip has a run and names any unfinished runs.
     """
+    read_at = format_time(tip_clock.now()) if tip_clock is not None else ""
     branch, sha = (
         (main.attributes["branch"], main.attributes["head_sha"])
-        if main is not None
+        if main is not None and main.complete
         else await fetch_default_branch_head(api, client, token)
     )
     if not branch or not sha:
         raise ValueError("GitHub returned an invalid default branch")
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     repository = api.repository.lower()
     old = (
         {row.key: row for row in previous.records}
@@ -824,28 +854,34 @@ async def fetch_main_ci(
         if len(records) == MAIN_CI_WINDOW:
             break
     attributes: Row = {"branch": branch, "head_sha": sha, "workflow": workflow}
-    if name_unfinished_tip:
-        attributes[TIP_UNFINISHED] = await _unfinished_tip_runs(
-            api, client, token, workflow, branch, sha
+    if tip_seen_at is not None:
+        has_run, unfinished = await _tip_runs(api, client, token, workflow, branch, sha)
+        attributes.update(
+            {
+                TIP_HAS_RUN: has_run,
+                TIP_UNFINISHED: unfinished,
+                TIP_FIRST_SEEN: _tip_first_seen(branch, sha, tip_seen_at, previous, main),
+            }
         )
-    return GitHubResource(tuple(records.values()), attributes=attributes)
+    return GitHubResource(tuple(records.values()), attributes=attributes, as_of=read_at)
 
 
-async def _unfinished_tip_runs(
+async def _tip_runs(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
     token: str,
     workflow: str,
     branch: str,
     sha: str,
-) -> list[int]:
-    """The configured workflow's runs of the tip that are queued or running.
+) -> tuple[bool, list[int]]:
+    """Whether the tip has a run of this workflow and which runs are unfinished.
 
     Asked for by the tip's commit: the history above ends at the newest success, and a run of the
     tip can be listed behind runs of other commits, as when the branch returns to a built commit.
-    A run whose origin cannot be established counts.
+    An unfinished run whose origin cannot be established also holds the gate.
     """
-    found: list[int] = []
+    has_run = False
+    unfinished: list[int] = []
     async for row in api.pages(
         client,
         token,
@@ -856,12 +892,13 @@ async def _unfinished_tip_runs(
     ):
         if string(row["head_sha"]) != sha:
             raise ValueError("GitHub returned a run for a different head")
-        if (
-            string(row["status"]) != "completed"
-            and _main_run_attribution(row, api.repository.lower(), branch) is not False
-        ):
-            found.append(number(row["id"]))
-    return found
+        attribution = _main_run_attribution(row, api.repository.lower(), branch)
+        if attribution is False:
+            continue
+        if string(row["status"]) != "completed":
+            unfinished.append(number(row["id"]))
+        has_run = has_run or attribution is True
+    return has_run, unfinished
 
 
 def _main_run_attribution(row: Row, repository: str, branch: str) -> bool | None:

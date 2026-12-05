@@ -118,6 +118,7 @@ controller_merges = false
 authorized_label_logins = ["maintainer"]
 # required_checks = ["test", "Merge gate"]
 # wait_for_main_tip = true
+# main_tip_grace_seconds = 90
 ```
 
 `min_checks` has no default. An ignored check still holds the gate while
@@ -150,16 +151,22 @@ cancels those routinely.
 A tip with no completed run yet leaves the older verdict in place, so the failed jobs of a
 canceled run stop counting once a newer commit is the tip.
 
-So by default, while the tip's run is queued or running, an older commit's success reads green.
-With `wait_for_main_tip = true`, `merge_gate` refuses instead, with `main_tip_unfinished` and the
-run, while a run of `ci_workflow` for the tip (a first attempt or a rerun) is unfinished. The
-tip's runs are asked for by its commit, one more request a poll. This is
-asked last, of a PR that nothing else refuses, so it hides no other reason. It is
-off by default because a repository that merges often has an unfinished tip run much of the time.
-A tip with no run at all is not waited for: it may be a commit CI never runs on. Only the gate
-waits; the `main_red` and `main_unverified` items judge completed runs as before, and the wait
-opens no `merge_refusal` item. A red main still reads as red, so the fix label
-still works.
+By default an older commit's success reads green while the tip's run is queued or running.
+With `wait_for_main_tip = true`, `merge_gate` refuses with `main_tip_unfinished` and names the
+unfinished first attempt or rerun of `ci_workflow`. Plotroom uses the tip's commit to look up
+its runs, adding one request per poll.
+
+In a trial on a private consumer repository, GitHub took 25 to 77 seconds to dispatch CI
+after a merge. From the time Plotroom first observes a new tip, it allows
+`main_tip_grace_seconds` for dispatch (a positive integer that defaults to 90). During
+that grace period, an otherwise mergeable PR gets
+`main_tip_unfinished` if the configured workflow has no run for the tip. If a read after the
+grace period still finds no run, the gate falls back to the completed-run verdict.
+A main CI read older than the grace period cannot support a `MERGE` verdict.
+
+The gate applies this wait after the other rules and opens no `merge_refusal` item for it.
+The `main_red` and `main_unverified` items continue to judge completed runs. The fix label
+still waives a red verdict and the wait for a run that is already in progress.
 
 An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label

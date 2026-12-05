@@ -23,6 +23,8 @@ from plotroom.core.github_projection import (
     MAIN_CI_WINDOW,
     PULL_TEXT,
     THREADS,
+    TIP_FIRST_SEEN,
+    TIP_HAS_RUN,
     TIP_UNFINISHED,
     GitHubRecord,
     GitHubResource,
@@ -71,6 +73,7 @@ FRESHNESS_INTERVALS = 2  # the gate's evidence window, in polling periods
 RECONCILE_EVERY = 60  # polling cycles between full pull request list walks
 POLL_CYCLE = "poll_cycle"  # the resource the poller records its measured cycle in
 MAX_WINDOW = timedelta(minutes=15)  # the longest evidence window a slow cycle can earn
+DEFAULT_MAIN_TIP_GRACE_SECONDS = 90
 
 
 @dataclass(frozen=True)
@@ -88,8 +91,9 @@ class GatePolicy:
     kodus_review: KodusReviewPolicy | None = None
     # The checks a merge made outside the gate is judged by; empty means every one not ignored.
     required_checks: tuple[str, ...] = ()
-    # Refuse while a run of the CI workflow for the default branch's tip is queued or running.
+    # Wait for the configured workflow to dispatch and finish for the default branch's tip.
     wait_for_main_tip: bool = False
+    main_tip_grace: timedelta = timedelta(seconds=DEFAULT_MAIN_TIP_GRACE_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -682,26 +686,45 @@ def _rule_main(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> Gat
 
 
 MAIN_TIP_UNFINISHED = "main_tip_unfinished"
+MAIN_CI_READ_EXPIRED = GateReason(
+    MAIN_TIP_UNFINISHED, "the main CI read is older than the tip grace period"
+)
 
 
 def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
-    """With ``wait_for_main_tip``, a green from completed runs waits for the tip's own.
+    """Require current evidence of CI dispatch and wait for an unfinished run of a green tip.
 
     Asked only of a pull request nothing else refuses, so that it hides no other reason. Only the
     gate waits: the red-main item and the other readers of the verdict keep judging completed
     runs.
     """
-    if not policy.wait_for_main_tip or snapshot.main_ci is None:
+    ci = snapshot.main_ci
+    if not policy.wait_for_main_tip or ci is None:
         return None
-    runs = snapshot.main_ci.attributes.get(TIP_UNFINISHED)
-    if runs == []:
+    grace = policy.main_tip_grace
+    read_at = observation_time(ci.as_of)
+    if read_at is None or not timedelta() <= now - read_at <= grace:
+        return MAIN_CI_READ_EXPIRED
+    runs = ci.attributes.get(TIP_UNFINISHED)
+    has_run = ci.attributes.get(TIP_HAS_RUN)
+    if runs == [] and has_run is True:
         return None
     verdict = determine_main_verdict(snapshot, policy, now)
-    if verdict.kind != "green":
-        return None  # a red main waived by the fix label does not wait for itself
     tip = f"{verdict.branch}'s tip {(verdict.head_sha or '')[:8]}"
     if runs is None:  # evidence read before the setting was on
         return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has not been asked for unfinished CI runs")
+    if runs == []:
+        seen = ci.attributes.get(TIP_FIRST_SEEN)
+        first_seen = observation_time(seen) if isinstance(seen, str) else None
+        if first_seen is None or has_run is not False:
+            return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has not been checked for a CI run")
+        if now - first_seen < grace:
+            return GateReason(MAIN_TIP_UNFINISHED, f"no CI run has started for {tip} yet")
+        if read_at - first_seen < grace:
+            return GateReason(MAIN_TIP_UNFINISHED, f"{tip} needs a CI read after the grace period")
+        return None
+    if verdict.kind != "green":
+        return None  # a red main waived by the fix label need not wait for an unfinished run
     named = ", ".join(str(run) for run in cast("list[int]", runs))
     return GateReason(MAIN_TIP_UNFINISHED, f"{tip} has an unfinished CI run: {named}")
 
