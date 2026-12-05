@@ -327,8 +327,9 @@ async def test_prs_and_the_merge_gate_stay_closed_to_every_worker(tmp_path: Path
         await store.close()
 
 
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
 async def test_the_poller_keeps_the_failing_job_of_an_owned_pull_request_and_the_worker_reads_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conclusion: str
 ) -> None:
     ledger, store = await build(tmp_path)
     try:
@@ -336,7 +337,13 @@ async def test_the_poller_keeps_the_failing_job_of_an_owned_pull_request_and_the
             ledger,
             lanes=(lane("l1", "w", "feature/w"), lane("l2", "v", "feature/v")),
             pulls=(pull(5, "feature/w"),),
-            checks={HEAD: CHECKS_AT_HEAD},
+            checks={
+                HEAD: (
+                    CHECKS_AT_HEAD[0],
+                    check(12, "check python 3.15", conclusion, run=501),
+                    *CHECKS_AT_HEAD[2:],
+                )
+            },
         )
         seen: list[int] = []
         assert await refused(ledger.read_job_log("worker:w", 12)) == "not_found"
