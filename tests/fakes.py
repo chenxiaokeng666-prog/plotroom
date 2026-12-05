@@ -231,6 +231,15 @@ class _MemoryTransaction:
             for ref in lane.work_items
         }
 
+    async def work_item_holders(self) -> dict[str, list[str]]:
+        self._live()
+        holders: dict[str, list[str]] = {}
+        for lane in sorted(self.lanes.values(), key=lambda lane: lane.id):
+            if lane.state != "archived":
+                for ref in lane.work_items:
+                    holders.setdefault(ref, []).append(lane.id)
+        return holders
+
     async def find_lane(self, lane_id: str) -> Lane | None:
         self._live()
         return self.lanes.get(lane_id)

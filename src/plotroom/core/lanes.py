@@ -245,13 +245,37 @@ async def start_lane(
                 f"worker already has a lane for that branch: {keys[1]!r} and {keys[0]!r} of lane "
                 f"{held.id!r} can match the same branch",
             )
-    if work_items and not set(work_items).isdisjoint(await uow.claimed_work_items()):
-        raise LedgerError("conflict", "one or more work items are already assigned")
+    if work_items and (held := await _held_items(uow, work_items)):
+        raise LedgerError(
+            "conflict",
+            f"work items are already assigned: {', '.join(held)}; a lane releases its items when "
+            "it is archived, or when its PR has merged and its checklist has no open steps (a "
+            "lane with no checklist keeps them until it is archived)",
+        )
     await uow.save_lane(lane)
     uow.pull_overlaps_changed()
     if refresh_idle:
         await refresh_idle_workers(uow, workers)
     return lane.render()
+
+
+async def lane_finished(uow: UnitOfWork, lane_id: str) -> bool:
+    """Whether the lane's work is done: its PR merged (its checklist is active) and no step of
+    its checklist is open. Such a lane no longer holds its work items for a new lane."""
+    checklist = await uow.find_checklist(lane_id)
+    return checklist is not None and checklist.state == "active" and not checklist.open_steps()
+
+
+async def _held_items(uow: UnitOfWork, work_items: list[str]) -> list[str]:
+    """Each asked item a lane that is not finished holds, with that lane, as ``'item' (lane
+    'id')``."""
+    holders = await uow.work_item_holders()
+    return [
+        f"{item!r} (lane {lane!r})"
+        for item in dict.fromkeys(work_items)
+        for lane in dict.fromkeys(holders.get(item, ()))
+        if not await lane_finished(uow, lane)
+    ]
 
 
 async def _current(uow: UnitOfWork, lane_id: str) -> Lane:

@@ -334,6 +334,9 @@ class SqliteTransaction:
     async def claimed_work_items(self) -> set[str]:
         return await work_items_sql.claimed_work_items(self._live())
 
+    async def work_item_holders(self) -> dict[str, list[str]]:
+        return await work_items_sql.work_item_holders(self._live())
+
     async def find_lane(self, lane_id: str) -> Lane | None:
         return await lanes_sql.find_lane(self._live(), lane_id)
 

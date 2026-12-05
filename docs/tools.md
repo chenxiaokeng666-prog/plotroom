@@ -4,7 +4,12 @@ The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
 with `lane_start`. A worker may hold several lanes when no branch could match two of them, and
-`lane_archive` ends one. When its worker is shared or holds several lanes, a session acts only on
+`lane_archive` ends one. A lane holds its work items until it is archived, or until it is finished:
+its PR has merged and its checklist (even an empty one) has no open steps. A finished lane's items
+can go to a new lane, while the finished lane stays on the board, with its archive proposal, until
+it is archived; until then the `idle_worker` item still counts them as assigned. A lane whose PR
+merged without a checklist keeps its items until it is archived. `lane_start` asking for an item a
+lane still holds is refused, and the refusal names each such item and the lane holding it. When its worker is shared or holds several lanes, a session acts only on
 the lane its git branch binds it to
 ([one worker token for many lane sessions](running.md#share-one-worker-token-between-lane-sessions)).
 Workers `claim` the paths they plan to change, with a reason. Overlapping
