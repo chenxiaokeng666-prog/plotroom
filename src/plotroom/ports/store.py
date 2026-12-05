@@ -245,6 +245,16 @@ class Store(Protocol):
         """Merged PRs held only for an open JUnit read of their head, least recently read first."""
         ...
 
+    async def github_unread_junit_heads(
+        self, repository: str, targeted: Collection[str]
+    ) -> tuple[str, ...]:
+        """Heads whose stored checks have open JUnit lookups and that no pull request reads
+        again: none at them is open or lacks the done stamp of its detail read, and they are not
+        among the heads the poll ``targeted``. Heads a visit left waiting come first, then those
+        never visited, then those visited longest ago.
+        """
+        ...
+
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
     ) -> tuple[PullRequest, ...]: ...

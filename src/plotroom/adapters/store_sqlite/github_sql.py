@@ -22,6 +22,9 @@ from plotroom.core.github import (
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     TERMINAL_PULL_DETAIL_BUDGET,
+    UNREAD_HEAD_NEXT,
+    UNREAD_HEAD_PREFIX,
+    UNREAD_JUNIT_HEAD_BUDGET,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
@@ -363,6 +366,32 @@ HELD_JUNIT_TARGETS = text(
     """
     + _DETAIL_ORDER
 )
+# Heads with open JUnit lookups that no pull request reads again: no PR at them is open or lacks
+# the done stamp of its detail read, and the poll did not target them (``:heads``). The terms on
+# ``resource`` and ``records`` repeat the partial index's, which holds only rows with open lookups.
+# Heads a visit left waiting come first, then those never visited, then those visited longest ago.
+UNREAD_JUNIT_HEADS = text("""
+    SELECT res.scope FROM github_resources AS res INDEXED BY github_checks_open_junit
+    LEFT JOIN github_fetch_cursors AS visit
+      ON visit.repository = res.repository AND visit.resource = :unread_prefix || res.scope
+    WHERE res.repository = :repository AND res.resource = 'checks' AND (
+        instr(res.records, '"junit_state": "deferred"') > 0
+        OR instr(res.records, '"junit_state": "retry_deferred"') > 0
+        OR instr(res.records, '"junit_state": "pending"') > 0
+        OR instr(res.records, '"junit_state": "unavailable"') > 0
+      )
+      AND res.scope NOT IN (SELECT value FROM json_each(:heads))
+      AND res.scope NOT IN (
+        SELECT pr.head_sha FROM github_pull_requests AS pr
+        LEFT JOIN github_fetch_cursors AS detail
+          ON detail.repository = pr.repository AND detail.resource = :prefix || pr.number
+        WHERE pr.repository = :repository
+          AND (pr.state = 'open' OR detail.watermark IS NULL
+               OR detail.watermark != (pr.updated_at || ':' || pr.version))
+      )
+    ORDER BY COALESCE(visit.watermark = :next, 0) DESC, COALESCE(visit.as_of, ''), res.scope
+    LIMIT :limit
+""")
 DETAIL_CAPACITY_EXCEEDED = text("""
     SELECT 1 FROM github_pull_requests
     WHERE repository = :repository AND state = 'open' AND complete
@@ -546,6 +575,23 @@ async def github_held_pull_targets(
         },
     )
     return tuple(pull_from_row(row) for row in rows)
+
+
+async def github_unread_junit_heads(
+    connection: AsyncConnection, repository: str, targeted: Collection[str]
+) -> tuple[str, ...]:
+    rows = await connection.execute(
+        UNREAD_JUNIT_HEADS,
+        {
+            "repository": repository,
+            "prefix": PULL_DETAIL_ATTEMPT_PREFIX,
+            "unread_prefix": UNREAD_HEAD_PREFIX,
+            "next": UNREAD_HEAD_NEXT,
+            "heads": json.dumps(sorted(targeted)),
+            "limit": UNREAD_JUNIT_HEAD_BUDGET,
+        },
+    )
+    return tuple(row.scope for row in rows)
 
 
 async def github_pending_merge_shas(

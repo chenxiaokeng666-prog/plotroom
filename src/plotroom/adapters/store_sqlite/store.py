@@ -612,6 +612,12 @@ class SqliteStore:
         async with self._engine.connect() as connection:
             return await github_sql.github_held_pull_targets(connection, repository)
 
+    async def github_unread_junit_heads(
+        self, repository: str, targeted: Collection[str]
+    ) -> tuple[str, ...]:
+        async with self._engine.connect() as connection:
+            return await github_sql.github_unread_junit_heads(connection, repository, targeted)
+
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
     ) -> tuple[PullRequest, ...]:

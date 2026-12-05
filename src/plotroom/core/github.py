@@ -43,6 +43,13 @@ ACTIVE_PULL_DETAIL_BUDGET = 17
 TERMINAL_PULL_DETAIL_BUDGET = 2
 # Merged PRs held for JUnit reads, selected a poll; they are read only while their lookups last.
 HELD_JUNIT_PULL_BUDGET = 16
+# Heads no pull request reads again that still have open JUnit lookups: how many a poll reads, and
+# the attempts a head gets before its open checks are closed. A head's fetch cursor holds the
+# attempts it has spent as ``generation - 1``, since a generation is at least 1.
+UNREAD_JUNIT_HEAD_BUDGET = 4
+MAX_UNREAD_HEAD_ATTEMPTS = 3
+UNREAD_HEAD_PREFIX = "unread_head/"
+UNREAD_HEAD_NEXT = "next"  # the mark of a head a visit left waiting and unspent: read it first
 MERGE_SHA_ATTEMPT_PREFIX = "pull_merge_sha/"
 MERGE_SHA_EXHAUSTED = "exhausted:"
 MAX_MERGE_SHA_ATTEMPTS = 5

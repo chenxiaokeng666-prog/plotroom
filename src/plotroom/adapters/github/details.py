@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -59,9 +59,12 @@ from plotroom.core.github import (
     JUNIT_RELEASED,
     JUNIT_WAIT,
     JUNIT_WAIT_ENDED,
+    MAX_UNREAD_HEAD_ATTEMPTS,
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     REVIEW_WAIT,
+    UNREAD_HEAD_NEXT,
+    UNREAD_HEAD_PREFIX,
     FetchCursor,
     FetchRetry,
     ObservedPull,
@@ -128,7 +131,8 @@ from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
 MAX_JUNIT_WAITS = 30
-MAX_HELD_REQUESTS = 100  # a held pass starts no further head once it has made this many requests
+# A held pass, and the sweep of unread heads, start no further head once they made this many.
+MAX_HELD_REQUESTS = 100
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
 MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
@@ -232,6 +236,101 @@ def _awaits_lookup(checks: GitHubResource) -> bool:
 
 
 UNREAD_CAUSE = "not read: the merged PR left the poll after {passes} passes with this read open"
+UNREAD_HEAD_CAUSE = "not read again: no pull request reads this head any longer"
+# What makes a later read of a check wait or count its earlier tries.
+_JUNIT_WAITING_KEYS = (
+    "junit_deferred_polls",
+    "junit_miss_remaining",
+    "junit_unavailable_remaining",
+)
+
+
+def _end_open_reads(checks: GitHubResource, cause: str, *, final: bool) -> GitHubResource:
+    """The head's checks with every open JUnit read, of the listed checks and of the failures
+    kept from earlier reads, given ``unreadable`` with ``cause``.
+
+    A ``final`` state is kept across later reads. One that is not leaves nothing to wait out, so
+    a later read of the head looks the report up afresh.
+    """
+
+    def closed(details: dict[str, Any]) -> dict[str, Any]:
+        if details.get("junit_state") not in JUNIT_OPEN_STATES:
+            return details
+        ended = {**details, "junit_state": "unreadable", "junit_failure": cause}
+        if final:
+            ended["junit_final"] = cause
+        else:
+            for key in _JUNIT_WAITING_KEYS:
+                ended.pop(key, None)
+        return ended
+
+    history: dict[str, Any] = checks.attributes.get("prior_failures", {})
+    attributes = dict(checks.attributes)
+    if history:
+        attributes["prior_failures"] = {
+            key: {**row, "details": closed(row["details"])} for key, row in history.items()
+        }
+    records = tuple(replace(row, details=closed(row.details)) for row in checks.records)
+    return replace(checks, records=records, attributes=attributes)
+
+
+def _open_reads(checks: GitHubResource) -> list[str]:
+    """The listed checks whose JUnit read is open."""
+    return [
+        row.key for row in checks.records if row.details.get("junit_state") in JUNIT_OPEN_STATES
+    ]
+
+
+def _open_passes(checks: GitHubResource | None) -> set[int]:
+    """The passed checks whose stored JUnit read is open."""
+    if checks is None:
+        return set()
+    return {
+        row.fields["id"]
+        for row in checks.records
+        if row.fields.get("conclusion") == "success"
+        and row.details.get("junit_state") in JUNIT_OPEN_STATES
+    }
+
+
+def _reads_its_head(pull: PullRequest, mark: FetchCursor | None) -> bool:
+    """Whether a poll will read this PR's head again: it is open, or its detail read is not
+    marked done (held, released, waiting, failed or not yet made)."""
+    return (
+        pull.state == "open"
+        or mark is None
+        or mark.watermark != f"{pull.updated_at}:{pull.version}"
+    )
+
+
+async def _record_unread_visit(
+    uow: UnitOfWork, repository: str, sha: str, *, waiting: bool, spent: bool, now: str
+) -> int | None:
+    """Record the sweep's visit to an unread head, and close the head when it is done with.
+
+    ``waiting`` says the visit failed or left a check waiting for a lookup, and ``spent`` that
+    this costs one of the head's attempts. A head that waits and spent nothing is marked to be
+    read first. A head with nothing waiting, or its last attempt spent, is closed unless a PR
+    reads it again: return the checks closed, or None when it stays.
+    """
+    scope = f"{UNREAD_HEAD_PREFIX}{sha}"
+    prior = await uow.fetch_cursor(repository, scope)
+    used = (prior.generation - 1 if prior is not None else 0) + int(spent)
+    if waiting and used < MAX_UNREAD_HEAD_ATTEMPTS:
+        mark = "" if spent else UNREAD_HEAD_NEXT
+        await uow.save_fetch_cursor(repository, scope, FetchCursor(mark, now, used + 1))
+        return None
+    for pull in await uow.pulls_at_heads(repository, (sha,)):
+        mark = await uow.fetch_cursor(repository, f"{PULL_DETAIL_ATTEMPT_PREFIX}{pull.number}")
+        if _reads_its_head(pull, mark):
+            return None
+    checks = await uow.github_resource(repository, CHECKS, sha)
+    assert checks is not None  # the head was selected by its stored checks
+    ended = _end_open_reads(checks, UNREAD_HEAD_CAUSE, final=False)
+    if ended != checks:
+        await uow.save_github_resource(repository, CHECKS, sha, ended)
+    await uow.save_fetch_cursor(repository, scope, FetchCursor("", now, 1))  # attempts start over
+    return len(_open_reads(checks))
 
 
 async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResource) -> None:
@@ -241,7 +340,6 @@ async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResour
     A head that another PR still reads, open or merged and within its own passes, is left as
     it is: that PR's poll goes on reading it.
     """
-    cause = UNREAD_CAUSE.format(passes=MAX_JUNIT_WAITS)
     sharing: list[PullRequest] = []
     for other in await uow.pulls_at_heads(pull.repository, (pull.head_sha,)):
         if other.number == pull.number:
@@ -254,19 +352,7 @@ async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResour
         ):
             sharing.append(other)
 
-    def closed(details: dict[str, Any]) -> dict[str, Any]:
-        if details.get("junit_state") not in JUNIT_OPEN_STATES:
-            return details
-        return {
-            **details,
-            "junit_state": "unreadable",
-            "junit_final": cause,
-            "junit_failure": cause,
-        }
-
-    unread = [
-        row.key for row in checks.records if row.details.get("junit_state") in JUNIT_OPEN_STATES
-    ]
+    unread = _open_reads(checks)
     log.warning(
         "Merged PR #%d left the poll after %d passes with %d checks unread on head %s%s",
         pull.number,
@@ -278,18 +364,9 @@ async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResour
     )
     if sharing:
         return
-    history: dict[str, Any] = checks.attributes.get("prior_failures", {})
-    attributes = dict(checks.attributes)
-    if history:
-        attributes["prior_failures"] = {
-            key: {**row, "details": closed(row["details"])} for key, row in history.items()
-        }
-    records = tuple(replace(row, details=closed(row.details)) for row in checks.records)
+    cause = UNREAD_CAUSE.format(passes=MAX_JUNIT_WAITS)
     await uow.save_github_resource(
-        pull.repository,
-        CHECKS,
-        pull.head_sha,
-        replace(checks, records=records, attributes=attributes),
+        pull.repository, CHECKS, pull.head_sha, _end_open_reads(checks, cause, final=True)
     )
 
 
@@ -995,8 +1072,19 @@ class GitHubDetailPoller:
                 pulls = tuple(pull for pull in pulls if str(pull.number) in live)
             await self._poll_kodus_reviews(client, token, pulls)
         if live is None:
-            # Last, as the work no verdict waits for: merged PRs held for an open JUnit read.
+            # Last, as the work no verdict waits for: merged PRs held for an open JUnit read, then
+            # heads no PR reads again.
             await self._drain_held_merges(client, token, read, recorded, recoveries)
+            # Without main's reads, a head of main's could look unread. Every head they list is
+            # left to them, whatever its run's status: a run that completes is read again.
+            if main is not None and (self.ci_workflow is None or main_ci is not None):
+                listed = {
+                    run.fields["head_sha"]
+                    for resource in (main, main_ci)
+                    if resource is not None
+                    for run in resource.records
+                }
+                await self._sweep_unread_heads(client, token, listed | targets.keys())
 
     async def _drain_held_merges(
         self,
@@ -1089,6 +1177,90 @@ class GitHubDetailPoller:
                 "waiting": waiting,
                 "cut_off": junit_budget.cut_off,
                 "deferred": junit_budget.deferred,
+            },
+        )
+
+    async def _sweep_unread_heads(
+        self, client: httpx.AsyncClient, token: str, targeted: Collection[str]
+    ) -> None:
+        """End the JUnit lookups of heads no pull request reads again, on a budget of their own.
+
+        Up to ``UNREAD_JUNIT_HEAD_BUDGET`` heads with open lookups are selected, none of them
+        ``targeted`` by this poll or listed by its reads of the default branch. Each is read once
+        more, with no JUnit cooldown and with its passed checks whose lookup is open looked up as
+        recoveries, so the usual rules judge what its reports say. A read that leaves no check
+        waiting for a lookup closes the head: whatever is still open gets ``unreadable``. A read
+        that fails, or the sweep's first read when it leaves a check waiting, spends one of
+        ``MAX_UNREAD_HEAD_ATTEMPTS``, the last of which closes the head too; a later read that
+        leaves one waiting had only part of the budget, spends nothing and puts the head first in
+        line. No head is started once the budget has no lookup left or the sweep has made
+        ``MAX_HELD_REQUESTS`` requests.
+        """
+        api = self.api
+        heads = await self.ledger.github_unread_junit_heads(api.repository, targeted)
+        if not heads:
+            return
+        junit_budget = JUnitBudget()
+        budget = api.budget
+        started = api.requests
+        visited = closed = unread = 0
+        for sha in heads:
+            if (
+                junit_budget.exhausted
+                or api.requests - started >= MAX_HELD_REQUESTS
+                or (budget is not None and budget.holding())
+            ):
+                break
+            first = visited == 0
+            visited += 1
+            result = await self._refresh(
+                CHECKS,
+                sha,
+                lambda previous, sha=sha: fetch_checks(
+                    api,
+                    client,
+                    token,
+                    sha,
+                    previous,
+                    recovery_check_ids=_open_passes(previous),
+                    junit_budget=junit_budget,
+                    kodus_review=self.ledger.merge_gate_policy.kodus_review,
+                    junit_cache=self._junit_cache,
+                    now=self.clock.now(),
+                    junit_cooldowns=False,
+                ),
+            )
+            waiting = result is None or _awaits_lookup(result)
+            ended = await self.ledger.run(
+                "system",
+                partial(
+                    _record_unread_visit,
+                    repository=api.repository,
+                    sha=sha,
+                    waiting=waiting,
+                    spent=waiting and (result is None or first),
+                    now=format_time(self.clock.now()),
+                ),
+            )
+            if ended is not None:
+                closed += 1
+                unread += ended
+        # One line a poll while heads are selected, however many there are.
+        left = len(heads) - closed
+        log.info(
+            "Unread heads with open JUnit lookups this poll: %d selected, %d read, %d closed "
+            "(%d checks unread), %d left for a later poll",
+            len(heads),
+            visited,
+            closed,
+            unread,
+            left,
+            extra={
+                "selected": len(heads),
+                "visited": visited,
+                "closed": closed,
+                "unread_checks": unread,
+                "left": left,
             },
         )
 

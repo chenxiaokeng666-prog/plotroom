@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -1316,6 +1316,11 @@ class Ledger:
 
     async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
         return await self._store.github_held_pull_targets(repository)
+
+    async def github_unread_junit_heads(
+        self, repository: str, targeted: Collection[str]
+    ) -> tuple[str, ...]:
+        return await self._store.github_unread_junit_heads(repository, targeted)
 
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
