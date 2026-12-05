@@ -82,11 +82,42 @@ RUNS = {FIRST: 300, FAILED_MAIN: 200, MAIN_SHA: 201}
 PRIVATE_MARKER = "synthetic-raw-report-only"
 
 
-async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None:
+def _steps(*named: tuple[str, str]) -> list[dict[str, str]]:
+    return [{"name": name, "conclusion": conclusion} for name, conclusion in named]
+
+
+ROLLUP_STEP = _steps(("Check matrix results", "failure"))
+# A roll-up whose one step has any name: only GitHub's own steps around it.
+ONE_STEP = _steps(
+    ("Set up job", "success"), ("Every check passed", "failure"), ("Complete job", "success")
+)
+# A job that checks out code and runs something has a failed step of its own.
+OWN_WORK = _steps(
+    ("Set up job", "success"),
+    ("Run actions/checkout@v5", "success"),
+    ("Verify", "failure"),
+    ("Post Run actions/checkout@v5", "success"),
+    ("Complete job", "success"),
+)
+
+
+@pytest.mark.parametrize(
+    ("rollup", "rollup_steps", "candidates"),
+    [
+        ("Results", ROLLUP_STEP, [101]),
+        ("Results", ONE_STEP, [101]),  # any step name (#407)
+        ("CI checks", OWN_WORK, [101]),  # a roll-up name counts with known steps (#407)
+        ("integration", OWN_WORK, [101, 108]),  # a real failure keeps its candidate
+        ("CI checks", _steps(("Set up job", "failure")), [101, 108]),  # setup is not hidden
+    ],
+)
+async def test_existing_junit_job_lists_supply_same_head_deduplication(
+    rollup: str, rollup_steps: list[dict[str, str]], candidates: list[int]
+) -> None:
     attempts = (
         ((101, "test shard", "failure", 0, 10),),
-        ((109, "test shard", "failure", 0, 10), (108, "Results", "failure", 11, 12)),
-        ((102, "test shard", "success", 20, 30), (110, "Results", "success", 31, 32)),
+        ((109, "test shard", "failure", 0, 10), (108, rollup, "failure", 11, 12)),
+        ((102, "test shard", "success", 20, 30), (110, rollup, "success", 31, 32)),
     )
     _phase = 0
     requests: list[str] = []
@@ -104,11 +135,7 @@ async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None
             "started_at": stamp(start),
             "completed_at": stamp(end),
             "runner_id": 41,
-            "steps": (
-                [{"name": "Check matrix results", "conclusion": "failure"}]
-                if identifier == 108
-                else [{"started_at": stamp(start + 1)}]
-            ),
+            "steps": (rollup_steps if identifier == 108 else [{"started_at": stamp(start + 1)}]),
         }
         for attempt, entries in enumerate(attempts, 1)
         for identifier, name, conclusion, start, end in entries
@@ -177,7 +204,7 @@ async def test_existing_junit_job_lists_supply_same_head_deduplication() -> None
     uow.find_event.return_value = None
     uow.append.return_value = SimpleNamespace(created=False)
     await record_same_head(uow, REPO, previous)
-    assert [call.args[0].fields["check_id"] for call in uow.append.await_args_list] == [101]
+    assert [call.args[0].fields["check_id"] for call in uow.append.await_args_list] == candidates
     assert requests.count("/actions/runs") == 3
     assert sum(path.startswith("/actions/jobs/") for path in requests) == 3
     assert sum(path.endswith("/jobs") for path in requests) == 3

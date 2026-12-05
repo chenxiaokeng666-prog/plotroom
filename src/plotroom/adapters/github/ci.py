@@ -41,6 +41,7 @@ from plotroom.core.merge_flakes import (
     has_test_identity,
     is_failure,
     is_rollup_job,
+    job_checks_dependencies,
     prior_check_failures,
     same_head_recovery,
 )
@@ -246,15 +247,8 @@ def _retain_actions_jobs(junit: JUnitReader, checks: list[GitHubRecord]) -> None
                 steps = rows(job.get("steps"))
             except ValueError:
                 steps = None
-            failed_steps = [step for step in steps or [] if step.get("conclusion") == "failure"]
             runner = job.get("runner_id")
-            checks_dependencies = all(
-                isinstance(name := step.get("name"), str)
-                and name.casefold()
-                in {"check job results", "check matrix results", "check ci results"}
-                for step in failed_steps
-            )
-            dependency_check = checks_dependencies if failed_steps else None
+            dependency_check = job_checks_dependencies(steps or [])
             start = _optional_time(job.get("started_at"))
             details: Row = {
                 "run_id": run,

@@ -343,11 +343,66 @@ def _job_execution(failure: GitHubRecord, job: dict[str, Any]) -> tuple[Any, ...
     )
 
 
+ROLLUP_STEP_NAMES = frozenset({"check job results", "check matrix results", "check ci results"})
+ROLLUP_JOB_NAMES = frozenset({"ci checks", "roll-up", "rollup"})
+# Steps GitHub adds to a job around the steps the workflow declares.
+_RUNNER_STEPS = frozenset(
+    {"set up job", "complete job", "initialize containers", "stop containers"}
+)
+
+
+def _runner_steps(steps: list[dict[str, Any]]) -> list[bool]:
+    """Which steps GitHub added: its fixed ones, and an action's ``Pre X`` and ``Post X``, named
+    after the action's own step ``X`` later or earlier in the job. A step the workflow itself
+    names "Post results" is its own."""
+    folded = [
+        name.casefold() if isinstance(name := step.get("name"), str) else "" for step in steps
+    ]
+    added: list[bool] = []
+    for index, name in enumerate(folded):
+        prefix, _, rest = name.partition(" ")
+        added.append(
+            name in _RUNNER_STEPS
+            or (prefix == "post" and rest in folded[:index])
+            or (prefix == "pre" and rest in folded[index + 1 :])
+        )
+    return added
+
+
+def job_checks_dependencies(steps: Iterable[dict[str, Any]]) -> bool | None:
+    """Whether a failed Actions job's steps show it only checks the jobs it needs.
+
+    True: every failed step has a known roll-up name, or the job ran exactly one step of its
+    own, besides the steps GitHub adds, and that step failed. False: a step GitHub adds failed,
+    which a job name must not hide. None: no failed step is known, or the steps do not settle
+    it, and the job's name decides (``is_rollup_job``).
+    """
+    listed = list(steps)
+    added = _runner_steps(listed)
+    ran = [
+        (step, runner)
+        for step, runner in zip(listed, added, strict=True)
+        if step.get("conclusion") not in (None, "skipped")
+    ]
+    failed = [(step, runner) for step, runner in ran if step.get("conclusion") == "failure"]
+    if not failed:
+        return None
+    if not all(isinstance(step.get("name"), str) for step, _ in failed):
+        return None
+    if any(runner for _, runner in failed):
+        return False
+    if all(step["name"].casefold() in ROLLUP_STEP_NAMES for step, _ in failed):
+        return True
+    own = [step for step, runner in ran if not runner]
+    return True if len(failed) == 1 and own == [failed[0][0]] else None
+
+
 def is_rollup_job(check_name: str, dependency_check: bool | None) -> bool:
+    """A roll-up by its steps, or by its name when the steps do not say (see
+    ``job_checks_dependencies``). False is never a roll-up: a failed step GitHub adds, or, in a
+    row a 0.4.4 poll stored, any failed step outside the fixed roll-up step names."""
     name = check_name.rsplit(" / ", 1)[-1].casefold()
-    return dependency_check is True or (
-        dependency_check is None and name in {"ci checks", "roll-up", "rollup"}
-    )
+    return dependency_check is True or (dependency_check is None and name in ROLLUP_JOB_NAMES)
 
 
 def _is_rollup(failure: GitHubRecord, job: dict[str, Any]) -> bool:
@@ -419,7 +474,9 @@ async def record_same_head(
                 named = any(candidate.evidence is not None for candidate in candidates)
                 rank = (0 if named else 1, job["attempt"])
                 preferred[execution] = min(preferred.get(execution, rank), rank)
-            if not _is_rollup(failure, job):
+            # A roll-up with no failed predecessor cannot be left out, so its candidate opens
+            # and accounts for it: a one-step job that failed on its own is such a job.
+            if not _is_rollup(failure, job) or not job.get("preceding_failures"):
                 sources.setdefault((job["run_id"], job["attempt"]), set()).add(failure.key)
     # If attribution arrived late, keep the check ID already used for this execution.
     recorded: dict[tuple[Any, ...], int] = {}

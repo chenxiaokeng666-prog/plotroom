@@ -316,10 +316,19 @@ A failed check becomes a flake candidate, an item for the clerk, in three ways:
   later are not added to it. A candidate opened while a read is open proves nothing about main.
   When Actions carries a failed job into another attempt of the same run, matching job name,
   start, completion, and runner identify one execution even if GitHub assigns new check IDs.
-  A roll-up identified by a failed step such as `Check matrix results` opens no candidate
-  when it reports only the runner's exit status and every possible failed predecessor in the
-  same attempt has a candidate. If the failed step is unavailable, Plotroom can use a
-  recognizable job name such as `CI checks`.
+  A roll-up job opens no candidate when it reports only the runner's exit status and every
+  possible failed predecessor in the same attempt has a candidate. Plotroom recognizes a
+  roll-up by its steps: its failed step is `Check job results`, `Check matrix results` or
+  `Check CI results`, or it ran exactly one step of its own, whatever its name, and that step
+  failed. The steps GitHub adds do not count: `Set up job`, `Complete job`, container setup and
+  stop, and an action's `Pre ...` and `Post ...` steps. When the steps do not settle it, because
+  none is known or the job ran several steps of its own, a job named `CI checks`, `roll-up` or
+  `rollup` (the last part of the check name) is a roll-up, and any other job is not. So a job
+  that checks out code and runs tests or a build keeps its own candidate unless it has one of
+  those names. A failed step that GitHub adds, such as `Set up job`, is never hidden by the
+  job's name. A job of one step that starts after another failed job finished is taken for a
+  roll-up of it. There is no setting for other roll-up names: name a roll-up job `CI checks`,
+  or give it one step. Failed jobs that a 0.4.4 poll already stored keep that version's reading.
   Plotroom uses job metadata from its existing reads. When the metadata is missing or the
   aggregate cannot be identified, ordinary candidate rules apply.
 - **A PR's own head** (`pr_unchanged_test`). A failed check whose annotations name a test in a
