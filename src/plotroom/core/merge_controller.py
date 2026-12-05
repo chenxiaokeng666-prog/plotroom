@@ -1,7 +1,9 @@
 """Durable merge decisions and work items derived from a committed project view."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, replace
+from datetime import datetime
+from functools import partial
 from hashlib import sha256
 from shlex import join
 from typing import Any
@@ -13,6 +15,7 @@ from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import recorded_refusal
 from plotroom.core.lane_merge_notice import notify_lane_merged
 from plotroom.core.merge_gate import (
+    MAIN_CI_READ_EXPIRED,
     MAIN_TIP_UNFINISHED,
     GatePolicy,
     GateSnapshot,
@@ -22,6 +25,7 @@ from plotroom.core.merge_gate import (
     current_label_evidence,
     determine_main_verdict,
     evaluate_gate,
+    fresh,
     load_gate_snapshot,
 )
 from plotroom.core.merge_lane import MergeLaneIndex
@@ -34,7 +38,7 @@ from plotroom.core.outside_merge import (
     review_pending_merges,
 )
 from plotroom.core.trigger_actions import DeliveryRoute
-from plotroom.core.unit_of_work import UnitOfWork
+from plotroom.core.unit_of_work import EventExpired, UnitOfWork
 
 MERGE_VERDICT = "core.merge_verdict"
 MERGE_OBSERVED = "core.merge_observed"
@@ -156,7 +160,12 @@ async def observe_merge(
 
 
 async def log_verdict(
-    uow: UnitOfWork, pull: PullRequest, verdict: GateVerdict, lane_id: str | None
+    uow: UnitOfWork,
+    pull: PullRequest,
+    verdict: GateVerdict,
+    lane_id: str | None,
+    *,
+    current_at: Callable[[datetime], bool] | None = None,
 ) -> None:
     reasons = [asdict(reason) for reason in verdict.reasons]
     previous = await uow.latest_merge_verdict(pull.repository, pull.number)
@@ -181,7 +190,8 @@ async def log_verdict(
     revision = previous.seq if previous is not None else 0
     key = f"{pull.repository}#{pull.number}:{revision}"
     result = await uow.append(
-        NewEvent("core", MERGE_VERDICT, key, fields, f"{verdict.verdict} #{pull.number}", lane_id)
+        NewEvent("core", MERGE_VERDICT, key, fields, f"{verdict.verdict} #{pull.number}", lane_id),
+        current_at=current_at,
     )
     await uow.save_merge_verdict(pull.repository, pull.number, result.event.seq)
 
@@ -403,8 +413,21 @@ async def reconcile_merge_controller(
         else:
             await uow.clear_item(DUPLICATE_PR, subject)
 
-        verdict = evaluate_gate(snapshot, policy, now)
-        await log_verdict(uow, pull, verdict, snapshot.lane.id if snapshot.lane else None)
+        verdict = evaluate_gate(snapshot, policy, uow.now() if policy.wait_for_main_tip else now)
+        lane_id = snapshot.lane.id if snapshot.lane else None
+        current_at = None
+        if policy.wait_for_main_tip and verdict.verdict == "MERGE" and snapshot.main_ci is not None:
+            current_at = partial(fresh, snapshot.main_ci.as_of, max_age=policy.main_tip_grace)
+        try:
+            await log_verdict(uow, pull, verdict, lane_id, current_at=current_at)
+        except EventExpired:
+            verdict = replace(
+                verdict,
+                verdict="REFUSE",
+                reasons=(MAIN_CI_READ_EXPIRED,),
+                exit_class=MAIN_CI_READ_EXPIRED.exit_class,
+            )
+            await log_verdict(uow, pull, verdict, lane_id)
         if verdict.verdict == "MERGE":
             await uow.clear_item(MERGE_REFUSAL, subject)
             await _merge_item(

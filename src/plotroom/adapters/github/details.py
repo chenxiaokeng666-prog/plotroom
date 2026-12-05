@@ -364,7 +364,9 @@ class GitHubDetailPoller:
             workflow,
             snapshot.main_ci,
             None,
-            name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+            tip_observed_at=observed_at
+            if self.ledger.merge_gate_policy.wait_for_main_tip
+            else None,
         )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
@@ -695,10 +697,18 @@ class GitHubDetailPoller:
         """Refresh the resources. ``live`` limits Kodus reads (and, with ``gate_only``, every
         pull request read) to the pull requests with an open merge verdict."""
         api = self.api
+        wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
         main = await self._refresh(
             MAIN,
             "",
-            lambda previous: fetch_main(api, client, token, self.image_jobs, previous),
+            lambda previous: fetch_main(
+                api,
+                client,
+                token,
+                self.image_jobs,
+                previous,
+                tip_observed_at=format_time(self.clock.now()) if wait_for_tip else None,
+            ),
         )
         main_ci = None
         if (workflow := self.ci_workflow) is not None:
@@ -712,7 +722,7 @@ class GitHubDetailPoller:
                     workflow,
                     previous,
                     main,
-                    name_unfinished_tip=self.ledger.merge_gate_policy.wait_for_main_tip,
+                    tip_observed_at=format_time(self.clock.now()) if wait_for_tip else None,
                 ),
             )
         issues = (
@@ -1383,7 +1393,7 @@ class GitHubDetailPoller:
             if resource == LABELS and pull is not None:
                 previous_labels = await uow.github_resource(repository, LABELS, scope)
                 observed = bind_overlap_labels(result, previous_labels, pull)
-            as_of = started_at or format_time(self.clock.now())
+            as_of = started_at or observed.as_of or format_time(self.clock.now())
             await apply_resource(
                 uow,
                 repository,

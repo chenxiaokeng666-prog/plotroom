@@ -31,7 +31,7 @@ from plotroom.adapters.github.read import (
 from plotroom.app.config import Config, GitHubConfig
 from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry
-from plotroom.core.events import Event, format_time
+from plotroom.core.events import AppendResult, Event, NewEvent, format_time
 from plotroom.core.github import PULL_DETAIL_ATTEMPT_PREFIX, PullRequest
 from plotroom.core.github_projection import PULL_TEXT, GitHubResource
 from plotroom.core.kodus_review import KodusReviewPolicy
@@ -167,6 +167,7 @@ class Repository:
     main_paths: tuple[str, ...] = ("shared.py",)
     main_head: str = MAIN
     main_reads: list[str] = field(default_factory=list[str])
+    workflow_unavailable: bool = False
     statuses: dict[str, list[Row] | int] = field(default_factory=dict[str, list[Row] | int])
     review_runs: dict[str, list[Row]] = field(default_factory=dict[str, list[Row]])
     cadence_threads: dict[int, list[Row]] = field(default_factory=dict[int, list[Row]])
@@ -311,7 +312,11 @@ class Repository:
                     for index, value in enumerate(pull.checks)
                 ]
             else:
-                assert sha in {MAIN, *(run.head for run in self.runs), *self.review_runs}, sha
+                assert sha in {
+                    self.main_head,
+                    *(run.head for run in self.runs),
+                    *self.review_runs,
+                }, sha
                 checks = [run.check() for run in self.runs if run.head == sha and run.annotations]
             checks.extend(self.review_runs.get(sha, []))
             if check_name := request.url.params.get("check_name"):
@@ -324,20 +329,24 @@ class Repository:
             "/actions/runs": counted("workflow_runs", [run.row() for run in self.runs]),
             f"/actions/workflows/{WORKFLOW}/runs": counted(
                 "workflow_runs",
-                [run.row() for run in self.runs],
+                [
+                    run.row()
+                    for run in self.runs
+                    if request.url.params.get("head_sha", run.head) == run.head
+                ],
             ),
             "/pulls": [pull.row() for pull in self.pulls.values()],
             "/issues": [],
             "/issues/comments": [],
-            f"/compare/{BASE}...{MAIN}": self.comparison(BASE, BASE, *self.main_paths),
+            f"/compare/{BASE}...{self.main_head}": self.comparison(BASE, BASE, *self.main_paths),
         }
         for run in self.runs:
             rows[f"/actions/runs/{run.identifier}/attempts/1/jobs"] = counted("jobs", run.jobs())
             rows[f"/check-runs/{run.identifier + 200}/annotations"] = list(run.annotations)
-            if run.head != MAIN:
-                rows[f"/compare/{run.head}...{MAIN}"] = {
+            if run.head != self.main_head:
+                rows[f"/compare/{run.head}...{self.main_head}"] = {
                     **self.comparison(run.head, run.head, *self.main_paths),
-                    "commits": [{"sha": MAIN}],
+                    "commits": [{"sha": self.main_head}],
                     "total_commits": 1,
                 }
         for pull in self.pulls.values():
@@ -356,16 +365,18 @@ class Repository:
                         }
                         for i, (label, actor) in enumerate(pull.labels.items(), start=1)
                     ],
-                    f"/compare/{pull.head}...{MAIN}": self.comparison(pull.head, BASE),
+                    f"/compare/{pull.head}...{self.main_head}": self.comparison(pull.head, BASE),
                     f"/compare/{BASE}...{pull.head}": self.comparison(BASE, BASE, pull.path),
                 }
             )
-            if pull.unreadable == "overlap" and path == f"/compare/{pull.head}...{MAIN}":
+            if pull.unreadable == "overlap" and path == f"/compare/{pull.head}...{self.main_head}":
                 return httpx.Response(503)
             if pull.unreadable == "text" and path == f"/pulls/{pull.number}/commits":
                 return httpx.Response(503)
         if path.startswith("/actions/jobs/") and path.endswith("/logs"):
             return httpx.Response(404)  # the job logs are not part of this fixture
+        if path == f"/actions/workflows/{WORKFLOW}/runs" and self.workflow_unavailable:
+            return httpx.Response(503)
         assert path in rows, (request.method, request.url)
         return httpx.Response(200, json=rows[path])
 
@@ -428,6 +439,7 @@ async def running_daemon(
     pull_max_age: timedelta | None = None,
     clock: FixedClock | None = None,
     poll_seconds: int = 60,
+    wait_for_main_tip: bool = False,
 ) -> AsyncGenerator[tuple[Daemon, Client, Client, Client]]:
     secret = directory / "token"
     secret.write_text("fixture", encoding="utf-8")
@@ -456,6 +468,7 @@ async def running_daemon(
                     skip_label="skip-merge",
                     authorized_label_logins=("owner",),
                     kodus_review=kodus_review,
+                    wait_for_main_tip=wait_for_main_tip,
                 ),
             )
         },
@@ -836,6 +849,148 @@ async def assert_live_verdict(daemon: Daemon, pull: Pull, dry: Row) -> None:
     assert all(recorded[name] <= current[name] for name in recorded)
     assert dry["head_sha"] == pull.head
     assert dry["as_of"] is not None
+
+
+@pytest.mark.parametrize("waits", [False, True])
+async def test_controller_main_ci_dispatch_grace(
+    tmp_path: Path, repository: Repository, waits: bool
+) -> None:
+    pull = Pull(1)
+    repository.add(pull)
+    repository.runs = [Run(19, "success", OTHER, NOW)]
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(tmp_path, clock=clock, wait_for_main_tip=waits) as (
+        daemon,
+        _,
+        clerk,
+        _,
+    ):
+        await repository.refresh()
+        verdict = await call(clerk, "merge_gate", pr=1)
+        await assert_live_verdict(daemon, pull, verdict)
+        if not waits:
+            assert verdict["verdict"] == "MERGE"
+            assert await next_items(clerk, "merge_ready")
+            return
+
+        assert verdict["reasons"] == [
+            {
+                "code": "main_tip_unfinished",
+                "detail": f"no CI run has started for main's tip {MAIN[:8]} yet",
+                "exit_class": 2,
+            }
+        ]
+        assert await next_items(clerk, "merge_ready") == []
+
+        # A read just before the deadline cannot establish absence after it.
+        clock.advance(89)
+        await repository.refresh()
+        clock.advance(1)
+        await daemon.ledgers["epic4"].refresh_merge_controller()
+        assert await next_items(clerk, "merge_ready") == []
+
+        await repository.refresh()
+        verdict = await call(clerk, "merge_gate", pr=1)
+        assert verdict["verdict"] == "MERGE"
+        logged = await events(daemon, "core.merge_verdict")
+        assert logged[-1].fields["verdict"] == "MERGE"
+        assert next(
+            entry["as_of"] for entry in logged[-1].fields["inputs"] if entry["name"] == "main_ci"
+        ) == format_time(clock.now())
+        [ready] = await next_items(clerk, "merge_ready")
+        assert (await call(clerk, "merge_gate", **ready["context"]["merge_gate"]))[
+            "verdict"
+        ] == "MERGE"
+
+
+async def test_dispatch_grace_starts_when_main_is_seen_even_if_workflow_read_fails(
+    tmp_path: Path, repository: Repository
+) -> None:
+    repository.add(Pull(1))
+    repository.runs = [Run(19, "success", OTHER, NOW)]
+    repository.workflow_unavailable = True
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(tmp_path, clock=clock, wait_for_main_tip=True) as (
+        _,
+        _,
+        clerk,
+        _,
+    ):
+        await repository.refresh()
+        assert await next_items(clerk, "merge_ready") == []
+        clock.advance(91)
+        repository.workflow_unavailable = False
+        await repository.refresh()
+        assert (await call(clerk, "merge_gate", pr=1))["verdict"] == "MERGE"
+
+        # A failed workflow lookup on a different tip cannot hide a return to the old SHA.
+        clock.advance(1)
+        repository.main_head = OTHER
+        repository.workflow_unavailable = True
+        await repository.refresh()
+        clock.advance(1)
+        repository.main_head = MAIN
+        repository.workflow_unavailable = False
+        await repository.refresh()
+        verdict = await call(clerk, "merge_gate", pr=1)
+        assert (
+            verdict["reasons"][0]["detail"]
+            == f"no CI run has started for main's tip {MAIN[:8]} yet"
+        )
+        assert await next_items(clerk, "merge_ready") == []
+
+
+@pytest.mark.parametrize(
+    ("waits", "delay_in_append"), [(False, False), (True, False), (True, True)]
+)
+async def test_controller_will_not_store_merge_from_an_old_main_ci_read(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    waits: bool,
+    delay_in_append: bool,
+) -> None:
+    pull = Pull(1)
+    repository.add(pull)
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(
+        tmp_path, clock=clock, max_age=timedelta(minutes=5), wait_for_main_tip=waits
+    ) as (daemon, orch, clerk, _):
+        await call(orch, "freeze", reason="fixture deploy", request_id="freeze")
+        await repository.refresh()
+        assert await next_items(clerk, "merge_ready") == []
+
+        with monkeypatch.context() as patch:
+            if delay_in_append:
+                clock.advance(89)
+                append = UnitOfWork.append
+
+                async def delayed_append(
+                    uow: UnitOfWork, event: NewEvent, **kwargs: Any
+                ) -> AppendResult:
+                    if event.kind == "core.merge_verdict" and event.fields["verdict"] == "MERGE":
+                        clock.advance(2)
+                    return await append(uow, event, **kwargs)
+
+                patch.setattr(UnitOfWork, "append", delayed_append)
+            else:
+                clock.advance(91)
+            await call(orch, "unfreeze", request_id="unfreeze")
+        verdict = await call(clerk, "merge_gate", pr=1)
+        await assert_live_verdict(daemon, pull, verdict)
+        logged = await events(daemon, "core.merge_verdict")
+        if waits:
+            assert verdict["verdict"] == "REFUSE"
+            assert verdict["reasons"][0]["code"] == "main_tip_unfinished"
+            assert "main CI read is older" in verdict["reasons"][0]["detail"]
+            assert all(event.fields["verdict"] == "REFUSE" for event in logged)
+            assert await next_items(clerk, "merge_ready") == []
+            await repository.refresh()
+            assert await next_items(clerk, "merge_ready")
+        else:
+            assert verdict["verdict"] == "MERGE"
+            assert logged[-1].fields["verdict"] == "MERGE"
+            assert await next_items(clerk, "merge_ready")
 
 
 async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(

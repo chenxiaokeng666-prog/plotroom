@@ -1,7 +1,7 @@
 """Clerk Rule 3 over the configured workflow and current label provenance."""
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +18,17 @@ from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import ConfigError, load_config
 from plotroom.core import merge_gate
 from plotroom.core.catalog import build_catalog
-from plotroom.core.events import NewEvent
-from plotroom.core.github_projection import LABELS, MAIN, MAIN_CI, GitHubRecord, GitHubResource
+from plotroom.core.events import NewEvent, format_time
+from plotroom.core.github_projection import (
+    LABELS,
+    MAIN,
+    MAIN_CI,
+    TIP_FIRST_SEEN,
+    TIP_HAS_RUN,
+    TIP_UNFINISHED,
+    GitHubRecord,
+    GitHubResource,
+)
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot, determine_main_verdict, evaluate_gate
@@ -747,6 +756,51 @@ def test_project_workflow_and_label_settings(tmp_path: Path) -> None:
         load_config(path, {})
 
 
+def test_main_tip_grace_configuration(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    base = f'[projects.fixture.github]\nrepository = "{REPO}"\nwait_for_main_tip = true\n'
+    path.write_text(base, encoding="utf-8")
+    assert load_config(path, {}).github["fixture"].merge_gate_policy.main_tip_grace == timedelta(
+        seconds=90
+    )
+    path.write_text(base + "main_tip_grace_seconds = 105\n", encoding="utf-8")
+    assert load_config(path, {}).github["fixture"].merge_gate_policy.main_tip_grace == timedelta(
+        seconds=105
+    )
+    for invalid in ("0", "true", "1.5"):
+        path.write_text(base + f"main_tip_grace_seconds = {invalid}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="main_tip_grace_seconds must be an integer"):
+            load_config(path, {})
+
+
+async def test_tip_observation_tracks_the_sha_and_finds_completed_runs_beyond_history() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        history = [run(7, "success", OTHER_SHA), run(6, "success")]
+        head = request.url.params.get("head_sha")
+        runs = [row for row in history if head is None or row["head_sha"] == head]
+        return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
+
+    later = format_time(CHECKED_AT + timedelta(seconds=10))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        initial = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
+        )
+        same = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, initial, main(), tip_observed_at=later
+        )
+        other = replace(main(), attributes={**main().attributes, "head_sha": OTHER_SHA})
+        moved = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, same, other, tip_observed_at=later
+        )
+    assert [row.key for row in initial.records] == ["7/1"]
+    assert initial.attributes[TIP_HAS_RUN] is True
+    assert initial.attributes[TIP_UNFINISHED] == []
+    assert same.as_of == later
+    assert same.attributes[TIP_FIRST_SEEN] == NOW
+    assert moved.attributes[TIP_FIRST_SEEN] == later
+
+
 @pytest.mark.parametrize("attempt", [1, 2])
 async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attempt: int) -> None:
     pending = {**run(7, None), "status": "queued", "run_attempt": attempt}
@@ -770,7 +824,7 @@ async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attem
         assert "tip_unfinished" not in unasked.attributes
         assert asked == [None]  # without the setting, no further request
         observed = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, None, main(), name_unfinished_tip=True
+            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
         )
     assert asked[-1] == MAIN_SHA
     # The older commit's unfinished run is not the tip's.
@@ -824,7 +878,7 @@ async def test_an_unfinished_tip_run_is_found_behind_a_success(
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(API, REPO)
         observed = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, None, main(), name_unfinished_tip=True
+            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
         )
     assert observed.attributes["tip_unfinished"] == [6]
     assert [row.key for row in observed.records] == ["7/1"]
