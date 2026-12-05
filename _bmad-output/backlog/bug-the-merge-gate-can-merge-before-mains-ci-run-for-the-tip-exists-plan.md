@@ -34,6 +34,7 @@ Reuse the existing branch observation and tip-specific workflow lookup. Keep the
 - Medium, patched. Record the tip in the branch projection so a failed configured workflow lookup preserves the start of the dispatch window. The recovery test also checks that returning to an old SHA starts a new grace period.
 - Medium, patched. Check the CI age at the event timestamp and record a refusal if the read expired during the write. The controller test advances the clock between judgment and append.
 - Low, patched. Document the observed dispatch range in the merge gate configuration.
+- Patched the three Kody findings. Timestamp discovery after the branch request, share the latest tip transition across both readers, and guard readiness when the journal deduplicates a verdict.
 
 ## Verification
 
@@ -41,4 +42,4 @@ Reuse the existing branch observation and tip-specific workflow lookup. Keep the
 - Verify the tip-specific request distinguishes a completed run from no run and that configuration accepts a positive override.
 - Run `uv run pytest -n auto`, both Ruff checks, depcheck, and Pyright before pushing. Watch the required PR checks and Kody review threads.
 
-The pre-fix controller cases produced MERGE during dispatch and with an expired read. The default-off controls retained MERGE. The final verification passed all 2,988 tests, both Ruff checks, depcheck, and Pyright.
+The pre-fix controller cases produced MERGE during dispatch and with an expired read. The default-off controls retained MERGE. The final verification passed all 2,990 tests, both Ruff checks, depcheck, and Pyright.

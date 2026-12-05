@@ -179,6 +179,8 @@ async def log_verdict(
     if previous is not None:
         prior_head = previous.fields["head_sha"]
         if signature == (prior_head, previous.fields["verdict"], previous.fields["reasons"]):
+            if current_at is not None and not current_at(uow.now()):
+                raise EventExpired
             return
         if prior_head != verdict.head_sha:
             fields["supersedes_head_sha"] = prior_head

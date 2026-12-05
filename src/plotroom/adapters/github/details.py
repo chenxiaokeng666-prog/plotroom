@@ -364,9 +364,7 @@ class GitHubDetailPoller:
             workflow,
             snapshot.main_ci,
             None,
-            tip_observed_at=observed_at
-            if self.ledger.merge_gate_policy.wait_for_main_tip
-            else None,
+            tip_clock=self.clock if self.ledger.merge_gate_policy.wait_for_main_tip else None,
         )
         branch = main_ci.attributes["branch"]
         head = main_ci.attributes["head_sha"]
@@ -440,7 +438,7 @@ class GitHubDetailPoller:
                 attributes={**statuses.attributes, "checks_generation": checks.generation},
                 as_of=observed_at,
             ),
-            main_ci=replace(main_ci, as_of=observed_at),
+            main_ci=replace(main_ci, as_of=main_ci.as_of or observed_at),
             main=main,
             threads=replace(threads, as_of=observed_at),
             labels=replace(bind_overlap_labels(labels, snapshot.labels, pull), as_of=observed_at),
@@ -698,6 +696,10 @@ class GitHubDetailPoller:
         pull request read) to the pull requests with an open merge verdict."""
         api = self.api
         wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
+        tip_clock = self.clock if wait_for_tip else None
+        previous_ci = (
+            await self.ledger.github_resource(api.repository, MAIN_CI) if wait_for_tip else None
+        )
         main = await self._refresh(
             MAIN,
             "",
@@ -707,11 +709,15 @@ class GitHubDetailPoller:
                 token,
                 self.image_jobs,
                 previous,
-                tip_observed_at=format_time(self.clock.now()) if wait_for_tip else None,
+                tip_clock=tip_clock,
+                previous_ci=previous_ci,
             ),
         )
         main_ci = None
         if (workflow := self.ci_workflow) is not None:
+            ci_branch = main
+            if ci_branch is None and wait_for_tip:
+                ci_branch = await self.ledger.github_resource(api.repository, MAIN)
             main_ci = await self._refresh(
                 MAIN_CI,
                 "",
@@ -721,8 +727,8 @@ class GitHubDetailPoller:
                     token,
                     workflow,
                     previous,
-                    main,
-                    tip_observed_at=format_time(self.clock.now()) if wait_for_tip else None,
+                    ci_branch,
+                    tip_clock=tip_clock,
                 ),
             )
         issues = (

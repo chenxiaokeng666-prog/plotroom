@@ -10,7 +10,7 @@ import pytest
 
 from fakes import FixedClock, commit_status_evidence
 from plotroom.adapters.github import GitHubUnavailable, LocalGitHubCredential
-from plotroom.adapters.github.ci import fetch_main_ci
+from plotroom.adapters.github.ci import fetch_main, fetch_main_ci
 from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.pr_details import fetch_labels
 from plotroom.adapters.github.read import GitHubReadClient
@@ -780,25 +780,76 @@ async def test_tip_observation_tracks_the_sha_and_finds_completed_runs_beyond_hi
         runs = [row for row in history if head is None or row["head_sha"] == head]
         return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
 
-    later = format_time(CHECKED_AT + timedelta(seconds=10))
+    clock = FixedClock(CHECKED_AT)
+    first_seen = format_time(clock.now())
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(API, REPO)
         initial = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
+            api, client, "fixture", WORKFLOW, None, main(), tip_clock=clock
         )
+        clock.advance(10)
+        later = format_time(clock.now())
         same = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, initial, main(), tip_observed_at=later
+            api, client, "fixture", WORKFLOW, initial, main(), tip_clock=clock
         )
         other = replace(main(), attributes={**main().attributes, "head_sha": OTHER_SHA})
-        moved = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, same, other, tip_observed_at=later
-        )
+        moved = await fetch_main_ci(api, client, "fixture", WORKFLOW, same, other, tip_clock=clock)
     assert [row.key for row in initial.records] == ["7/1"]
     assert initial.attributes[TIP_HAS_RUN] is True
     assert initial.attributes[TIP_UNFINISHED] == []
     assert same.as_of == later
-    assert same.attributes[TIP_FIRST_SEEN] == NOW
+    assert same.attributes[TIP_FIRST_SEEN] == first_seen
     assert moved.attributes[TIP_FIRST_SEEN] == later
+
+
+async def test_slow_branch_read_and_poll_recovery_preserve_when_the_sha_became_known() -> None:
+    clock = FixedClock(CHECKED_AT)
+    read_at = format_time(clock.now())
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path == "":
+            return httpx.Response(200, json={"default_branch": BRANCH})
+        if path == f"/branches/{BRANCH}":
+            clock.advance(30)
+            return httpx.Response(200, json={"commit": {"sha": MAIN_SHA}})
+        assert path in {"/actions/runs", f"/actions/workflows/{WORKFLOW}/runs"}
+        return httpx.Response(200, json={"total_count": 0, "workflow_runs": []})
+
+    old_branch = replace(
+        main(),
+        attributes={**main().attributes, "head_sha": OTHER_SHA, TIP_FIRST_SEEN: read_at},
+        complete=False,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api = GitHubReadClient(API, REPO)
+        fallback = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, None, old_branch, tip_clock=clock
+        )
+        first_seen = format_time(clock.now())
+        recovered = await fetch_main(
+            api, client, "fixture", (), old_branch, tip_clock=clock, previous_ci=fallback
+        )
+        refreshed = await fetch_main_ci(
+            api, client, "fixture", WORKFLOW, fallback, recovered, tip_clock=clock
+        )
+        branch_only = await fetch_main_ci(
+            api,
+            client,
+            "fixture",
+            WORKFLOW,
+            None,
+            replace(recovered, complete=False),
+            tip_clock=clock,
+        )
+        newly_observed = await fetch_main(api, client, "fixture", (), None, tip_clock=clock)
+    assert fallback.as_of == read_at
+    assert first_seen != read_at
+    assert fallback.attributes[TIP_FIRST_SEEN] == first_seen
+    assert recovered.attributes[TIP_FIRST_SEEN] == first_seen
+    assert refreshed.attributes[TIP_FIRST_SEEN] == first_seen
+    assert branch_only.attributes[TIP_FIRST_SEEN] == first_seen
+    assert newly_observed.attributes[TIP_FIRST_SEEN] == format_time(clock.now())
 
 
 @pytest.mark.parametrize("attempt", [1, 2])
@@ -824,7 +875,7 @@ async def test_an_unfinished_tip_run_is_named_and_the_gate_can_wait_for_it(attem
         assert "tip_unfinished" not in unasked.attributes
         assert asked == [None]  # without the setting, no further request
         observed = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
+            api, client, "fixture", WORKFLOW, None, main(), tip_clock=FixedClock(CHECKED_AT)
         )
     assert asked[-1] == MAIN_SHA
     # The older commit's unfinished run is not the tip's.
@@ -878,7 +929,7 @@ async def test_an_unfinished_tip_run_is_found_behind_a_success(
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(API, REPO)
         observed = await fetch_main_ci(
-            api, client, "fixture", WORKFLOW, None, main(), tip_observed_at=NOW
+            api, client, "fixture", WORKFLOW, None, main(), tip_clock=FixedClock(CHECKED_AT)
         )
     assert observed.attributes["tip_unfinished"] == [6]
     assert [row.key for row in observed.records] == ["7/1"]

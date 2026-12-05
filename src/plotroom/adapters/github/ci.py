@@ -25,6 +25,7 @@ from plotroom.adapters.github.read import (
     rows,
     string,
 )
+from plotroom.core.events import format_time
 from plotroom.core.github_projection import (
     MAIN_CI_WINDOW,
     TIP_FIRST_SEEN,
@@ -40,6 +41,7 @@ from plotroom.core.merge_flakes import (
     prior_check_failures,
     same_head_recovery,
 )
+from plotroom.ports.clock import Clock
 
 log = logging.getLogger(__name__)
 
@@ -550,9 +552,11 @@ async def fetch_main(
     image_jobs: tuple[str, ...],
     previous: GitHubResource | None,
     *,
-    tip_observed_at: str | None = None,
+    tip_clock: Clock | None = None,
+    previous_ci: GitHubResource | None = None,
 ) -> GitHubResource:
     branch, sha = await fetch_default_branch_head(api, client, token)
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     old = (
         {row.key: row for row in previous.records}
         if previous and previous.attributes.get("branch") == branch
@@ -616,8 +620,10 @@ async def fetch_main(
         for run in merged[:100]
     )
     attributes: Row = {"branch": branch, "head_sha": sha}
-    if tip_observed_at is not None:
-        attributes[TIP_FIRST_SEEN] = _tip_first_seen(previous, branch, sha) or tip_observed_at
+    if tip_seen_at is not None:
+        attributes[TIP_FIRST_SEEN] = _tip_first_seen(
+            branch, sha, tip_seen_at, previous, previous_ci
+        )
     return GitHubResource(projected, attributes=attributes)
 
 
@@ -671,15 +677,18 @@ async def fetch_default_branch_head(
     return branch, string(obj(branch_tip["commit"])["sha"])
 
 
-def _tip_first_seen(resource: GitHubResource | None, branch: str, sha: str) -> str | None:
-    if (
-        resource is not None
-        and resource.attributes.get("branch") == branch
-        and resource.attributes.get("head_sha") == sha
-    ):
+def _tip_first_seen(branch: str, sha: str, observed_at: str, *prior: GitHubResource | None) -> str:
+    """Use the latest tip change known to either reader, including during a failed lookup."""
+    latest_at = ""
+    latest_tip = None
+    for resource in prior:
+        if resource is None:
+            continue
         seen = resource.attributes.get(TIP_FIRST_SEEN)
-        return seen if isinstance(seen, str) else None
-    return None
+        if isinstance(seen, str) and seen >= latest_at:
+            latest_at = seen
+            latest_tip = (resource.attributes.get("branch"), resource.attributes.get("head_sha"))
+    return latest_at if latest_tip == (branch, sha) else observed_at
 
 
 async def fetch_main_ci(
@@ -690,20 +699,23 @@ async def fetch_main_ci(
     previous: GitHubResource | None,
     main: GitHubResource | None,
     *,
-    tip_observed_at: str | None = None,
+    tip_clock: Clock | None = None,
 ) -> GitHubResource:
     """The configured workflow's completed history on the default branch.
 
-    For a gate that waits for the tip, ``tip_observed_at`` is the start of the read. One more
-    request establishes whether the tip has a run and names any unfinished runs.
+    A gate that waits for the tip supplies ``tip_clock``. The CI read's age starts before it
+    contacts GitHub. The grace period starts when the SHA is known. One more request establishes
+    whether the tip has a run and names any unfinished runs.
     """
+    read_at = format_time(tip_clock.now()) if tip_clock is not None else ""
     branch, sha = (
         (main.attributes["branch"], main.attributes["head_sha"])
-        if main is not None
+        if main is not None and main.complete
         else await fetch_default_branch_head(api, client, token)
     )
     if not branch or not sha:
         raise ValueError("GitHub returned an invalid default branch")
+    tip_seen_at = format_time(tip_clock.now()) if tip_clock is not None else None
     repository = api.repository.lower()
     old = (
         {row.key: row for row in previous.records}
@@ -797,29 +809,16 @@ async def fetch_main_ci(
         if len(records) == MAIN_CI_WINDOW:
             break
     attributes: Row = {"branch": branch, "head_sha": sha, "workflow": workflow}
-    if tip_observed_at is not None:
+    if tip_seen_at is not None:
         has_run, unfinished = await _tip_runs(api, client, token, workflow, branch, sha)
-        main_seen = _tip_first_seen(main, branch, sha)
-        ci_seen = _tip_first_seen(previous, branch, sha)
-        # The CI reader can see a newer, different tip while the branch poll is failing.
-        previous_seen = previous.attributes.get(TIP_FIRST_SEEN) if previous is not None else None
-        if (
-            main_seen is not None
-            and ci_seen is None
-            and isinstance(previous_seen, str)
-            and main_seen <= previous_seen
-        ):
-            main_seen = None
         attributes.update(
             {
                 TIP_HAS_RUN: has_run,
                 TIP_UNFINISHED: unfinished,
-                TIP_FIRST_SEEN: max(main_seen or "", ci_seen or "") or tip_observed_at,
+                TIP_FIRST_SEEN: _tip_first_seen(branch, sha, tip_seen_at, previous, main),
             }
         )
-    return GitHubResource(
-        tuple(records.values()), attributes=attributes, as_of=tip_observed_at or ""
-    )
+    return GitHubResource(tuple(records.values()), attributes=attributes, as_of=read_at)
 
 
 async def _tip_runs(

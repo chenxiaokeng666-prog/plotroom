@@ -993,6 +993,38 @@ async def test_controller_will_not_store_merge_from_an_old_main_ci_read(
             assert await next_items(clerk, "merge_ready")
 
 
+async def test_controller_clears_merge_ready_if_ci_ages_during_verdict_deduplication(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository.add(Pull(1))
+    clock = FixedClock(datetime.fromisoformat(LATER))
+    async with running_daemon(
+        tmp_path, clock=clock, max_age=timedelta(minutes=5), wait_for_main_tip=True
+    ) as (daemon, _, clerk, _):
+        await repository.refresh()
+        assert await next_items(clerk, "merge_ready")
+        prior = await events(daemon, "core.merge_verdict")
+        assert prior[-1].fields["verdict"] == "MERGE"
+        clock.advance(89)
+
+        original = UnitOfWork.latest_merge_verdict
+
+        async def delayed_latest(uow: UnitOfWork, repository: str, number: int) -> Event | None:
+            previous = await original(uow, repository, number)
+            clock.advance(2)
+            return previous
+
+        with monkeypatch.context() as patch:
+            patch.setattr(UnitOfWork, "latest_merge_verdict", delayed_latest)
+            await daemon.ledgers["epic4"].refresh_merge_controller()
+
+        assert await next_items(clerk, "merge_ready") == []
+        logged = await events(daemon, "core.merge_verdict")
+        assert logged[:-1] == prior
+        assert logged[-1].fields["verdict"] == "REFUSE"
+        assert logged[-1].fields["reasons"][0]["code"] == "main_tip_unfinished"
+
+
 async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(
     tmp_path: Path, repository: Repository
 ) -> None:
