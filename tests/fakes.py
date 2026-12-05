@@ -28,6 +28,10 @@ from plotroom.core.events import AppendResult, EventKind, EventRegistry, FieldSp
 from plotroom.core.events import Event as StoredEvent
 from plotroom.core.github import (
     ACTIVE_PULL_DETAIL_BUDGET,
+    HELD_JUNIT_PULL_BUDGET,
+    JUNIT_RELEASED,
+    JUNIT_WAIT,
+    JUNIT_WAIT_ENDED,
     MERGE_SHA_ATTEMPT_PREFIX,
     MERGE_SHA_EXHAUSTED,
     PULL_DETAIL_ATTEMPT_PREFIX,
@@ -1090,20 +1094,18 @@ class MemoryStore:
     ) -> GitHubResource | None:
         return copy.deepcopy(self._github_resources.get((repository, resource, scope)))
 
+    def _detail_cursor(self, repository: str, row: PullRequest) -> FetchCursor | None:
+        return self._fetch_cursors.get((repository, f"{PULL_DETAIL_ATTEMPT_PREFIX}{row.number}"))
+
+    def _detail_priority(self, repository: str, row: PullRequest) -> tuple[str, int, int]:
+        attempt = self._detail_cursor(repository, row)
+        return (
+            attempt.as_of if attempt else "",
+            attempt.generation if attempt else 0,
+            row.number,
+        )
+
     async def github_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
-        def cursor(row: PullRequest) -> FetchCursor | None:
-            return self._fetch_cursors.get(
-                (repository, f"{PULL_DETAIL_ATTEMPT_PREFIX}{row.number}")
-            )
-
-        def priority(row: PullRequest) -> tuple[str, int, int]:
-            attempt = cursor(row)
-            return (
-                attempt.as_of if attempt else "",
-                attempt.generation if attempt else 0,
-                row.number,
-            )
-
         active: list[PullRequest] = []
         terminal: list[PullRequest] = []
         for row in self._pulls.values():
@@ -1112,14 +1114,39 @@ class MemoryStore:
             if row.state == "open":
                 active.append(row)
             elif row.state in {"closed", "merged"} and (
-                (attempt := cursor(row)) is None
-                or attempt.watermark != f"{row.updated_at}:{row.version}"
+                (attempt := self._detail_cursor(repository, row)) is None
+                or (
+                    attempt.watermark != f"{row.updated_at}:{row.version}"
+                    and not attempt.watermark.startswith(JUNIT_WAIT)
+                )
             ):
                 terminal.append(row)
+
+        def priority(row: PullRequest) -> tuple[str, int, int]:
+            return self._detail_priority(repository, row)
+
+        def released(row: PullRequest) -> tuple[bool, str, int, int]:
+            attempt = self._detail_cursor(repository, row)
+            mark = attempt.watermark if attempt is not None else None
+            return (mark in (JUNIT_RELEASED, JUNIT_WAIT_ENDED), *priority(row))
+
         return (
             *sorted(active, key=priority)[:ACTIVE_PULL_DETAIL_BUDGET],
-            *sorted(terminal, key=priority)[:TERMINAL_PULL_DETAIL_BUDGET],
+            *sorted(terminal, key=released)[:TERMINAL_PULL_DETAIL_BUDGET],
         )
+
+    async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
+        held = [
+            row
+            for row in self._pulls.values()
+            if row.repository == repository
+            and row.complete
+            and row.state in {"closed", "merged"}
+            and (attempt := self._detail_cursor(repository, row)) is not None
+            and attempt.watermark.startswith(JUNIT_WAIT)
+        ]
+        held.sort(key=lambda row: self._detail_priority(repository, row))
+        return tuple(held[:HELD_JUNIT_PULL_BUDGET])
 
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int

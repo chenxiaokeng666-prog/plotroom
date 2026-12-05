@@ -189,8 +189,9 @@ loopback test fixture, where both refs are checked at dispatch. With a live
 repository, use the verdict and pinned command for a human or clerk to act on.
 
 Each polling pass refreshes details for up to 17 complete open PRs and up to
-two terminal PRs awaiting enrichment. The gate refuses while the known open
-population exceeds 17, and both groups continue rotating by their last
+two terminal PRs awaiting enrichment, and reads the checks of up to 16 merged PRs held
+for an open JUnit read (see below). The gate refuses while the known open
+population exceeds 17, and all three groups continue rotating by their last
 attempt. The poller counts a cycle's own work against the polling interval: after the
 pull request list poll and the details pass it waits what is left of the interval, and never
 less than a quarter of it. Each required observation is refreshed once per cycle, so its age
@@ -299,13 +300,19 @@ the lookups of one poll share an 8-second budget and 8 lookups that read GitHub.
 of the 8 at its first request; one answered from what the poll or an earlier poll already read
 spends none. A completed run's artifacts are listed once a poll (up to 300), and a completed run
 whose artifacts include no `plotroom-junit-<run-id>-` report answers for every check of the run at
-once: each ends at `no_report`, with no read of its job. In a run that holds a report, a check's
-own job is read (about 0.6 seconds), and a failed job's attempt is listed, which also gives the poll
-the job's place among the attempt's other failures (one flake candidate per execution, roll-ups). A
-passed job's attempt is listed only when an artifact has its job's name, since the list only proves
-the name unique. A failed check in a run with no report gets no job evidence, so a failed job that
-Actions carried into a later attempt opens a candidate for each attempt, and a roll-up of it is not
-told from its dependencies, as when its job cannot be read.
+once: each ends at `no_report`, with no read of its job. The same holds for a check that completed
+before its run's latest attempt began (the run's `run_started_at`), even while that attempt is still
+queued or running: a job cannot complete before its own attempt starts, so the check ran in an
+earlier attempt, which has ended, and its artifacts are all listed. Once a poll knows such a run
+holds no report, every check of the run whose read is still open ends at `no_report` too, with no
+request of its own: one that waited for the budget, or sits out the retry cooldown of an earlier
+failed or missed lookup. In a run that holds a report,
+a check's own job is read (about 0.6 seconds), and a failed job's attempt is listed, which also
+gives the poll the job's place among the attempt's other failures (one flake candidate per
+execution, roll-ups). A passed job's attempt is listed only when an artifact has its job's name,
+since the list only proves the name unique. A failed check in a run with no report gets no job
+evidence, so a failed job that Actions carried into a later attempt opens a candidate for each
+attempt, and a roll-up of it is not told from its dependencies, as when its job cannot be read.
 
 *What is kept across polls.* The detail poller keeps, until the daemon stops, each finished
 attempt's job list (up to 64) and each completed job's own read (up to 4,096): no later read can
@@ -321,8 +328,17 @@ Neither is a check that is not an Actions job, or whose job name is not unique i
 Such a check keeps its annotations. Its JUnit state is recorded as `unreadable` with the cause,
 and the cause is logged once. A completed attempt with no reserved artifact for the job has
 final JUnit state `no_report` and keeps its annotations. If the attempt is still active, a missing
-artifact stays pending for a bounded retry. A merged PR leaves the JUnit re-read queue once its
-head has no pending reads.
+artifact stays pending for a bounded retry, until the attempt is 6 hours old: a check that
+completed in a run's latest attempt, when that attempt has not completed 6 hours after it began,
+is no longer waited for. A report already uploaded for it is still read; only a missing one ends
+the wait, with the final state `unreadable` and a cause that names the run, its status and when
+the attempt began. The limit is on the attempt's age, not on a job's execution time (GitHub stops
+a job on a hosted runner after 6 hours), so an attempt on hosted runners can pass it too, through
+chained jobs, queueing or a wait for approval, as can a long job on a self-hosted runner. When the
+run's artifacts hold no report at all, one lookup decides for every such check of the run, and the
+cause is logged once a poll.
+A check or run with a missing or malformed time is never taken as ended or stalled. A merged PR
+leaves the JUnit re-read queue once its head has no pending reads.
 See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
@@ -374,11 +390,26 @@ code, a lost runner, a timeout), so the check-level candidate still opens; name 
 refuses without a title in `ignore_checks`. On each tick, open candidates that these rules or the
 current `ignore_checks` would not open are closed.
 
-A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. When it
-leaves the poll with reads still open, each such check gets the final state `unreadable` with the
-cause "not read: the merged PR left the poll after 30 passes with this read open", which proves
-nothing, and the daemon logs once that the PR left with checks unread. A head that an open PR still
-has is left as it is: that PR's poll goes on reading it. A failed lookup keeps the annotations
+A merged PR is read until the JUnit reads of its head have ended, for at most 30 passes. While it
+waits it is held apart from the two slots a poll gives to newly merged and closed PRs: a held pass
+selects at most 16 held PRs, least recently read first, and reads only their heads' check runs,
+with 8 JUnit lookups and 8 seconds of its own. A head is read only while a lookup is left, so a PR
+not reached spends no pass and comes first next poll. A head the poll already read for an open PR
+is not read again, and a PR whose full read this poll first held it is not read twice. An open PR's
+read that left a check waiting for a lookup spends no pass either. So the held pass reads at most 16
+check lists a poll (one request per 100 checks), the annotations of any check whose annotation count
+changed, and its 8 lookups, each the bounded set of reads described above. It also starts no further
+head once it has made 100 requests, so a poll's held work is under 100 requests plus one head's. The
+costliest head is one whose stored check row a failed read left incomplete, which re-reads the
+annotations of every annotated failed or passed check, one request each: 183 on a head like the one
+that showed this, with 183 failed checks. A held read does not wait out a lookup's retry cooldown,
+since the visits are rationed already. The poll logs one line while PRs are held: how many it
+selected, read and left for a later poll. Once a held PR's reads have ended it gets one full read
+in a terminal slot, after newer merges and closes, which marks it done. When it leaves the poll with reads still open, each such
+check gets the final state `unreadable` with the cause "not read: the merged PR left the poll after
+30 passes with this read open", which proves nothing, and the daemon logs once that the PR left with
+checks unread; it too gets one full read before it is marked done. A head that an open PR still has
+is left as it is: that PR's poll goes on reading it. A failed lookup keeps the annotations
 already read, and the daemon logs why once per standing cause. When a
 rerun on the default branch passes, the attempt before it is read, so a failure that no poll saw
 still reaches these rules.

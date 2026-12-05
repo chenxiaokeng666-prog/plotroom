@@ -1314,6 +1314,9 @@ class Ledger:
     async def github_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
         return await self._store.github_pull_targets(repository)
 
+    async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
+        return await self._store.github_held_pull_targets(repository)
+
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int
     ) -> tuple[PullRequest, ...]:

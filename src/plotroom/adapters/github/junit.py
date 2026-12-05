@@ -5,8 +5,9 @@ import hashlib
 import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
-from typing import Literal, cast
+from typing import Literal, NoReturn, cast
 
 import httpx
 
@@ -35,6 +36,9 @@ MAX_ARTIFACT_PAGES = 3
 JUNIT_PREFIX = "plotroom-junit-"
 CACHED_ATTEMPTS = 64  # finished attempts' job lists kept across polls
 CACHED_JOBS = 4096  # completed jobs' own reads kept across polls
+# GitHub stops a job on a hosted runner after six hours of execution, so a run's latest attempt
+# that has not completed this long after it began is taken as stalled.
+STALLED_RUN_HOURS = 6
 
 
 async def _step[T](read: Awaitable[T], *, reads: int = 1) -> T:
@@ -45,6 +49,11 @@ async def _step[T](read: Awaitable[T], *, reads: int = 1) -> T:
 class JUnitFinal(JUnitEvidenceError):
     """A refusal that rests on data no later read can change: completed jobs and attempts,
     artifacts and digest-verified reports. The check's JUnit is not read again."""
+
+
+class JUnitRunStalled(JUnitFinal):
+    """The run's latest attempt has not completed ``STALLED_RUN_HOURS`` after it began. Its
+    checks' reports are not waited for; every check of the run shares this one cause."""
 
 
 class JUnitCache:
@@ -77,7 +86,9 @@ class JUnitReader:
     what cannot change across polls (``JUnitCache``); without one, a reader keeps its own.
     ``charge`` is called before each request, so a lookup answered from what is held costs
     the poll nothing; it may raise to refuse the request. ``direct`` holds the completed jobs
-    this reader's lookups read on their own, for checks no attempt list covers.
+    this reader's lookups read on their own, for checks no attempt list covers. ``now`` is when
+    the poll began, which judges a stalled run; without it no run is taken as stalled. ``said``
+    holds the causes a lookup of this reader has logged that every check of a run shares.
     """
 
     def __init__(
@@ -86,6 +97,8 @@ class JUnitReader:
         client: httpx.AsyncClient,
         token: str,
         cache: JUnitCache | None = None,
+        *,
+        now: datetime | None = None,
     ) -> None:
         self.api = api
         self.client = client
@@ -98,6 +111,8 @@ class JUnitReader:
         self.attributed: dict[int, Row] = {}
         self.direct: dict[int, Row] = {}
         self.artifacts: dict[int, list[Row] | None] = {}
+        self.now = now
+        self.said: set[str] = set()
 
     async def _run(self, suite: int) -> Row:
         if suite not in self.runs:
@@ -126,11 +141,10 @@ class JUnitReader:
         return self.runs[suite]
 
     async def _run_artifacts(self, run: Row) -> list[Row] | None:
-        """All of a completed run's artifacts, read once per poll; None when the run is not
-        completed or has more than ``MAX_ARTIFACT_PAGES`` pages of them."""
+        """All of a run's artifacts, read once per poll; None when it has more than
+        ``MAX_ARTIFACT_PAGES`` pages of them. Asked only for a completed run, or for a check whose
+        attempt has ended: that attempt's artifacts are all listed, whatever a later one uploads."""
         run_id = number(run["id"])
-        if run.get("status") != "completed":
-            return None
         if run_id not in self.artifacts:
             listed: list[Row] | None = []
             for page in range(1, MAX_ARTIFACT_PAGES + 1):
@@ -324,13 +338,44 @@ class JUnitReader:
             return None
         return {"run": run_id, "attempt": attempt, "name": name}
 
+    def known_no_report(self, check: Row, suite: int, completed_at: object) -> bool:
+        """Whether what this reader already read answers the check with ``no_report``, at no
+        request: its run is completed, or the check completed before the run's latest attempt
+        began, and the run's artifacts, listed by another check's lookup, hold no report.
+
+        A listing is only kept for a run that lookup found to be this repository's own.
+        """
+        run = self.runs.get(suite)
+        if run is None:
+            return False
+        try:
+            if string(run["head_sha"]) != check["head_sha"]:
+                return False
+            completed = run.get("status") == "completed"
+            if not (completed or _ended_before_latest_attempt(run, completed_at)):
+                return False
+            run_id = number(run["id"])
+        except KeyError, TypeError, ValueError:
+            return False
+        listing = self.artifacts.get(run_id)
+        return listing is not None and not any(
+            str(row.get("name", "")).startswith(f"{JUNIT_PREFIX}{run_id}-") for row in listing
+        )
+
     async def evidence(
-        self, check: Row, suite: int, *, passed: bool, job: object = None
+        self,
+        check: Row,
+        suite: int,
+        *,
+        passed: bool,
+        job: object = None,
+        completed_at: object = None,
     ) -> list[Row] | Literal["pending", "no_report"] | None:
         """Return a report, the state of a missing artifact, or None for ineligibility.
 
         ``job`` is the check's job as an earlier poll verified it. The run is still read and
-        checked; only the job read and its attempt's list are skipped.
+        checked; only the job read and its attempt's list are skipped. ``completed_at`` is when
+        the check completed, in epoch seconds, which says whether its attempt has ended.
         """
         run = await self._run(suite)
         repository = obj(run["repository"])
@@ -354,8 +399,17 @@ class JUnitReader:
         if head_id != repository_id:
             # The run is positively identified as using a foreign head.
             return None
+        completed = run.get("status") == "completed"
+        # A job cannot complete before its own attempt begins, so a check that completed before
+        # the run's latest attempt began ran in an earlier attempt, which has ended.
+        ended = not completed and _ended_before_latest_attempt(run, completed_at)
+        # A live attempt past the limit is no longer waited for, but a report already uploaded
+        # is still read: the stall stands only where the report would otherwise be pending.
+        stall = self._stall(run, run_id, completed_at) if not completed and not ended else None
         stored = _stored_job(job, run_id, attempts)
-        listing = await self._run_artifacts(run)
+        listing = (
+            await self._run_artifacts(run) if completed or ended or stall is not None else None
+        )
         if (
             stored is None
             and listing is not None
@@ -363,9 +417,12 @@ class JUnitReader:
                 str(row.get("name", "")).startswith(f"{JUNIT_PREFIX}{run_id}-") for row in listing
             )
         ):
-            # A completed run whose artifacts include no report has none for any of its jobs:
-            # every attempt has ended, and an attempt's artifacts are uploaded within it. One
-            # read answers for all of the run's checks, with no read of their jobs.
+            # A run whose artifacts include no report has none for any job of an ended attempt,
+            # since an attempt's artifacts are uploaded within it: for a completed run, none for
+            # any of its jobs. One read answers for all such checks, with no read of their jobs.
+            # In a stalled run, none was uploaded in time for any of its checks.
+            if stall is not None:
+                _refuse_stalled(stall)
             return "no_report"
         listed = stored is not None
         if stored is not None:
@@ -402,6 +459,8 @@ class JUnitReader:
             # attempt's list, which only proves the name unique, is not needed.
             if _finished(run, attempt):
                 return "no_report"
+            if stall is not None:
+                _refuse_stalled(stall)
             return "pending"
         if not listed:
             await self._attribute(run, attempt, check, job_name)
@@ -439,6 +498,57 @@ class JUnitReader:
             raise JUnitFinal(str(exc)) from None
         except ValueError:
             raise JUnitFinal("JUnit report could not be decoded") from None
+
+    def _stall(self, run: Row, run_id: int, completed_at: object) -> JUnitRunStalled | None:
+        """The refusal for a check of a live attempt that has not completed ``STALLED_RUN_HOURS``
+        after it began (one the check completed at or after), or None. The cause names only the
+        run, its status and its start, so every check of the run shares it: it is said once a
+        poll, and carried as the checks' final state. A missing or malformed time stalls nothing.
+        """
+        started = _timestamp(run.get("run_started_at"))
+        if (
+            self.now is None
+            or started is None
+            or type(completed_at) not in (int, float)
+            or cast("float", completed_at) < started.timestamp()
+            or self.now - started <= timedelta(hours=STALLED_RUN_HOURS)
+        ):
+            return None
+        status = run.get("status")
+        if not isinstance(status, str) or not re.fullmatch(r"[a-z_]{1,32}", status):
+            status = "not completed"
+        return JUnitRunStalled(
+            f"Actions run {run_id} is {status} since {started.strftime('%Y-%m-%dT%H:%M:%SZ')}, "
+            f"over {STALLED_RUN_HOURS} hours"
+        )
+
+
+def _refuse_stalled(stall: JUnitRunStalled) -> NoReturn:
+    """Raise a stall from one place, so every check of the run carries the same cause."""
+    raise stall
+
+
+def _timestamp(value: object) -> datetime | None:
+    """An ISO 8601 time with an offset, in UTC; None when it is missing or cannot be read."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.utcoffset() is not None else None
+
+
+def _ended_before_latest_attempt(run: Row, completed_at: object) -> bool:
+    """Whether a check completed before the run's latest attempt began. A missing or malformed
+    time, or a run of one attempt, which has no earlier attempt, says it has not."""
+    started = _timestamp(run.get("run_started_at"))
+    return (
+        started is not None
+        and type(completed_at) in (int, float)
+        and number(run["run_attempt"]) > 1
+        and cast("float", completed_at) < started.timestamp()
+    )
 
 
 def _finished(run: Row, attempt: int) -> bool:
