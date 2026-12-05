@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.4 (2026-12-05)
+
+## What's Changed
+* fix: finalize missing JUnit reports on completed attempts by @mgd43b in https://github.com/mgd43b/plotroom/pull/399
+* fix: wait for main CI dispatch before merging by @mgd43b in https://github.com/mgd43b/plotroom/pull/401
+* fix: bound each JUnit read and keep a check's verified job across polls by @mgd43b in https://github.com/mgd43b/plotroom/pull/403
+* fix: deduplicate same-head flake candidates by @mgd43b in https://github.com/mgd43b/plotroom/pull/400
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.4.3...v0.4.4
+
 ## 0.4.3 (2026-12-05)
 
 ## What's Changed
