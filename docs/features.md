@@ -395,10 +395,12 @@ waits it is held apart from the two slots a poll gives to newly merged and close
 selects at most 16 held PRs, least recently read first, and reads only their heads' check runs,
 with 8 JUnit lookups and 8 seconds of its own. A head is read only while a lookup is left, so a PR
 not reached spends no pass and comes first next poll. A head the poll already read for an open PR
-is not read again, and a PR whose full read this poll first held it is not read twice. So the held
-pass adds at most 16 check-list reads a poll (one request per 100 checks), the annotations of any
-check whose annotation count changed, and its 8 lookups, each the bounded set of reads described
-above. In the worst case, a head whose stored check row a failed read left incomplete re-reads the
+is not read again, and a PR whose full read this poll first held it is not read twice. An open PR's
+read that left a check waiting for a lookup spends no pass either. So the held pass reads at most 16
+check lists a poll (one request per 100 checks), the annotations of any check whose annotation count
+changed, and its 8 lookups, each the bounded set of reads described above. It also starts no further
+head once it has made 100 requests, so a poll's held work is under 100 requests plus one head's. The
+costliest head is one whose stored check row a failed read left incomplete, which re-reads the
 annotations of every annotated failed or passed check, one request each: 183 on a head like the one
 that showed this, with 183 failed checks. A held read does not wait out a lookup's retry cooldown,
 since the visits are rationed already. The poll logs one line while PRs are held: how many it

@@ -135,6 +135,7 @@ class GitHubReadClient:
         self.api_url = api_url
         self.repository = repository
         self.budget = budget
+        self.requests = 0  # every request answered, for a pass that bounds what it starts
         self.endpoint = f"{api_url}/repos/{repository}"
 
     async def _read(
@@ -163,6 +164,7 @@ class GitHubReadClient:
             headers=headers,
             follow_redirects=False,
         ) as response:
+            self.requests += 1
             if self.budget is not None:
                 self.budget.observe(response)  # a 304 still says how much is left
             if (response.status_code == 304 and etag is not None) or (

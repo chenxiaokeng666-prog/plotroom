@@ -142,6 +142,15 @@ context: []
   `test_a_new_merge_held_by_its_full_read_spends_one_pass_a_poll`,
   `test_a_held_head_read_only_for_a_merged_pr_gets_its_own_turn`; each failed before its fix.
 
+- 2026-12-05 (PR review, two findings): (1) an open PR's read of a shared head that left a check
+  `deferred` or `retry_deferred` gave the held PR no turn, so its mark stands. The head is not read
+  again in that poll, since a second check read would unbind the open PR's commit statuses. This
+  narrows the matrix row "attempt recorded from that read" to a read that left nothing waiting, as
+  the Approach's "every pass it spends had a turn" requires. (2) The held pass starts no further
+  head after `MAX_HELD_REQUESTS` (100) requests, counted by the read client. Tests:
+  `test_an_open_prs_read_with_no_lookup_turn_spends_no_held_pass`,
+  `test_a_held_pass_starts_no_head_once_its_requests_are_spent`; both failed first.
+
 ## Review Triage Log
 
 Pass 1 (quick lens): 2 medium, 4 low, 0 false, 0 maybe-false.

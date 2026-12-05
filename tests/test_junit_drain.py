@@ -524,8 +524,11 @@ async def poll_merged(
     held: dict[int, str],
     budgets: list[JUnitBudget],
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    open_pulls: tuple[int, ...] = (),
 ) -> dict[int, str]:
     """One detail poll of merged PRs on head 1, with the given marks; return the marks after.
+    ``open_pulls`` are open PRs on that head too.
 
     ``budgets`` are the JUnit budgets the poll makes, in order: the main loop's, then the held
     pass's. A PR's other details (threads, files, labels) read complete.
@@ -542,9 +545,13 @@ async def poll_merged(
         httpx.AsyncClient(transport=httpx.MockTransport(backlog.handle)) as client,
     ):
         seeded_at = format_time(clock.now())
+        states: dict[int, Literal["open", "merged"]] = {
+            **dict.fromkeys(held, "merged"),
+            **dict.fromkeys(open_pulls, "open"),
+        }
         pulls = tuple(
-            ObservedPull(number, f"worker-{number}", backlog.head(1), REPO, "merged", STAMP, "")
-            for number in held
+            ObservedPull(number, f"worker-{number}", backlog.head(1), REPO, state, STAMP, "")
+            for number, state in states.items()
         )
         await ledger.run("system", lambda uow: apply_pull_poll(uow, REPO, None, pulls, seeded_at))
 
@@ -595,3 +602,64 @@ async def test_a_held_head_read_only_for_a_merged_pr_gets_its_own_turn(
     marks = await poll_merged(tmp_path, backlog, {1: "", 2: f"{JUNIT_WAIT}8"}, budgets, monkeypatch)
     assert marks[2] == JUNIT_RELEASED
     assert backlog.reads.count(f"/commits/{backlog.head(1)}/check-runs") == 2
+
+
+async def test_an_open_prs_read_with_no_lookup_turn_spends_no_held_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PR 1 is open on the head PR 2 is held on, and the main loop's budget leaves the head's
+    # lookups waiting. That read gave PR 2 no turn: its mark stands, and the head is not read
+    # twice, which would unbind the open PR's commit statuses from its checks.
+    backlog = Backlog(runs=1, per_run=3, others_missing=True)
+    budgets = [JUnitBudget(attempts_left=0), JUnitBudget()]
+    marks = await poll_merged(
+        tmp_path, backlog, {2: f"{JUNIT_WAIT}8"}, budgets, monkeypatch, open_pulls=(1,)
+    )
+    assert marks[2] == f"{JUNIT_WAIT}8"
+    assert backlog.reads.count(f"/commits/{backlog.head(1)}/check-runs") == 1
+
+
+async def test_a_held_pass_starts_no_head_once_its_requests_are_spent(tmp_path: Path) -> None:
+    # Three held heads whose stored rows a failed read left incomplete: each visit reads one
+    # annotation per check again. The pass stops starting heads after MAX_HELD_REQUESTS, and a
+    # head it does not start keeps its mark and its place.
+    backlog = Backlog(runs=3, per_run=60, others_missing=True)
+    clock = FixedClock()
+    api = GitHubReadClient(API, REPO)
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    async with (
+        running(tmp_path, clock) as (ledger, _),
+        httpx.AsyncClient(transport=httpx.MockTransport(backlog.handle)) as client,
+    ):
+        seeded_at = format_time(clock.now())
+        pulls = tuple(
+            ObservedPull(run, f"worker-{run}", backlog.head(run), REPO, "merged", STAMP, "")
+            for run in (1, 2, 3)
+        )
+        await ledger.run("system", lambda uow: apply_pull_poll(uow, REPO, None, pulls, seeded_at))
+        for run in (1, 2, 3):
+            seeded = await fetch_checks(
+                api, client, "fixture", backlog.head(run), allow_junit_lookup=False
+            )
+
+            async def seed(
+                uow: UnitOfWork, run: int = run, seeded: GitHubResource = seeded
+            ) -> None:
+                incomplete = replace(seeded, complete=False)
+                await apply_resource(uow, REPO, CHECKS, backlog.head(run), incomplete, seeded_at)
+                await uow.save_fetch_cursor(
+                    REPO,
+                    f"{PULL_DETAIL_ATTEMPT_PREFIX}{run}",
+                    FetchCursor(f"{JUNIT_WAIT}8", seeded_at, 1),
+                )
+
+            await ledger.run("system", seed)
+        backlog.reads.clear()
+        clock.advance(300)
+        await GitHubDetailPoller(ledger, clock, api, credential).poll(client)
+        annotations = [path for path in backlog.reads if path.endswith("/annotations")]
+        assert len(annotations) == 120  # two heads; the third was not started
+        assert f"/commits/{backlog.head(3)}/check-runs" not in backlog.reads
+        mark = await ledger.fetch_cursor(REPO, f"{PULL_DETAIL_ATTEMPT_PREFIX}3")
+        assert mark is not None
+        assert (mark.watermark, mark.as_of) == (f"{JUNIT_WAIT}8", seeded_at)

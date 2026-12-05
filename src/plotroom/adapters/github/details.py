@@ -128,6 +128,7 @@ from plotroom.ports.clock import Clock
 
 log = logging.getLogger("plotroom.github")
 MAX_JUNIT_WAITS = 30
+MAX_HELD_REQUESTS = 100  # a held pass starts no further head once it has made this many requests
 MAX_NEW_COMPARISONS = 4
 MAX_ASK_HISTORIES = 4
 MAX_MERGE_SHA_READS = 10  # per poll: 600 an hour at the default 60-second poll
@@ -221,6 +222,13 @@ async def _held_merged_mark(
         return f"{JUNIT_WAIT}{used + 1}"
     await _leave_unread(uow, pull, checks)
     return JUNIT_WAIT_ENDED if checks_only else watermark
+
+
+def _awaits_lookup(checks: GitHubResource) -> bool:
+    """Whether a read of a head left a check waiting for the JUnit budget."""
+    return any(
+        row.details.get("junit_state") in ("deferred", "retry_deferred") for row in checks.records
+    )
 
 
 UNREAD_CAUSE = "not read: the merged PR left the poll after {passes} passes with this read open"
@@ -1001,12 +1009,15 @@ class GitHubDetailPoller:
         """Read the checks of the merged PRs held for an open JUnit read, on a budget of their own.
 
         Up to ``HELD_JUNIT_PULL_BUDGET`` held PRs are selected, least recently read first. A head
-        is read only while the held budget has a lookup left, so every pass a PR spends had a turn;
-        one not reached spends none and comes first next poll. A head this poll already read for
-        an open PR (``read``) is not read again: its PR's attempt is recorded from that read. A PR
-        whose attempt this poll already recorded (``recorded``), as when its full read in a
-        terminal slot first held it, is left alone: one read spends one pass. A visit reads the
-        head's checks alone, with no JUnit cooldown, since the visits are rationed already.
+        is read only while the held budget has a lookup left and the pass has made fewer than
+        ``MAX_HELD_REQUESTS`` requests, so every pass a PR spends had a turn; one not reached
+        spends none and comes first next poll. A head this poll already read for an open PR
+        (``read``) is not read again, which would unbind that PR's commit statuses from its
+        checks: the held PR's attempt is recorded from that read, unless it left a check waiting
+        for a lookup, which gave the PR no turn. A PR whose attempt this poll already recorded
+        (``recorded``), as when its full read in a terminal slot first held it, is left alone: one
+        read spends one pass. A visit reads the head's checks alone, with no JUnit cooldown, since
+        the visits are rationed already.
         """
         api = self.api
         held = await self.ledger.github_held_pull_targets(api.repository)
@@ -1014,14 +1025,23 @@ class GitHubDetailPoller:
             return
         junit_budget = JUnitBudget()
         budget = api.budget
+        open_reads = frozenset(read)
+        started = api.requests
         visited = shared = waiting = 0
         for pull in held:
             sha = pull.head_sha
             if pull.number in recorded:
                 continue
+            if sha in open_reads and (result := read[sha]) is not None and _awaits_lookup(result):
+                waiting += 1
+                continue  # the open PR's read had no turn for it: no pass spent
             if sha in read:
                 shared += 1
-            elif junit_budget.exhausted or (budget is not None and budget.holding()):
+            elif (
+                junit_budget.exhausted
+                or api.requests - started >= MAX_HELD_REQUESTS
+                or (budget is not None and budget.holding())
+            ):
                 waiting += 1
                 continue  # no read, no pass spent: the PR keeps its place in line
             else:
