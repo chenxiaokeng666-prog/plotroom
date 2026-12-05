@@ -156,6 +156,9 @@ class JUnitFixture(FlakeFixture):
         self.single_check = single_check
         self.lookups: list[str] = []
         self.run_attempt: int | None = None  # the check head's run attempt, when not the default
+        # A one-poll gap in the check list: "suite" leaves out the check suite, and
+        # "annotations" makes check 101's annotations unreadable.
+        self.check_gap = ""
         # The attempt each check's job ran in. An Actions job's id is its check run's id.
         self.attempts = {identifier: 2 if identifier == 102 else 1 for identifier in RESULTS}
         self.blob.bodies.update(
@@ -180,7 +183,13 @@ class JUnitFixture(FlakeFixture):
             **status(run, "ci", "success" if sha == MAIN_SHA else "failure"),
             "check_suite_id": run if self.junit_fault != "wrong_suite" else 400,
             "workflow_id": 40,
-            "head_sha": sha if self.junit_fault != "wrong_head" else "0" * 40,
+            "head_sha": (
+                "0" * 40
+                if self.junit_fault == "wrong_head"
+                else None
+                if self.junit_fault == "null_run_head"
+                else sha
+            ),
             "head_branch": "worker" if sha == FIRST else "trunk",
             "repository": identity,
             "head_repository": (
@@ -279,9 +288,11 @@ class JUnitFixture(FlakeFixture):
                     (101, "generic_annotation"),
                     (105, "partial_pass"),
                     (105, "partial_pass_unavailable"),
-                }
+                } or (identifier == 101 and self.check_gap == "annotations")
                 check_row = check(identifier, name, conclusion, sha, int(with_annotations))
                 check_row["check_suite"]["id"] = RUNS[sha]
+                if self.check_gap == "suite":
+                    check_row["check_suite"] = None
                 if self.junit_fault != "legacy":
                     check_row["app"]["slug"] = "github-actions"
                 checks.append(check_row)
@@ -315,6 +326,10 @@ class JUnitFixture(FlakeFixture):
                 jobs[1]["name"] = jobs[0]["name"]
             if self.junit_fault == "listed_name_differs":
                 jobs[0]["name"] += "-listed"
+            if self.junit_fault == "listed_outcome_differs":
+                jobs[0]["conclusion"] = "success"
+            if self.junit_fault == "duplicate_job_ids":
+                jobs[1] = dict(jobs[0])
             if self.junit_fault == "wrong_attempt":
                 jobs[0]["run_attempt"] = attempt + 1
             return httpx.Response(
@@ -352,6 +367,8 @@ class JUnitFixture(FlakeFixture):
                 302, headers={"Location": location, "Set-Cookie": "api=secret-fixture; Path=/"}
             )
         if path == "/check-runs/101/annotations":
+            if self.check_gap == "annotations":
+                return httpx.Response(502)
             title = "" if self.junit_fault == "generic_annotation" else "module::test_same"
             return httpx.Response(200, json=[annotation("tests/test_same.py", title)])
         if path == "/check-runs/105/annotations":
@@ -454,9 +471,13 @@ TEMPORARY_FAULTS = [
     "ambiguous_run",
     "wrong_suite",
     "job_unavailable",
+    "null_run_head",
     "future_attempt",
+    "carried_over",
     "wrong_attempt",
     "listed_name_differs",
+    "listed_outcome_differs",
+    "duplicate_job_ids",
     "wrong_outcome",
     "truncated_jobs",
     "duplicate_artifact",
@@ -474,7 +495,6 @@ TEMPORARY_FAULTS = [
 FINAL_FAULTS = [
     "wrong_head",
     "not_a_job",
-    "carried_over",
     "wrong_job_id",
     "wrong_job_link",
     "wrong_job_run",
@@ -506,7 +526,8 @@ async def test_only_known_absence_or_annotations_preserve_fallback(
 ) -> None:
     fixture = JUnitFixture(blob, fault, single_check=True)
     blob.fault = fault
-    if fault == "too_many_jobs":
+    if fault in {"too_many_jobs", "duplicate_job_ids"}:
+        # A repeated job is refused as a faulty read before it counts toward the limit.
         monkeypatch.setattr(junit_adapter, "MAX_JOBS", 1)
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
@@ -545,7 +566,8 @@ async def test_a_final_cause_is_kept_logged_once_and_never_read_again(
 ) -> None:
     fixture = JUnitFixture(blob, fault, single_check=True)
     blob.fault = fault
-    if fault == "too_many_jobs":
+    if fault in {"too_many_jobs", "duplicate_job_ids"}:
+        # A repeated job is refused as a faulty read before it counts toward the limit.
         monkeypatch.setattr(junit_adapter, "MAX_JOBS", 1)
     requested: list[str] = []
 
@@ -587,6 +609,31 @@ async def test_a_final_cause_is_kept_logged_once_and_never_read_again(
     assert len(said) == 1
     assert cause.split(", at ")[0] in said[0]
     assert len(blob.downloads) == int(fault in DOWNLOADED_FAULTS)
+
+
+@pytest.mark.parametrize("gap", ["suite", "annotations"])
+async def test_a_poll_that_cannot_read_the_check_keeps_its_final_cause(
+    blob: ArchiveServer, caplog: pytest.LogCaptureFixture, gap: str
+) -> None:
+    fixture = JUnitFixture(blob, "not_a_job", single_check=True)
+    api = GitHubReadClient(blob.origin, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
+        observed = await fetch_checks(api, client, "fixture", FIRST)
+        cause = observed.records[0].details["junit_failure"]
+        assert observed.records[0].details["junit_state"] == "unreadable"
+        looked_up = fixture.lookups.copy()
+        # One poll with incomplete metadata, or with unreadable annotations, then whole ones.
+        fixture.check_gap = gap
+        observed = await fetch_checks(api, client, "fixture", FIRST, observed)
+        fixture.check_gap = ""
+        for _ in range(JUNIT_UNAVAILABLE_REFRESHES + 2):
+            observed = await fetch_checks(api, client, "fixture", FIRST, observed)
+            details = observed.records[0].details
+            assert details["junit_state"] == "unreadable"
+            assert details["junit_failure"] == cause
+        assert fixture.lookups == looked_up
+    said = [r.getMessage() for r in caplog.records if r.name == "plotroom.adapters.github.ci"]
+    assert len(said) == 1
 
 
 async def test_a_final_state_is_read_again_when_the_check_changes(blob: ArchiveServer) -> None:

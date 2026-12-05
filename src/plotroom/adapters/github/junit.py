@@ -61,6 +61,7 @@ class JUnitReader:
         key = (run, attempt)
         if key not in self.jobs:
             jobs: list[Row] = []
+            ids: set[int] = set()
             async for job in self.api.pages(
                 self.client,
                 self.token,
@@ -69,12 +70,15 @@ class JUnitReader:
                 verify_total=True,
                 verify_boundaries=True,
             ):
+                # A repeated job is a faulty read, not a long list: refuse it before the limit.
+                job_id = number(job["id"])
+                if job_id in ids:
+                    raise JUnitEvidenceError("GitHub returned duplicate Actions jobs")
+                ids.add(job_id)
                 jobs.append(job)
                 if len(jobs) > MAX_JOBS:
                     # A job list only grows, so an attempt over the limit stays over it.
                     raise JUnitFinal("Actions attempt exceeded the JUnit job limit")
-            if len({number(job["id"]) for job in jobs}) != len(jobs):
-                raise JUnitEvidenceError("GitHub returned duplicate Actions jobs")
             self.jobs[key] = jobs
         return self.jobs[key]
 
@@ -102,7 +106,7 @@ class JUnitReader:
             number(job["id"]) != check_id
             or self._check_id(job) != check_id
             or number(job["run_id"]) != run
-            or job["head_sha"] != check["head_sha"]
+            or string(job["head_sha"]) != check["head_sha"]
         ):
             raise JUnitFinal("Actions job identity contradicts the check")
         if (
@@ -114,7 +118,8 @@ class JUnitReader:
         jobs = await self._jobs(run, attempt)
         listed = [row for row in jobs if number(row["id"]) == check_id]
         if not listed:
-            raise JUnitFinal("The check's Actions job is not listed in its own attempt")
+            # The direct read found the job, so the listing may yet catch up.
+            raise JUnitEvidenceError("The check's Actions job is not listed in its own attempt")
         (row,) = listed
         name = string(row["name"])
         if (
@@ -123,6 +128,8 @@ class JUnitReader:
             or row["head_sha"] != check["head_sha"]
             or number(row.get("run_attempt", attempt)) != attempt
             or name != string(job["name"])
+            or row["status"] != job["status"]
+            or row["conclusion"] != job["conclusion"]
         ):
             raise JUnitEvidenceError("GitHub returned inconsistent Actions job evidence")
         if not name or [string(other["name"]) for other in jobs].count(name) != 1:
@@ -140,7 +147,7 @@ class JUnitReader:
         head_name = string(head_repository["full_name"]).lower()
         run_id, attempts = number(run["id"]), number(run["run_attempt"])
         sha = check["head_sha"]
-        if run["head_sha"] != sha:
+        if string(run["head_sha"]) != sha:
             # A run's head never changes: this run is not the check's.
             raise JUnitFinal("Actions run does not match the check head")
         if (

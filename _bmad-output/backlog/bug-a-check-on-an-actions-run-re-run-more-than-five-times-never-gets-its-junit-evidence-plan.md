@@ -89,6 +89,18 @@ Pass 1 (quick lens): high 0, medium 0, low 4, false 0, maybe-false 0. Two entrie
 | 4 | No fault covers an empty job name or a direct job whose check link names another check | low | patch | Real: neither final branch was exercised. Faults `empty_name` and `wrong_job_link` were added. |
 | 5 | No fault covers a job attempt above the run's, or a listed name that differs from the direct read | low | patch | Real: neither temporary branch was exercised. Faults `future_attempt` and `listed_name_differs` were added. |
 
+Pass 2 (Kody on PR 394): seven inline findings. Five fixed, two declined.
+
+| # | Finding | Verdict | Route | Evidence |
+|---|---------|---------|-------|----------|
+| K1 | Incomplete metadata on one poll replaces `unreadable` with `unavailable` | low | patch | This is pass-1 finding 2 again. It is now fixed: a final cause is kept in `junit_final` and carried forward for the same check by `_carry_final_junit`, so a skipped or metadata-short poll keeps it. |
+| K2 | A 404 from the job endpoint is final although it is ambiguous | false | declined | The run was just read with the same token, so actions read access is proven. The check is completed, so creation lag is ruled out. Actions that create check runs through the API produce `github-actions` checks that are not jobs. Retrying those forever is the waste this ticket removes. |
+| K3 | A job missing from its own attempt's list is final | medium | patch | Now temporary. The direct read found the job, so a lagging listing could catch up, and a wrong temporary class only costs requests. |
+| K4 | The listed row's status and conclusion are not compared with the direct read | low | patch | Now compared, and a mismatch is temporary. |
+| K5 | Repeated job ids from overlapping pages can trip the final job limit | low | patch | Duplicates are now refused as rows arrive, before the limit is checked. |
+| K6 | A null run head becomes final | low | patch | The value is now read with `string()`, so a malformed value is temporary. |
+| K7 | Single-attempt runs make one extra request per check | low | declined | It adds one request per check, bounded and attempt-independent. A listing-only path for one-attempt runs would add a second attribution path and its own verification. |
+
 ## Design Notes
 
 A wrong final class loses one check's evidence for good; a wrong temporary class only costs requests. So the final set is narrow and each member rests on immutable data (artifacts and completed attempts do not change; job lists only grow). Detecting one check id in several attempts needed the full scan and is dropped: the direct read names exactly one job.

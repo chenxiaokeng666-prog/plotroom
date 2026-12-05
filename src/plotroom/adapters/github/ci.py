@@ -119,6 +119,23 @@ def _retain_junit_identity(check: GitHubRecord, cached: GitHubRecord | None, app
     return True
 
 
+def _carry_final_junit(details: Row, fields: Row, cached: GitHubRecord | None) -> None:
+    """Keep a final JUnit refusal for the same check. No later read can change it, so a poll
+    that skips the read, or cannot start it for want of metadata, does not reopen it."""
+    if cached is None or not isinstance(final := cached.details.get("junit_final"), str):
+        return
+    prior: Row = cached.details.get("junit_prior_identity", cached.details)
+    if (
+        cached.fields == fields
+        and details.get("completed_at") is not None
+        and all(
+            prior.get(key) is not None and details.get(key, prior[key]) == prior[key]
+            for key in JUNIT_IDENTITY
+        )
+    ):
+        details["junit_final"] = final
+
+
 def _junit_waiting_polls(cached: GitHubRecord | None) -> int:
     value = cached.details.get("junit_deferred_polls") if cached is not None else None
     return value if type(value) is int and value > 0 else 0
@@ -191,6 +208,7 @@ async def fetch_checks(
         passed = fields["status"] == "completed" and fields.get("conclusion") == "success"
         if is_failure(check) or passed:
             cached = prior.get((fields["id"], details.get("completed_at")))
+            _carry_final_junit(details, fields, cached)
             evidence = "passed_tests" if passed else "annotations"
             actions_check = junit is not None and app_slug == "github-actions"
             has_junit_metadata = (
@@ -260,6 +278,9 @@ async def fetch_checks(
                 or check.fields["id"] in recovery_check_ids
                 or any(same_head_recovery(failure, check) for failure in failures)
             ):
+                if isinstance(final := check.details.get("junit_final"), str):
+                    _final_junit(check.details, evidence, final, passed=passed)
+                    continue
                 if not can_read:
                     cause = "the check's app, suite, head or annotations could not be read"
                     _say_failure(check, cached, cause)
@@ -298,19 +319,6 @@ async def _read_junit(
 ) -> None:
     details = check.details
     pass_annotations: list[Row] = details[evidence] if passed else []
-    if (
-        cached is not None
-        and cached.details.get("junit_state") == "unreadable"
-        and cached.fields == check.fields
-        and details.get("completed_at") is not None
-        and all(
-            cached.details.get(key) == details.get(key) for key in ("completed_at", *JUNIT_IDENTITY)
-        )
-    ):
-        # A final refusal: no later read can change it, so it is neither read nor said again.
-        _keep_failure_cause(details, cached)
-        _unverified_junit(details, evidence, passed=passed, state="unreadable")
-        return
     previously_attempted = False
     if (
         cached is not None
@@ -362,8 +370,9 @@ async def _read_junit(
     except GitHubRateLimited:
         raise
     except JUnitFinal as exc:
-        _say_failure(check, cached, _lookup_failure(exc))
-        _unverified_junit(details, evidence, passed=passed, state="unreadable")
+        cause = _lookup_failure(exc)
+        _say_failure(check, cached, cause)
+        _final_junit(details, evidence, cause, passed=passed)
         return
     except (
         GitHubUnavailable,
@@ -421,6 +430,13 @@ def _say_failure(check: GitHubRecord, cached: GitHubRecord | None, cause: str) -
 def _keep_failure_cause(details: Row, cached: GitHubRecord | None) -> None:
     if cached is not None and "junit_failure" in cached.details:
         details["junit_failure"] = cached.details["junit_failure"]
+
+
+def _final_junit(details: Row, evidence: str, cause: str, *, passed: bool) -> None:
+    """A final refusal: no later read can change it, so it is neither read nor said again."""
+    details["junit_final"] = cause
+    details["junit_failure"] = cause
+    _unverified_junit(details, evidence, passed=passed, state="unreadable")
 
 
 def _unverified_junit(details: Row, evidence: str, *, passed: bool, state: str) -> None:
