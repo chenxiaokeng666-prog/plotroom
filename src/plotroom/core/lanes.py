@@ -18,8 +18,9 @@ from plotroom.core.checklists import (
     invalidate_checklist,
     step_selector,
 )
-from plotroom.core.events import LedgerError, NewEvent
+from plotroom.core.events import FieldSpec, LedgerError, NewEvent
 from plotroom.core.lane_binding import overlapping_keys
+from plotroom.core.merge_lane import branch_belongs_to
 from plotroom.core.merge_notices import retire_merge_notices
 from plotroom.core.roles import OwnershipView
 from plotroom.core.run_reports import validate_identity
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
     from plotroom.core.unit_of_work import UnitOfWork
 
 LANE_WAITING = "lane_waiting"
+LANE_BRANCH_CHANGED = "core.lane_branch_changed"
+LANE_BRANCH_FIELDS = (FieldSpec("lane", "str"), FieldSpec("from", "str"), FieldSpec("to", "str"))
 PROJECTION_REFUSAL = "the PR and head must match the open GitHub projection"
 
 
@@ -47,7 +50,8 @@ class HeadNotProjected(ProjectionRefusal):
     The projection trails a push by up to a poll, so the head given may be right. The ledger
     asks GitHub, outside the transaction, and accepts only what that read confirms. ``mismatch``
     is true when the projection holds the PR at another head. ``version`` is that row's version,
-    or None with no row. ``supersedes`` names the lane whose checklist the call replaces.
+    or None with no row. ``supersedes`` names the lane whose checklist the call replaces. A PR on
+    ``branch``, or on a branch that matches ``branch_pattern``, is the lane's.
     """
 
     def __init__(
@@ -61,10 +65,12 @@ class HeadNotProjected(ProjectionRefusal):
         mismatch: bool,
         version: int | None,
         supersedes: str | None,
+        branch_pattern: str | None = None,
     ) -> None:
         super().__init__(message)
         self.repository = repository
         self.branch = branch
+        self.branch_pattern = branch_pattern
         self.pr = pr
         self.given = given
         self.mismatch = mismatch
@@ -278,14 +284,90 @@ async def ready_lane(
     if not 0 < args["pr"] <= 2**63 - 1 or not args["head_sha"].strip():
         raise LedgerError("invalid", "pr must be positive and head_sha must be non-empty")
     if repository is not None:
-        pr = await uow.open_branch_pull(repository, lane.branch)
+        branch = await _ready_branch(uow, repository, lane, args["pr"])
+        pr = await uow.open_branch_pull(repository, branch)
         if pr is None or pr.number != args["pr"] or pr.head_sha != args["head_sha"]:
-            raise await _projection_mismatch(uow, repository, lane, args, pr)
+            raise await _projection_mismatch(uow, repository, lane, args, pr, branch)
+        if branch != lane.branch:  # bound to the PR's exact branch from now on
+            lane = await rebind_lane(uow, lane, branch)
     await declare_checklist(uow, lane, repository, args)
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
     return await _save(
         uow, replace(lane, state="ready", waiting_on=None, pr=args["pr"], head_sha=args["head_sha"])
     )
+
+
+async def _ready_branch(uow: UnitOfWork, repository: str, lane: Lane, number: int) -> str:
+    """The branch a ``lane_ready`` for PR ``number`` binds: the lane's own, or the PR's branch
+    when the projection holds the PR on another branch that matches the lane's pattern."""
+    held = await uow.pull_request(repository, number)
+    if (
+        lane.branch_pattern is not None
+        and held is not None
+        and held.branch != lane.branch
+        and held.head_repository == repository
+        and branch_belongs_to(lane, held.branch)
+    ):
+        return held.branch
+    return lane.branch
+
+
+def _branch_rule(lane: Lane) -> str:
+    rule = f"the lane's branch {lane.branch}"
+    return rule if lane.branch_pattern is None else f"{rule} or its pattern {lane.branch_pattern}"
+
+
+async def rebind_lane(uow: UnitOfWork, lane: Lane, branch: str) -> Lane:
+    """Bind the lane to ``branch`` instead of its current branch, and record the change.
+
+    A pending checklist on the old branch no longer matches, so it is invalidated and a ready
+    lane is active again. Another open lane bound to that exact branch refuses the change.
+    """
+    for other in await uow.branch_lanes(branch):
+        if other.id != lane.id:
+            raise LedgerError(
+                "conflict", f"lane {other.id!r} is already bound to branch {branch!r}"
+            )
+    # The pattern does not change and the branch matches it, so the worker's other lanes cannot
+    # match the branch: lane_start refused any lane whose keys could meet the pattern.
+    moved = replace(lane, branch=branch)
+    await invalidate_checklist(uow, await uow.find_checklist(lane.id))
+    if moved.state == "ready":
+        moved = replace(moved, state="active", pr=None, head_sha=None)
+    await _save(uow, moved)
+    uow.pull_overlaps_changed()
+    from plotroom.core.unit_of_work import new_event_id  # it imports this module
+
+    await uow.append(
+        NewEvent(
+            "core",
+            LANE_BRANCH_CHANGED,
+            f"{lane.id}:{new_event_id()}",
+            {"lane": lane.id, "from": lane.branch, "to": branch},
+            lane_id=lane.id,
+        )
+    )
+    return moved
+
+
+async def set_lane_branch(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    """The orchestrator binds a lane to another branch that matches its pattern."""
+    lane = await _current(uow, args["lane"])
+    branch: str = args["branch"]
+    if not branch.strip():
+        raise LedgerError("invalid", "branch must be non-empty")
+    if lane.branch_pattern is None:
+        raise LedgerError(
+            "conflict", "the lane has no branch_pattern, so its branch can only be the one it has"
+        )
+    if not branch_belongs_to(lane, branch):
+        raise LedgerError(
+            "conflict",
+            f"branch {branch!r} does not match the lane's pattern {lane.branch_pattern!r}",
+        )
+    if branch == lane.branch:
+        return lane.render()
+    return (await rebind_lane(uow, lane, branch)).render()
 
 
 async def _projection_mismatch(
@@ -294,6 +376,7 @@ async def _projection_mismatch(
     lane: Lane,
     args: dict[str, Any],
     open_pull: PullRequest | None,
+    branch: str,
 ) -> LedgerError:
     """The refusal, saying what the projection holds for the PR and as of when."""
     from plotroom.core.github import PULL_REQUESTS
@@ -303,10 +386,16 @@ async def _projection_mismatch(
     held = await uow.pull_request(repository, number)
     as_of = cursor.as_of if cursor is not None else held.as_of if held is not None else None
     when = f" as of {as_of}" if as_of is not None else ""
+    on = (
+        "the lane's branch"
+        if branch == lane.branch
+        else f"branch {branch}, which its pattern matches"
+    )
     lacking = partial(
         HeadNotProjected,
         repository=repository,
-        branch=lane.branch,
+        branch=branch,
+        branch_pattern=lane.branch_pattern,
         pr=number,
         given=given,
         version=held.version if held is not None else None,
@@ -319,13 +408,16 @@ async def _projection_mismatch(
     elif held.state != "open":
         seen = f"the projection holds PR #{number} as {held.state}{when}"
     elif open_pull is not None and open_pull.number != number:
+        seen = f"the projection holds PR #{open_pull.number} on {on}{when}, not #{number}"
+    elif held.head_repository != repository:
+        seen = f"the projection holds PR #{number} from another repository{when}"
+    elif held.branch != branch:
         seen = (
-            f"the projection holds PR #{open_pull.number} on the lane's branch{when}, not #{number}"
+            f"the projection holds PR #{number} on branch {held.branch}{when}, which is not "
+            f"{_branch_rule(lane)}"
         )
-    elif held.branch != lane.branch:
-        seen = f"the projection holds PR #{number} on branch {held.branch}{when}, not the lane's"
     elif open_pull is None:
-        seen = f"the projection has no single open PR on the lane's branch{when}"
+        seen = f"the projection has no single open PR on {on}{when}"
     else:
         message = (
             f"{PROJECTION_REFUSAL}: the projection holds head {held.head_sha} for PR #{number}"

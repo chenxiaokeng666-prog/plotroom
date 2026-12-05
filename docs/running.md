@@ -160,8 +160,15 @@ interactive terminal UI, the project `.mcp.json` approval flow and Linux were no
 `worktree-<name>`, and it stays on that branch until it checks out another.
 
 **Key each lane to the branch its pull request comes from.** `lane_ready` accepts a pull request
-only on the lane's `branch`, so name the branch the session works on there. When the lane also has a
-`branch_pattern`, the pattern alone binds sessions, so make it cover `branch` too.
+on the lane's `branch`, so name the branch the session works on there. When the lane also has a
+`branch_pattern`, the pattern alone binds sessions, so make it cover `branch` too, and `lane_ready`
+also accepts a pull request on any other branch the pattern matches. The lane is then bound to that
+exact branch: its `branch` becomes the pull request's, the change is recorded as a
+`core.lane_branch_changed` event, and polls and merges follow the new branch from then on. The
+orchestrator can do the same with `lane_branch(lane, branch)`, which takes only a branch the
+lane's pattern matches. A pending checklist on the old branch is invalidated and a ready lane is
+active again. Either is refused when another open lane is bound to that exact branch. A refused
+`lane_ready` names the branch it found and the lane's branch and pattern it compared.
 
 **When a session is bound to no lane**, board reads work, and writes, `ack`, `ingest`, `pr_ci` and
 `ci_log` are refused with the reason:

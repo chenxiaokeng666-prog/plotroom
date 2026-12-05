@@ -633,11 +633,28 @@ def build_app(
         request_id: str,
         checklist: list[ReadyChecklistEntry] | None = None,
     ) -> dict[str, Any]:
-        """Report the pull request and head ready for review with optional post-merge steps."""
+        """Report the pull request and head ready for review with optional post-merge steps.
+
+        A lane with a branch_pattern takes a PR on any branch the pattern matches, and is bound
+        to that exact branch from then on."""
         args: dict[str, Any] = {"lane": lane, "pr": pr, "head_sha": head_sha}
         if checklist is not None:
             args["checklist"] = [entry.model_dump() for entry in checklist]
         return await execute_command(ctx, "lane_ready", request_id, args)
+
+    @server.tool()
+    async def lane_branch(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        lane: str,
+        branch: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """Bind a lane with a branch_pattern to another branch that matches the pattern.
+
+        Orchestrator only. A pending checklist on the old branch is invalidated."""
+        return await execute_command(
+            ctx, "lane_branch", request_id, {"lane": lane, "branch": branch}
+        )
 
     @server.tool()
     async def lane_archive(  # pyright: ignore[reportUnusedFunction]

@@ -61,6 +61,7 @@ TOOL_NAMES = {
     "wait",
     "lane_start",
     "lane_update",
+    "lane_branch",
     "lane_ready",
     "lane_archive",
     "checklist_done",
@@ -98,6 +99,7 @@ WRITER_TOOLS = {
     "release",
     "lane_start",
     "lane_update",
+    "lane_branch",
     "lane_ready",
     "lane_archive",
     "checklist_done",
@@ -610,6 +612,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert payload["ok"], payload
                 called.add(name)
         await call("lane_update", lane="lane", waiting_on="orchestrator")
+        await call("lane_branch", lane="lane", branch="demo-2", error="conflict")  # no pattern
         item = (await call("next"))["items"][0]
         assert (await call("wait", cursor=0, timeout=0))["item"] == item
         assert (await call("ack", item=item["id"]))["state"] == "snoozed"
@@ -809,6 +812,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 "work_items": [],
             },
             "lane_update": {"lane": "fixture", "waiting_on": None},
+            "lane_branch": {"lane": "fixture", "branch": "fixture-2"},
             "lane_ready": {"lane": "fixture", "pr": 1, "head_sha": "a" * 40},
             "lane_archive": {"lane": "fixture"},
             "checklist_done": {"lane": "fixture", "step": "fixture"},

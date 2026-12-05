@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from fnmatch import fnmatchcase
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -772,8 +773,9 @@ class Ledger:
     ) -> Callable[[UnitOfWork], Awaitable[None]]:
         """Read the PR the projection lacks; return how to project it, or raise the refusal.
 
-        Only a fresh read showing the PR open, from the repository, on the lane's branch and at
-        the given head confirms it. The refusal says nothing a read did not show.
+        Only a fresh read showing the PR open, from the repository, on the lane's branch or one
+        its pattern matches, and at the given head confirms it. The refusal says nothing a read
+        did not show.
         """
         read = self.read_open_pull
         pull = None
@@ -786,14 +788,24 @@ class Ledger:
                 f"{refusal.message}; GitHub's head for the PR is {pull.head_sha}, "
                 "so the given head is not its head",
             )
-        if pull is None or (
-            pull.state,
-            pull.number,
-            pull.head_repository,
-            pull.branch,
-            pull.head_sha,
-        ) != ("open", refusal.pr, refusal.repository, refusal.branch, refusal.given):
+        if pull is None or (pull.state, pull.number, pull.head_repository, pull.head_sha) != (
+            "open",
+            refusal.pr,
+            refusal.repository,
+            refusal.given,
+        ):
             raise LedgerError("conflict", refusal.message)
+        if pull.branch != refusal.branch and (
+            refusal.branch_pattern is None or not fnmatchcase(pull.branch, refusal.branch_pattern)
+        ):
+            rule = f"the lane's branch {refusal.branch}"
+            if refusal.branch_pattern is not None:
+                rule += f" or its pattern {refusal.branch_pattern}"
+            raise LedgerError(
+                "conflict",
+                f"{refusal.message}; GitHub has PR #{refusal.pr} on branch {pull.branch}, which is "
+                f"not {rule}",
+            )
         as_of = format_time(self._clock.now())
         merges = await self._confirmed_head_merges(
             refusal.repository, (pull,), superseded=refusal.supersedes

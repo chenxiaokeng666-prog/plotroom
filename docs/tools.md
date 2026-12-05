@@ -14,7 +14,8 @@ waiting on the orchestrator, PRs ready to merge, stale questions and missing act
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
 *Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (acknowledge every open item
-of one kind, orchestrator only), `lane_archive`.*
+of one kind, orchestrator only), `lane_branch` (bind a lane with a `branch_pattern` to another
+matching branch, orchestrator only), `lane_archive`.*
 
 **Merge safely.** `merge_gate(pr)` returns `MERGE` or `REFUSE` for the exact PR head, with its
 reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base

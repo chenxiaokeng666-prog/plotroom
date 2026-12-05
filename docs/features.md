@@ -171,7 +171,9 @@ still waives a red verdict and the wait for a run that is already in progress.
 An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label
 stay out of the live queue. Each lane can set a case-sensitive `branch_pattern`
-with `lane_start`. The exact lane branch is the default.
+with `lane_start`. The exact lane branch is the default. `lane_ready` on a pull request whose branch
+matches the pattern binds the lane to that branch, and the orchestrator can rebind it with
+`lane_branch` ([running](running.md#share-one-worker-token-between-lane-sessions)).
 
 The live controller logs verdict changes and creates a `merge_ready` item
 for the clerk, or for the orchestrator when the project has no clerk token.
@@ -440,7 +442,8 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its
 current head SHA before `lane_ready` can attach one. When the projection holds another head for the
 PR, or has no row for it yet, `lane_ready` reads the PR from GitHub in the same call. If that fresh
-read shows the PR open, from the repository itself, on the lane's branch and at the head you gave,
+read shows the PR open, from the repository itself, on the lane's branch (or one its
+`branch_pattern` matches) and at the head you gave,
 Plotroom records the row and accepts the call, so a new push or a new PR needs no wait. If a poll
 changed the row while GitHub was read, the poll's row stands. A row the
 read adds is kept only if the call is accepted. Before the first pull request list poll has
