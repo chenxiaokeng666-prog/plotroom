@@ -47,7 +47,6 @@ from plotroom.core.github import (
 from plotroom.core.github_projection import (
     CHECKS,
     MAIN,
-    MAIN_CI,
     GitHubRecord,
     GitHubResource,
     apply_resource,
@@ -705,8 +704,9 @@ UNREAD_SIZES = {
 class Unread(Backlog):
     """A backlog whose default branch can be read, with faults a test turns on.
 
-    ``main`` names the heads of the default branch's runs, newest first, completed unless in
-    ``unfinished``; ``workflow`` those of the configured workflow's successful runs. The tip is
+    ``main`` names the heads of the default branch's runs, newest first; ``workflow`` those of
+    the configured workflow's successful runs. A run of ``main`` is completed unless in
+    ``unfinished``. The tip is
     ``MAIN_HEAD``, which has no checks. A path ending in a ``broken`` suffix answers that
     status. A run in ``running`` is still in progress. A run in ``split`` gives each of its
     checks a suite, and so a run lookup, of its own; the checks of a run in ``passed``
@@ -1024,7 +1024,7 @@ async def test_a_check_still_open_after_a_full_read_is_closed_and_looked_up_afre
         assert await attempts(ledger, backlog, 1) == 0
         assert (
             "Unread heads with open JUnit lookups this poll: 1 selected, 1 read, 1 closed "
-            "(3 checks unread), 0 left for a later poll"
+            "(4 checks unread), 0 left for a later poll"
         ) in caplog.messages
         await next_poll(poller, client, clock, backlog)
         assert not sweep_reads(backlog)
@@ -1217,25 +1217,59 @@ async def test_the_sweep_adds_no_read_for_open_held_or_main_window_heads(
     assert swept[1:] == plain[1:]
 
 
-@pytest.mark.parametrize("listed", ["main", "workflow"])
-async def test_a_head_the_default_branchs_reads_still_list_is_not_swept(
-    tmp_path: Path, listed: str
-) -> None:
-    # A former tip whose runs are all in progress, and an older success of the configured
-    # workflow: neither is a head the poll targets, and both are read again later.
-    if listed == "main":
-        backlog = Unread(1, 3, main=(1,), unfinished=frozenset({1}))
-    else:
-        backlog = Unread(1, 3, workflow=(1,))
-    workflow = "ci.yml" if listed == "workflow" else None
-    async with sweeping(tmp_path, backlog, ci_workflow=workflow) as (ledger, poller, client, clock):
+async def test_a_former_tip_with_a_run_still_in_progress_is_not_swept(tmp_path: Path) -> None:
+    # Not a head the poll targets, and read again when its run completes.
+    backlog = Unread(1, 3, main=(1,), unfinished=frozenset({1}))
+    async with sweeping(tmp_path, backlog) as (ledger, poller, client, clock):
         await seed_heads(ledger, backlog, (1,))
         await next_poll(poller, client, clock, backlog)
-        stored = await ledger.github_resource(REPO, MAIN if listed == "main" else MAIN_CI)
+        stored = await ledger.github_resource(REPO, MAIN)
         assert stored is not None
         assert [row.fields["head_sha"] for row in stored.records] == [backlog.head(1)]
         assert not heads_read(backlog)
         assert await open_count(ledger, backlog, (1,)) == 3
+
+
+async def test_a_completed_run_still_listed_outside_the_check_window_is_swept(
+    tmp_path: Path,
+) -> None:
+    # A completed success of the configured workflow stays listed but is no head the poll
+    # reads. A listing that never changes must not hold its lookups open.
+    backlog = Unread(1, 3, workflow=(1,))
+    async with sweeping(tmp_path, backlog, ci_workflow="ci.yml") as (ledger, poller, client, clock):
+        await seed_heads(ledger, backlog, (1,))
+        await next_poll(poller, client, clock, backlog)
+        assert heads_read(backlog) == [1]
+        assert await open_count(ledger, backlog, (1,)) == 0
+
+
+async def test_a_lookup_open_only_in_the_kept_failures_is_ended(tmp_path: Path) -> None:
+    # GitHub no longer lists the failed check whose lookup is open: only the head's kept
+    # failures hold it. The sweep still finds the head and ends it.
+    backlog = Unread(1, 1)
+    async with sweeping(tmp_path, backlog) as (ledger, poller, client, clock):
+        await seed_heads(ledger, backlog, (1,))
+        head = backlog.head(1)
+        seeded = await ledger.github_resource(REPO, CHECKS, head)
+        assert seeded is not None
+        (listed,) = seeded.records
+        fields = {**listed.fields, "id": 999, "name": "gone"}
+        gone = {"fields": fields, "details": {**listed.details, "junit_state": "deferred"}}
+        settled = replace(listed, details={**listed.details, "junit_state": "no_report"})
+        history = {"999": gone}
+        stored = replace(seeded, records=(settled,), attributes={"prior_failures": history})
+        await ledger.run("system", lambda uow: uow.save_github_resource(REPO, CHECKS, head, stored))
+        await next_poll(poller, client, clock, backlog)
+        assert heads_read(backlog) == [1]
+        read = await ledger.github_resource(REPO, CHECKS, head)
+        assert read is not None
+        details = read.attributes["prior_failures"]["999"]["details"]
+        assert (details["junit_state"], details["junit_failure"]) == (
+            "unreadable",
+            "not read again: no pull request reads this head any longer",
+        )
+        await next_poll(poller, client, clock, backlog)
+        assert not heads_read(backlog)
 
 
 @pytest.mark.parametrize("broken", [False, True])
@@ -1306,13 +1340,14 @@ async def test_the_unread_selection(tmp_path: Path, kind: str) -> None:
     def head(run: int) -> str:
         return backlog.head(run)
 
-    async def stored(run: int, state: str | None) -> None:
+    async def stored(run: int, state: str | None, history: dict[str, Any] | None = None) -> None:
         details: dict[str, Any] = {"pull_numbers": []}
         if state is not None:
             details["junit_state"] = state
         fields = {"id": run, "name": "test", "head_sha": head(run), "status": "completed"}
         row = GitHubRecord(str(run), "check_run", fields, details=details)
-        resource = GitHubResource((row,))
+        kept = {"prior_failures": history} if history else {}
+        resource = GitHubResource((row,), attributes=kept)
         await ledger.run(
             "system", lambda uow: uow.save_github_resource(REPO, CHECKS, head(run), resource)
         )
@@ -1326,6 +1361,11 @@ async def test_the_unread_selection(tmp_path: Path, kind: str) -> None:
         for run, state in enumerate((None, "no_report", "unreadable"), start=1):
             await stored(run, state)  # nothing open
         assert await selected() == []
+        # An open lookup among the kept failures alone is found too.
+        history = {"99": {"fields": {}, "details": {"junit_state": "retry_deferred"}}}
+        await stored(3, "no_report", history)
+        assert await selected() == [3]
+        await stored(3, "unreadable")
         for run, state in enumerate(JUNIT_OPEN_STATES, start=4):
             await stored(run, state)
         assert await selected() == [4, 5, 6, 7]
@@ -1388,6 +1428,9 @@ async def test_selecting_unread_heads_reads_only_the_rows_with_open_lookups(
     assert [step for step in steps if "res " in step] == [
         "SEARCH res USING INDEX github_checks_open_junit (repository=?)"
     ], steps
+    # Each such head looks up only the pull requests that point at it.
+    (pulls,) = [step for step in steps if step.startswith("SEARCH pr ") or "SCAN pr" in step]
+    assert "ix_github_pull_head (repository=? AND head_sha=?)" in pulls, steps
 
 
 async def test_the_upgrade_makes_stored_unread_heads_selectable(tmp_path: Path) -> None:

@@ -419,11 +419,13 @@ still reaches these rules.
 
 A head that no PR reads again can still have open JUnit reads: a head its PR has moved off, one
 seen only on the default branch and since left behind, or the head of a closed or merged PR
-already marked done. Such a head is one whose checks have a read open (deferred, waiting for a
-retry, pending or unavailable), at which every tracked PR is closed or merged and marked done (an
-open PR, a held one, and one released or still waiting for its full read all count as reading
-it), which the poll did not read for the default branch or for a PR, and which no run in its reads
-of the default branch, or of `ci_workflow`, lists, whatever the run's status. After the held pass,
+already marked done. Such a head is one whose checks, or the failures kept from earlier reads of
+them, have a read open (deferred, waiting for a retry, pending or unavailable), at which every
+tracked PR is closed or merged and marked done (an open PR, a held one, and one released or still
+waiting for its full read all count as reading it), which the poll did not read for the default
+branch or for a PR, and which holds no run still in progress in its reads of the default branch,
+or of `ci_workflow`. A completed run that is still listed but outside the read window does not
+keep its head. After the held pass,
 a sweep reads the checks of up to four such heads, those an earlier read left waiting without
 spending an attempt first, then those never visited, then those visited longest ago, with 8 JUnit
 lookups and 8 seconds of its own, so what a report says still reaches the rules above, a flake

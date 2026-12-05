@@ -368,7 +368,8 @@ HELD_JUNIT_TARGETS = text(
 )
 # Heads with open JUnit lookups that no pull request reads again: no PR at them is open or lacks
 # the done stamp of its detail read, and the poll did not target them (``:heads``). The terms on
-# ``resource`` and ``records`` repeat the partial index's, which holds only rows with open lookups.
+# ``resource``, ``records`` and ``attributes`` (the failures kept from earlier reads) repeat the
+# partial index's, which holds only rows with open lookups.
 # Heads a visit left waiting come first, then those never visited, then those visited longest ago.
 UNREAD_JUNIT_HEADS = text("""
     SELECT res.scope FROM github_resources AS res INDEXED BY github_checks_open_junit
@@ -379,13 +380,17 @@ UNREAD_JUNIT_HEADS = text("""
         OR instr(res.records, '"junit_state": "retry_deferred"') > 0
         OR instr(res.records, '"junit_state": "pending"') > 0
         OR instr(res.records, '"junit_state": "unavailable"') > 0
+        OR instr(res.attributes, '"junit_state": "deferred"') > 0
+        OR instr(res.attributes, '"junit_state": "retry_deferred"') > 0
+        OR instr(res.attributes, '"junit_state": "pending"') > 0
+        OR instr(res.attributes, '"junit_state": "unavailable"') > 0
       )
       AND res.scope NOT IN (SELECT value FROM json_each(:heads))
-      AND res.scope NOT IN (
-        SELECT pr.head_sha FROM github_pull_requests AS pr
+      AND NOT EXISTS (
+        SELECT 1 FROM github_pull_requests AS pr
         LEFT JOIN github_fetch_cursors AS detail
           ON detail.repository = pr.repository AND detail.resource = :prefix || pr.number
-        WHERE pr.repository = :repository
+        WHERE pr.repository = res.repository AND pr.head_sha = res.scope
           AND (pr.state = 'open' OR detail.watermark IS NULL
                OR detail.watermark != (pr.updated_at || ':' || pr.version))
       )

@@ -1183,7 +1183,16 @@ class MemoryStore:
             and resource == CHECKS
             and scope not in read
             and scope not in targeted
-            and any(row.details.get("junit_state") in JUNIT_OPEN_STATES for row in result.records)
+            and any(
+                details.get("junit_state") in JUNIT_OPEN_STATES
+                for details in (
+                    *(row.details for row in result.records),
+                    *(
+                        row["details"]
+                        for row in result.attributes.get("prior_failures", {}).values()
+                    ),
+                )
+            )
         ]
         return tuple(sorted(heads, key=visited)[:UNREAD_JUNIT_HEAD_BUDGET])
 

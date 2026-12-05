@@ -281,6 +281,17 @@ def _open_reads(checks: GitHubResource) -> list[str]:
     ]
 
 
+def _open_kept(checks: GitHubResource) -> list[str]:
+    """The checks whose JUnit read is open only among the failures kept from earlier reads."""
+    listed = {row.key for row in checks.records}
+    history: dict[str, Any] = checks.attributes.get("prior_failures", {})
+    return [
+        key
+        for key, row in history.items()
+        if key not in listed and row["details"].get("junit_state") in JUNIT_OPEN_STATES
+    ]
+
+
 def _open_passes(checks: GitHubResource | None) -> set[int]:
     """The passed checks whose stored JUnit read is open."""
     if checks is None:
@@ -330,7 +341,7 @@ async def _record_unread_visit(
     if ended != checks:
         await uow.save_github_resource(repository, CHECKS, sha, ended)
     await uow.save_fetch_cursor(repository, scope, FetchCursor("", now, 1))  # attempts start over
-    return len(_open_reads(checks))
+    return len(_open_reads(checks)) + len(_open_kept(checks))
 
 
 async def _leave_unread(uow: UnitOfWork, pull: PullRequest, checks: GitHubResource) -> None:
@@ -1078,13 +1089,16 @@ class GitHubDetailPoller:
             # Without main's reads, a head of main's could look unread. Every head they list is
             # left to them, whatever its run's status: a run that completes is read again.
             if main is not None and (self.ci_workflow is None or main_ci is not None):
-                listed = {
+                # A listed run still in progress makes its head one the poll will read again. A
+                # completed run outside the read window may stay listed for good.
+                pending = {
                     run.fields["head_sha"]
                     for resource in (main, main_ci)
                     if resource is not None
                     for run in resource.records
+                    if run.fields["status"] != "completed"
                 }
-                await self._sweep_unread_heads(client, token, listed | targets.keys())
+                await self._sweep_unread_heads(client, token, pending | targets.keys())
 
     async def _drain_held_merges(
         self,
@@ -1186,7 +1200,7 @@ class GitHubDetailPoller:
         """End the JUnit lookups of heads no pull request reads again, on a budget of their own.
 
         Up to ``UNREAD_JUNIT_HEAD_BUDGET`` heads with open lookups are selected, none of them
-        ``targeted`` by this poll or listed by its reads of the default branch. Each is read once
+        ``targeted`` by this poll or held by a listed run still in progress. Each is read once
         more, with no JUnit cooldown and with its passed checks whose lookup is open looked up as
         recoveries, so the usual rules judge what its reports say. A read that leaves no check
         waiting for a lookup closes the head: whatever is still open gets ``unreadable``. A read

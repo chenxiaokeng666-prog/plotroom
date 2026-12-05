@@ -93,6 +93,19 @@ context: []
 - 2026-12-05, review: a visit that leaves a check waiting and spends nothing now marks the head's cursor `next`, which the selection orders first (SQL and fake); unrecorded, it could sort behind a never-visited head. Attempts are encoded as `generation - 1`, replacing the `closed` watermark.
 - 2026-12-05, review: `docs/features.md` says a check that already holds its report re-reads its annotations on each later sweep visit.
 
+- 2026-12-05 (PR review, three findings): (1) the sweep excludes only the targeted heads and the
+  heads of listed main or CI runs still in progress; a completed run listed outside the read
+  window kept its head's lookups open for good. This narrows the earlier "listed in any record"
+  exclusion, and the closed state is not carried, so a head that re-enters the window is looked up
+  afresh. (2) A lookup open only among the head's kept failures selects the head too: the partial
+  index and the query cover `attributes`, and the close counts those checks. This widens the
+  frozen "stored checks" to the failures kept with them. (3) The unread test is a `NOT EXISTS` per
+  candidate head, with an index on pull requests by head in the same migration. Tests:
+  `test_a_completed_run_still_listed_outside_the_check_window_is_swept`,
+  `test_a_lookup_open_only_in_the_kept_failures_is_ended`, the history case of
+  `test_the_unread_selection`, and the plan assertion in
+  `test_selecting_unread_heads_reads_only_the_rows_with_open_lookups`; each failed first.
+
 ## Review Triage Log
 
 Pass 1 (quick lens): 1 medium, 5 low, 0 false, 0 maybe-false.
