@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from plotroom.adapters.github import GitHubHTTPError, GitHubRateLimited, GitHubUnavailable
-from plotroom.adapters.github.junit import JUnitReader
+from plotroom.adapters.github.junit import JUnitFinal, JUnitReader
 from plotroom.adapters.github.junit_xml import JUnitEvidenceError
 from plotroom.adapters.github.kodus_review import parse_review_check
 from plotroom.adapters.github.read import (
@@ -298,6 +298,19 @@ async def _read_junit(
 ) -> None:
     details = check.details
     pass_annotations: list[Row] = details[evidence] if passed else []
+    if (
+        cached is not None
+        and cached.details.get("junit_state") == "unreadable"
+        and cached.fields == check.fields
+        and details.get("completed_at") is not None
+        and all(
+            cached.details.get(key) == details.get(key) for key in ("completed_at", *JUNIT_IDENTITY)
+        )
+    ):
+        # A final refusal: no later read can change it, so it is neither read nor said again.
+        _keep_failure_cause(details, cached)
+        _unverified_junit(details, evidence, passed=passed, state="unreadable")
+        return
     previously_attempted = False
     if (
         cached is not None
@@ -348,6 +361,10 @@ async def _read_junit(
             report = await reader.evidence(check.fields, details["suite_id"], passed=passed)
     except GitHubRateLimited:
         raise
+    except JUnitFinal as exc:
+        _say_failure(check, cached, _lookup_failure(exc))
+        _unverified_junit(details, evidence, passed=passed, state="unreadable")
+        return
     except (
         GitHubUnavailable,
         httpx.RequestError,

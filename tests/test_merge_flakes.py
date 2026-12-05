@@ -600,6 +600,7 @@ SAME_HEAD_RECOVERIES: list[tuple[bool, tuple[dict[str, Any], ...], int | None]] 
     (True, ({"passed_tests": []},), None),
     (True, ({"passed_tests": [{"path": "test.py", "test_id": "different"}]},), None),
     (False, ({"junit_state": "deferred"}, {}), None),
+    (False, ({"junit_state": "unreadable"}, {}), None),
     (False, ({"junit_miss_remaining": 2, "passed_tests": []},), 102),
     (
         False,
@@ -696,9 +697,10 @@ async def test_same_head_structured_recovery_evaluates_later_test_results(
         assert proof.kind == MAIN_FLAKE_EVENT
 
 
+@pytest.mark.parametrize("state", ["deferred", "unavailable", "unreadable"])
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_known_empty_failure_proves_nothing_until_the_pass_junit_resolves(
-    legacy: bool,
+    legacy: bool, state: str
 ) -> None:
     failure = GitHubRecord(
         "101",
@@ -711,7 +713,7 @@ async def test_known_empty_failure_proves_nothing_until_the_pass_junit_resolves(
         failure.key,
         "check_run",
         {**status(101, "test", "success"), "head_sha": FIRST},
-        details={"junit_state": "deferred"},
+        details={"junit_state": state},
     )
     checks = GitHubResource(
         (success,),
@@ -777,9 +779,12 @@ def _same_head_pair(
         ({"junit_state": "unavailable"}, {}, False),
         ({"junit_state": "deferred"}, {}, False),
         ({"junit_state": "retry_deferred"}, {}, False),
+        ({"junit_state": "unreadable"}, {}, False),
+        ({"junit_state": "unreadable", "annotations": [RUNNER_EXIT]}, {}, False),
         ({"junit_state": "unavailable", "annotations": [RUNNER_EXIT]}, {}, False),
         ({"annotations": []}, {"junit_state": "deferred"}, False),
         ({"annotations": [RUNNER_EXIT]}, {"junit_state": "unavailable"}, False),
+        ({"annotations": []}, {"junit_state": "unreadable"}, False),
     ],
 )
 def test_a_same_head_pass_with_no_named_test_is_a_check_candidate(

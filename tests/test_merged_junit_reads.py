@@ -73,6 +73,35 @@ async def test_a_merged_pr_stays_polled_until_its_junit_reads_end(
         await store.close()
 
 
+async def test_a_final_junit_state_does_not_hold_a_merged_pr(tmp_path: Path) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(github_repository=REPO), clock, github_repository=REPO)
+    ledger.start()
+    poller = GitHubDetailPoller(
+        ledger,
+        clock,
+        GitHubReadClient(API, REPO),
+        LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None),
+    )
+    try:
+        observed = ObservedPull(4, "worker", FIRST, REPO, "merged", NOW, "")
+        await ledger.run("system", lambda uow: apply_pull_poll(uow, REPO, None, (observed,), NOW))
+        await ledger.run(
+            "system",
+            lambda uow: apply_resource(uow, REPO, CHECKS, FIRST, head_checks("unreadable"), NOW),
+        )
+        pull = await ledger.pull_request(REPO, 4)
+        assert pull is not None
+        await poller._record_pull_attempt(pull, True)  # pyright: ignore[reportPrivateUsage]
+        # No later read can change a final state, so nothing is left to wait for.
+        assert not any(target.number == 4 for target in await ledger.github_pull_targets(REPO))
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
 async def test_the_upgrade_reads_merged_prs_with_an_open_junit_read_again(tmp_path: Path) -> None:
     prior = alembic_config(_migrations_at(tmp_path / "before", "0028"))
     store = SqliteStore("demo", tmp_path)

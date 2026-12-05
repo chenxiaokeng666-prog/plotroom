@@ -118,10 +118,12 @@ def same_head_recovery(failure: GitHubRecord, success: GitHubRecord) -> bool:
 
 
 def _junit_unresolved(check: GitHubRecord) -> bool:
+    # An unreadable report is final but still unknown: it proves nothing either way.
     return check.details.get("junit_state") in (
         "deferred",
         "retry_deferred",
         "unavailable",
+        "unreadable",
     )
 
 
