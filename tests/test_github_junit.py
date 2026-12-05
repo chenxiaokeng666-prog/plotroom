@@ -838,11 +838,13 @@ async def test_junit_does_not_replace_a_later_structured_annotation(blob: Archiv
 
 
 @pytest.mark.parametrize("run_status", ["queued", "in_progress"])
+@pytest.mark.parametrize("missing_completion", [False, True])
 async def test_a_missing_report_is_retried_while_the_attempt_is_active(
-    blob: ArchiveServer, run_status: str
+    blob: ArchiveServer, run_status: str, missing_completion: bool
 ) -> None:
     fixture = JUnitFixture(blob, "missing", single_check=True)
     fixture.run_status = run_status
+    fixture.missing_completion = missing_completion
     api = GitHubReadClient(blob.origin, REPO)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fixture.handle)) as client:
         absent = await fetch_checks(api, client, "fixture", FIRST)
@@ -851,11 +853,13 @@ async def test_a_missing_report_is_retried_while_the_attempt_is_active(
         looked_up = fixture.lookups.copy()
         fixture.junit_fault = "job_unavailable"
         for remaining in reversed(range(JUNIT_MISS_REFRESHES)):
+            fixture.missing_completion = missing_completion or remaining == JUNIT_MISS_REFRESHES - 1
             absent = await fetch_checks(api, client, "fixture", FIRST, absent)
             assert absent.records[0].details["annotations"] == []
             assert absent.records[0].details["junit_state"] == "pending"
             assert absent.records[0].details["junit_miss_remaining"] == remaining
             assert fixture.lookups == looked_up
+        fixture.missing_completion = False
         unavailable = await fetch_checks(api, client, "fixture", FIRST, absent)
         assert unavailable.records[0].details["junit_state"] == "unavailable"
         assert unavailable.records[0].details["annotations"] == []
@@ -883,6 +887,7 @@ async def test_an_annotation_gap_keeps_an_active_attempt_eligible_for_retry(
         assert result.records[0].details["junit_state"] == "pending"
         looked_up = fixture.lookups.copy()
         fixture.check_gap = "annotations"
+        result = replace(result, complete=False)  # an intervening check-list failure
         for _ in range(2):
             result = await fetch_checks(api, client, "fixture", FIRST, result)
             assert result.records[0].details["junit_state"] == "unavailable"

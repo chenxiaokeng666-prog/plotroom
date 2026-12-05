@@ -44,8 +44,13 @@ regressions failed against the original code at the state and merged-hold assert
 - Medium, patched. An exact job's final result survives a missing completion timestamp.
   Matching a known timestamp when both reads have one preserves check identity.
 
+- Medium, patched after Kody review. An incomplete prior check list retains open JUnit
+  state for queue tracking when the current annotation read fails.
+- Medium, patched after Kody review. A matching active attempt honors its cooldown when
+  GitHub omits the completion timestamp.
+
 ## Verification
 
 - Run targeted JUnit regressions before and after the change. Exercise a completed current attempt, a superseded attempt, a running or queued attempt, and an already held merged pull request.
 - Run `uv run pytest -n auto`, both Ruff checks, dependency check, and Pyright.
-- Result. All 2,992 tests passed. Ruff, depcheck, and Pyright passed.
+- Result. All 2,994 tests passed after the review updates. Ruff, depcheck, and Pyright passed.

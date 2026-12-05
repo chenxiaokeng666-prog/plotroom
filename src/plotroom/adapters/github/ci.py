@@ -179,13 +179,7 @@ async def fetch_checks(
     junit = JUnitReader(api, client, token) if include_junit else None
     junit_pending: list[tuple[GitHubRecord, GitHubRecord | None, str, bool, bool]] = []
     prior = (
-        {
-            record.fields["id"]: record
-            for record in previous.records
-            if previous.complete or record.details.get("junit_state") == "no_report"
-        }
-        if previous is not None
-        else {}
+        {record.fields["id"]: record for record in previous.records} if previous is not None else {}
     )
     async for row in api.pages(
         client,
@@ -226,9 +220,19 @@ async def fetch_checks(
             cached = prior.get(fields["id"])
             if app_slug in (None, "github-actions"):
                 _carry_final_junit(details, fields, cached)
-            if cached is not None and cached.details.get("completed_at") != details.get(
-                "completed_at"
-            ):
+            completion = details.get("completed_at")
+            prior_completion = cached.details.get("completed_at") if cached is not None else None
+            same_completion = completion == prior_completion
+            was_open = (
+                cached is not None
+                and cached.fields == fields
+                and (same_completion or completion is None or prior_completion is None)
+                and (
+                    cached.details.get("junit_state") in JUNIT_OPEN_STATES
+                    or "junit_miss_remaining" in cached.details
+                )
+            )
+            if not (same_completion or was_open):
                 cached = None
             evidence = "passed_tests" if passed else "annotations"
             actions_check = junit is not None and app_slug == "github-actions"
@@ -245,8 +249,8 @@ async def fetch_checks(
             if has_junit_metadata or prior_junit_identity:
                 details["junit_eligible"] = True
             if previous is not None and not previous.complete:
-                # The exact check's final result survives a list failure. Annotation reuse
-                # and retry cooldowns still require a complete previous result.
+                # Keep the exact check's lookup state across a list failure. Annotation
+                # reuse and retry cooldowns still require a complete previous result.
                 cached = None
             output = row.get("output")
             count = obj(output).get("annotations_count") if isinstance(output, dict) else None
@@ -255,6 +259,7 @@ async def fetch_checks(
             if type(count) is int and 0 <= count <= 300:
                 if (
                     cached
+                    and same_completion
                     and cached.details.get("annotation_count") == count
                     and not cached.details.get("junit_evidence")
                     and not prior_junit_identity
@@ -283,14 +288,7 @@ async def fetch_checks(
                         for entry in details[evidence]
                     ):
                         junit_pending.append((check, cached, evidence, False, has_junit_metadata))
-                elif (
-                    cached is not None
-                    and cached.fields == fields
-                    and (
-                        cached.details.get("junit_state") in JUNIT_OPEN_STATES
-                        or "junit_miss_remaining" in cached.details
-                    )
-                ):
+                elif was_open:
                     # An annotation gap cannot take an outstanding report off the queue.
                     junit_pending.append((check, cached, evidence, False, False))
         checks.append(check)
@@ -357,7 +355,10 @@ async def _read_junit(
     if (
         cached is not None
         and cached.fields == check.fields
-        and details.get("completed_at") is not None
+        and (
+            details.get("completed_at") is not None
+            or cached.details.get("junit_state") == "pending"
+        )
         and all(
             cached.details.get(key) == details[key]
             for key in ("app_id", "suite_id", "annotation_count")
