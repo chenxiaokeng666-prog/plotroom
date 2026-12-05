@@ -38,6 +38,9 @@ from plotroom.core.github import (
     PULL_REQUESTS,
     SNAPSHOT_HEALTH,
     TERMINAL_PULL_DETAIL_BUDGET,
+    UNREAD_HEAD_NEXT,
+    UNREAD_HEAD_PREFIX,
+    UNREAD_JUNIT_HEAD_BUDGET,
     FetchCursor,
     FetchRetry,
     GitHubSummary,
@@ -45,6 +48,7 @@ from plotroom.core.github import (
 )
 from plotroom.core.github_projection import (
     ASK_COMMENT_HISTORY,
+    CHECKS,
     COMMENTS,
     ISSUE_TREE,
     ISSUES,
@@ -63,6 +67,7 @@ from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.ledger import Ledger
 from plotroom.core.log_retention import KeptLog
 from plotroom.core.main_red import JOB_LOGS
+from plotroom.core.merge_flakes import JUNIT_OPEN_STATES
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item, visible
 from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
@@ -1147,6 +1152,49 @@ class MemoryStore:
         ]
         held.sort(key=lambda row: self._detail_priority(repository, row))
         return tuple(held[:HELD_JUNIT_PULL_BUDGET])
+
+    async def github_unread_junit_heads(
+        self, repository: str, targeted: Collection[str]
+    ) -> tuple[str, ...]:
+        def reads(row: PullRequest) -> bool:
+            attempt = self._detail_cursor(repository, row)
+            return (
+                row.state == "open"
+                or attempt is None
+                or attempt.watermark != f"{row.updated_at}:{row.version}"
+            )
+
+        read = {
+            row.head_sha
+            for row in self._pulls.values()
+            if row.repository == repository and reads(row)
+        }
+
+        def visited(head: str) -> tuple[bool, str, str]:
+            cursor = self._fetch_cursors.get((repository, f"{UNREAD_HEAD_PREFIX}{head}"))
+            if cursor is None:
+                return (True, "", head)
+            return (cursor.watermark != UNREAD_HEAD_NEXT, cursor.as_of, head)
+
+        heads = [
+            scope
+            for (owner, resource, scope), result in self._github_resources.items()
+            if owner == repository
+            and resource == CHECKS
+            and scope not in read
+            and scope not in targeted
+            and any(
+                details.get("junit_state") in JUNIT_OPEN_STATES
+                for details in (
+                    *(row.details for row in result.records),
+                    *(
+                        row["details"]
+                        for row in result.attributes.get("prior_failures", {}).values()
+                    ),
+                )
+            )
+        ]
+        return tuple(sorted(heads, key=visited)[:UNREAD_JUNIT_HEAD_BUDGET])
 
     async def github_pending_merge_shas(
         self, repository: str, as_of: str, limit: int

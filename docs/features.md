@@ -190,8 +190,9 @@ repository, use the verdict and pinned command for a human or clerk to act on.
 
 Each polling pass refreshes details for up to 17 complete open PRs and up to
 two terminal PRs awaiting enrichment, and reads the checks of up to 16 merged PRs held
-for an open JUnit read (see below). The gate refuses while the known open
-population exceeds 17, and all three groups continue rotating by their last
+for an open JUnit read and of up to four heads that no PR reads again but that still have
+open JUnit reads (see below). The gate refuses while the known open
+population exceeds 17, and all four groups continue rotating by their last
 attempt. The poller counts a cycle's own work against the polling interval: after the
 pull request list poll and the details pass it waits what is left of the interval, and never
 less than a quarter of it. Each required observation is refreshed once per cycle, so its age
@@ -338,7 +339,9 @@ chained jobs, queueing or a wait for approval, as can a long job on a self-hoste
 run's artifacts hold no report at all, one lookup decides for every such check of the run, and the
 cause is logged once a poll.
 A check or run with a missing or malformed time is never taken as ended or stalled. A merged PR
-leaves the JUnit re-read queue once its head has no pending reads.
+leaves the JUnit re-read queue once its head has no pending reads. A head that no PR reads any
+longer gets a few reads of its own, after which none of its reads is left open (see
+[flake candidates](#flake-candidates-and-ci-policy-jobs)).
 See GitHub's [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)
 and [workflow artifacts](https://docs.github.com/en/rest/actions/artifacts) APIs.
 
@@ -413,6 +416,42 @@ is left as it is: that PR's poll goes on reading it. A failed lookup keeps the a
 already read, and the daemon logs why once per standing cause. When a
 rerun on the default branch passes, the attempt before it is read, so a failure that no poll saw
 still reaches these rules.
+
+A head that no PR reads again can still have open JUnit reads: a head its PR has moved off, one
+seen only on the default branch and since left behind, or the head of a closed or merged PR
+already marked done. Such a head is one whose checks, or the failures kept from earlier reads of
+them, have a read open (deferred, waiting for a retry, pending or unavailable), at which every
+tracked PR is closed or merged and marked done (an open PR, a held one, and one released or still
+waiting for its full read all count as reading it), which the poll did not read for the default
+branch or for a PR, and which holds no run still in progress in its reads of the default branch,
+or of `ci_workflow`. A completed run that is still listed but outside the read window does not
+keep its head. After the held pass,
+a sweep reads the checks of up to four such heads, those an earlier read left waiting without
+spending an attempt first, then those never visited, then those visited longest ago, with 8 JUnit
+lookups and 8 seconds of its own, so what a report says still reaches the rules above, a flake
+candidate included. A passed check whose read is open is looked up too. The sweep does not wait
+out a lookup's retry cooldown. When
+a read leaves no check waiting for a lookup, the head is closed: whatever is still open, a pending
+or unavailable read among it, gets the state `unreadable` with the cause "not read again: no pull
+request reads this head any longer", which proves nothing. A head has three attempts. A read of
+its check list that fails spends one, as does the sweep's first read of a poll when it leaves a
+check waiting; a later read in the same poll had only part of the budget, so it spends nothing
+and its head comes first next time. The third attempt closes the head the same way. A rate limit
+spends nothing, and attempts survive a restart. A head that a PR reads again before it closes is
+left to that PR. A closed read is not final: if a PR returns to the head, its report is looked up
+again.
+
+The sweep runs only on a full poll (not while the rate-limit floor reduces polling) whose reads
+of the default branch, and of `ci_workflow` when configured, succeeded. It reads at most four
+check lists a poll (one request per 100 checks), the annotations of any check whose annotation
+count changed or that already holds its report (those are read again on every later visit), and
+its 8 lookups. It starts no further head once its lookups or their time are
+spent or it has made 100 requests, so a poll's sweep is under 100 requests plus one head's. As in
+the held pass, the costliest head is one whose stored check row a failed read left incomplete,
+which re-reads the annotations of every annotated failed or passed check. When the runs of each
+poll's four heads fit its budget, 26 unread heads end in seven polls. While any head is selected
+the poll logs one line: how many it selected, read, closed (with the checks left unread) and left
+for a later poll.
 
 A candidate that comes from an annotation records `test_identity` when it opens, which says how sure
 Plotroom is that the annotation names a test; a later confirmation does not change a recorded
