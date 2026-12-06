@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 (2026-12-06)
+
+## What's Changed
+* docs: clarify worker and merge gate behavior and sync backlog by @mgd43b in https://github.com/mgd43b/plotroom/pull/429
+* fix: report Actions step names on red main by @mgd43b in https://github.com/mgd43b/plotroom/pull/430
+* feat: remind owners and move post-merge steps by @mgd43b in https://github.com/mgd43b/plotroom/pull/431
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.6.0...v0.7.0
+
 ## 0.6.0 (2026-12-06)
 
 ## What's Changed
