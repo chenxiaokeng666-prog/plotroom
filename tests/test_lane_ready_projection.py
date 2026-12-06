@@ -170,6 +170,31 @@ async def test_a_merge_clears_waiting_after_the_pr_head_moved(board: Ledger) -> 
     assert (await kinds(board)).count("core.lane_waiting_cleared") == 1
 
 
+@pytest.mark.parametrize("prior_ready", [False, True])
+async def test_a_merge_keeps_a_waiting_note_set_while_the_lane_was_active(
+    board: Ledger, prior_ready: bool
+) -> None:
+    pull = open_pull()
+    await project(board, pull)
+    if prior_ready:
+        await ready(board, head=HELD, checklist=STEPS)
+        await board.execute(
+            "orchestrator",
+            "lane_update",
+            "waiting-before-push",
+            {"lane": "lane", "waiting_on": "orchestrator"},
+        )
+        pull = pushed()
+        await project(board, pull)
+    await board.execute(
+        "orchestrator", "lane_update", "waiting", {"lane": "lane", "waiting_on": "orchestrator"}
+    )
+    assert (await lane_row(board))["state"] == "active"
+    await project(board, replace(pull, state="merged", updated_at="2026-11-22T12:00:30Z"))
+    assert (await lane_row(board))["waiting_on"] == "orchestrator"
+    assert "core.lane_waiting_cleared" not in await kinds(board)
+
+
 async def test_a_fresh_read_with_the_given_head_accepts_it_in_the_same_call(
     board: Ledger,
 ) -> None:

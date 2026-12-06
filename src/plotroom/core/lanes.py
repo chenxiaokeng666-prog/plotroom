@@ -429,6 +429,22 @@ async def _clear_waiting_after_merge(uow: UnitOfWork, lane: Lane, pull: PullRequ
     return replace(lane, waiting_on=None)
 
 
+async def _was_waiting_for_pull(uow: UnitOfWork, lane: Lane, pull: PullRequest) -> bool:
+    """An active lane can still carry a note set while this PR was ready."""
+    if lane.waiting_on is None:
+        return False
+    note = await uow.latest_event("core.lane_update", fields={"args.lane": lane.id})
+    if note is None:
+        return False
+    result = note.fields["result"]
+    return (
+        result["state"] == "ready"
+        and result["pr"] == pull.number
+        and result["branch"] == pull.branch
+        and result["waiting_on"] == lane.waiting_on
+    )
+
+
 async def reconcile_active_lane_merge(uow: UnitOfWork, pull: PullRequest) -> None:
     """Handle a live merge with a unique owner that is not currently ready."""
     if pull.head_repository != pull.repository:
@@ -437,7 +453,9 @@ async def reconcile_active_lane_merge(uow: UnitOfWork, pull: PullRequest) -> Non
     lane = owning_lane(pull, lanes)
     if lane is None or lane.state != "active":
         return
-    updated = await _clear_waiting_after_merge(uow, lane, pull)
+    updated = lane
+    if await _was_waiting_for_pull(uow, lane, pull):
+        updated = await _clear_waiting_after_merge(uow, lane, pull)
     # An exact key may sit outside its lane's own pattern. Honor that reservation too.
     if (
         lane.branch_pattern is not None

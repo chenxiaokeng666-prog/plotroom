@@ -620,9 +620,9 @@ new work clears the proposal.
 
 After the merge the lane is `active` again with no open PR. A ready lane keeps its `waiting_on`
 note while the PR is open. When Plotroom records its merge, it clears the note and records
-`core.lane_waiting_cleared` with the lane, PR number, and former note. This also applies if a
-head change returned the lane to active before the merge. While it holds the checklist, the
-board gives the merged PR as `merged_pr`.
+`core.lane_waiting_cleared` with the lane, PR number, and former note. If a head change returned
+the lane to active, the merge clears a note set while that PR was ready. A note set on an active
+lane stays in place. While it holds the checklist, the board gives the merged PR as `merged_pr`.
 
 ## Operator goals
 

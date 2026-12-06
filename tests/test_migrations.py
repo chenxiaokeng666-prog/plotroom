@@ -88,6 +88,8 @@ async def test_bound_lane_patterns_are_released_when_upgrading(tmp_path: Path) -
                     ("unbound", "work/unbound", "active", "work/*"),
                     ("observed", "seen/both", "active", "seen/*"),
                     ("historical", "seen/old", "active", "seen/old*"),
+                    ("moved", "topic/new", "active", "topic/*"),
+                    ("bound-after-move", "later/current", "active", "later/*"),
                 ],
             )
             db.execute(
@@ -116,11 +118,31 @@ async def test_bound_lane_patterns_are_released_when_upgrading(tmp_path: Path) -
                     )
                 ],
             )
+            db.executemany(
+                "INSERT INTO events VALUES (?, ?, 'core', ?, ?, ?, ?, '', "
+                "'2026-11-22T12:00:00.000000Z')",
+                [
+                    (seq, f"event-{seq}", kind, str(seq), lane, json.dumps(fields))
+                    for seq, kind, lane, fields in (
+                        (5, "core.lane_ready", None, {"args": {"lane": "moved"}}),
+                        (6, "core.lane_branch_changed", "moved", {"to": "topic/new"}),
+                        (
+                            7,
+                            "core.lane_branch_changed",
+                            "bound-after-move",
+                            {"to": "later/current"},
+                        ),
+                        (8, "core.lane_ready", None, {"args": {"lane": "bound-after-move"}}),
+                    )
+                ],
+            )
         await store.migrate()
         with closing(sqlite3.connect(store.path)) as db:
             assert db.execute("SELECT id, branch_pattern FROM lanes ORDER BY id").fetchall() == [
+                ("bound-after-move", None),
                 ("historical", "seen/old*"),
                 ("merged", None),
+                ("moved", "topic/*"),
                 ("observed", None),
                 ("ready", None),
                 ("unbound", "work/*"),

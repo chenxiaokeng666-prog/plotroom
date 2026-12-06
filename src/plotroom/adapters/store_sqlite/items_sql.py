@@ -56,7 +56,8 @@ _ACKNOWLEDGED = text("""
                row_number() OVER (
                  PARTITION BY json_extract(changes.item, '$.id') ORDER BY changes.seq DESC
                ) AS occurrence
-        FROM events AS receipts JOIN item_changes AS changes
+        FROM events AS receipts INDEXED BY ix_acknowledgment_receipt_time
+        JOIN item_changes AS changes
           ON changes.seq < receipts.seq
           AND changes.seq >= receipts.seq - CASE receipts.kind
             WHEN 'core.ack' THEN 1 ELSE json_extract(receipts.fields, '$.result.acknowledged')
@@ -68,8 +69,8 @@ _ACKNOWLEDGED = text("""
                     = json_extract(changes.item, '$.id')
             ELSE json_extract(receipts.fields, '$.args.kind') = :kind
           END
-          AND (:since IS NULL OR receipts.observed_at >= :since)
-          AND (:before IS NULL OR receipts.observed_at < :before)
+          AND receipts.observed_at >= coalesce(:since, '')
+          AND receipts.observed_at < coalesce(:before, '~')
           AND (:role = 'orchestrator' OR changes.role = :role)
           AND json_extract(changes.item, '$.kind') = :kind
           AND json_extract(changes.item, '$.state') IN ('closed', 'snoozed')

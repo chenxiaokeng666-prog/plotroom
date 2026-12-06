@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.actions import BRANCH_UPDATE, CONTROLLER_MERGE, Action, QueuedAction
@@ -141,6 +141,13 @@ class FixedClock:
 
     def advance(self, seconds: float) -> None:
         self._now += timedelta(seconds=seconds)
+
+
+def _event_field(fields: dict[str, Any], path: str) -> Any:
+    value: Any = fields
+    for key in path.split("."):
+        value = cast("dict[str, Any]", value).get(key) if isinstance(value, dict) else None
+    return value
 
 
 def _outbox_deliverable(
@@ -643,7 +650,10 @@ class _MemoryTransaction:
             if (
                 event.seq > after
                 and event.kind == kind
-                and all(event.fields.get(key) == value for key, value in (fields or {}).items())
+                and all(
+                    _event_field(event.fields, key) == value
+                    for key, value in (fields or {}).items()
+                )
             ):
                 return copy.deepcopy(event)
         return None
@@ -1251,10 +1261,22 @@ class MemoryStore:
                 before is not None and event.observed_at >= before
             ):
                 continue
-            count = 1 if event.kind == "core.ack" else event.fields["result"]["acknowledged"]
+            result = event.fields["result"]
+            single = event.kind == "core.ack"
+            if (single and not result["changed"]) or (
+                not single and event.fields["args"]["kind"] != kind
+            ):
+                continue
+            count = 1 if single else result["acknowledged"]
             for seq in range(event.seq - 1, event.seq - count - 1, -1):
                 change = changes.get(seq)
-                if change is not None and change.kind == kind and visible(change, role):
+                if (
+                    change is not None
+                    and change.kind == kind
+                    and change.state in {"closed", "snoozed"}
+                    and (not single or change.id == result["item"])
+                    and visible(change, role)
+                ):
                     found.setdefault(
                         change.id, {**asdict(change), "acknowledged_at": event.observed_at}
                     )
