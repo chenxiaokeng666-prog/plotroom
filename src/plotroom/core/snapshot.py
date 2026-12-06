@@ -14,12 +14,14 @@ from plotroom.core.events import LedgerError
 from plotroom.core.github import GITHUB_AS_OF_IS, GitHubSummary
 from plotroom.core.job_failure import locate_failure
 from plotroom.core.lanes import Lane
+from plotroom.core.main_red import MAIN_RED
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
 from plotroom.ports.search import SearchPage
 
 DEFAULT_SNAPSHOT_BUDGET = 2000
 MIN_BOARD_BUDGET = 256
+STEP_PREVIEW_WIDTH = 60
 LOG_SEGMENT_WIDTH = 1000  # a longer log line is paged in segments of at most this many characters
 
 
@@ -41,6 +43,27 @@ def _add(
         return True
     rows.pop()
     return False
+
+
+def _add_item(
+    data: dict[str, Any], rows: list[dict[str, Any]], row: dict[str, Any], budget: int
+) -> bool:
+    if _add(data, rows, row, budget):
+        return True
+    if row["kind"] != MAIN_RED:
+        return False
+    # The row is a copy of the item. Shorten long labels before dropping its log evidence.
+    context = row["context"]
+    reports = list(context.get("jobs", ()))
+    if "root_cause" in context:
+        reports.append(context["root_cause"])
+    shortened = False
+    for report in reports:
+        step = report.get("failing_step")
+        if isinstance(step, str) and len(step) > STEP_PREVIEW_WIDTH:
+            report["failing_step"] = step[: STEP_PREVIEW_WIDTH - 1] + "…"
+            shortened = True
+    return shortened and _add(data, rows, row, budget)
 
 
 def render_search(page: SearchPage, budget: int) -> dict[str, Any]:
@@ -174,7 +197,7 @@ def render_snapshot(
             board.pop("next_lane_offset", None)
     for item in items:
         board["left_out"] = len(items) - len(listed) - 1
-        if not _add(board, listed, asdict(item), budget):
+        if not _add_item(board, listed, asdict(item), budget):
             board["left_out"] += 1
             break
     # Refusals take only the budget the lanes and items left over.
@@ -353,9 +376,10 @@ def _render_page(
 ) -> dict[str, Any]:
     page: list[dict[str, Any]] = []
     data: dict[str, Any] = {"cursor": cursor, field: page}
+    add_row = _add_item if field == "items" else _add
     for index, (row, minimal) in enumerate(rows, start=offset):
         data["next_offset"] = index + 1
-        if _add(data, page, row, budget):
+        if add_row(data, page, row, budget):
             continue
         if (not page or omit_after_rows) and _add(
             data, page, {**minimal, "details_omitted": True}, budget

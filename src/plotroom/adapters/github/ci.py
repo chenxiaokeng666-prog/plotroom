@@ -7,7 +7,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -1260,6 +1260,21 @@ def _same_completed_attempt(
     )
 
 
+def _failed_step_name(job: Row) -> str | None:
+    """The first named failure in the job's step list, when GitHub includes it."""
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None
+    for step in cast("list[object]", steps):
+        if not isinstance(step, dict):
+            continue
+        row = obj(step)
+        name = row.get("name")
+        if row.get("conclusion") == "failure" and isinstance(name, str) and name.strip():
+            return name
+    return None
+
+
 async def _workflow_jobs(
     api: GitHubReadClient,
     client: httpx.AsyncClient,
@@ -1278,6 +1293,8 @@ async def _workflow_jobs(
         verify_total=verify_total,
     ):
         projected = _status(job)
+        if (step_name := _failed_step_name(job)) is not None:
+            projected["failed_step_name"] = step_name
         if job.get("check_run_url"):
             url = string(job["check_run_url"])
             prefix = f"{api.endpoint}/check-runs/"

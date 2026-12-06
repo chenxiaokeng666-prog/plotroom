@@ -99,9 +99,8 @@ esac
 
 *New in 0.1.2:* `prs` lists the project's PRs with their merge state, who
 merged them and whether auto-merge was armed. When main goes red, a `main_red` item names the
-failing jobs. A job with a kept log gives its failing step, and, unless its annotations all name
-tests, a three-line excerpt that starts at the first error line, not at Actions' cleanup after
-it. A test runner is read by what it prints about a failure, not by its words: for a pytest step
+failing jobs. A job with a kept log gives a three-line excerpt unless its annotations all name
+tests. The excerpt starts at the first error line before Actions' cleanup. For a pytest step
 that is the first `E` line of its failures or errors, or else the first failed test its summary
 lists; for node:test (spec or TAP reporter) the first failed test in its "failing tests" section,
 or its first `not ok` block's error; for Playwright (list, line or dot reporter) the first numbered
@@ -123,9 +122,16 @@ holds one of those separators (`clippy::needless_return`) reads as a test. The f
 with the same function, and also accept a JUnit report or a passing-test notice that names the same
 path and title ([flake candidates](features.md#flake-candidates-and-ci-policy-jobs)).
 When every listed job's log shows when it failed, the item names a `root_cause`: the job that
-failed first, with its failing step and test ids. `ci_log(job)` pages through the job's kept log.
-Pass `at="failure"` to start the page at the first error line, or `at="step"` at the failing
-step; every page also gives `step_offset` and `failure_offset` to page from there.
+failed first, with its failing step and test ids. The job and root cause take `failing_step` from
+the first named step with conclusion `failure` in the GitHub Actions jobs response. If the response
+has no named failed step, the field uses the job log's group header when available. The log still
+supplies the failure location, excerpt, and any tests parsed from its output. If long step names
+would push the item over the page's token budget, the page tries shortening them to 60 characters
+with an ellipsis so it can keep the job details. Use `next(item=...)` with the item's ID to read
+the full names.
+`ci_log(job)` pages through the job's kept log. Pass `at="failure"` to start at the first error
+line or `at="step"` to start at the group header the log associates with that failure. Every page
+also gives `step_offset` and `failure_offset` to page from there.
 
 *Canceled runs of main:* a canceled run of main's tip with a failed job that is not a proven flake
 opens a `main_red` item, as a failed run does; canceled runs of older commits do not. When the
@@ -139,8 +145,10 @@ whole. A longer one keeps its last lines and, when the failing step's first fail
 report a passing test) is further back than that, also the step's opening line and about 64 KiB of
 the log from that line, with the tail shortened to fit. Where lines were left out, the log itself
 says so with a line such as `##[plotroom]lines 9-118 of the job log are not kept`, which gives the
-full log's own line numbers (counting lines that end in a newline). The failing step's own `##[error]` line is kept with it, so the step is still named. `total_lines`, `step_offset`, `failure_offset` and every other offset count the
-lines that were kept, so a page that starts at `failure_offset` shows the first failure and the
+full log's own line numbers (counting lines that end in a newline). The failing step's own
+`##[error]` line is kept with it so the log can still place the failure. `total_lines`,
+`step_offset`, `failure_offset` and every other offset count the lines that were kept, so a
+page that starts at `failure_offset` shows the first failure and the
 lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was
 left out.
 
