@@ -60,3 +60,4 @@ Two separate causes. First, the release tooling treats "the reviewed commit is m
 
 - Decision: 2026-12-01, mgd43b: "Yes, file them" (the three release-process fixes found while releasing 0.1.2).
 - Built: https://github.com/mgd43b/plotroom/pull/303
+- Verification scope, 2026-12-01: Main CI passed before closure. The next release was to verify that other merges wait while the release is pending. [Closing comment](https://github.com/mgd43b/plotroom/issues/300#issuecomment-7317865542)

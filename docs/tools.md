@@ -61,11 +61,13 @@ settles a tie:
 - `pull_text`: the PR's body and commit messages.
 - `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
 
-An input that has not been observed is left out. A `merge_gate` call with `expected_head_sha` or
-`expected_main_sha` that would say `MERGE` reads GitHub again first. A verdict judged on that read
-has inputs with the read's time and no `pull_list_poll`; one that refuses on what the store holds
-instead, because something changed during the read, lists the stored inputs. The recorded verdict
-event keeps these fields as they were when the verdict was first reached.
+An input that has not been observed is left out. A `merge_gate` call without `expected_head_sha` or
+`expected_main_sha` answers from stored evidence without rechecking GitHub. A call with either SHA
+rechecks GitHub when the stored evidence gives `MERGE` or the only refusal is an expired main CI
+read. A verdict judged on that read has inputs with the read's time and no `pull_list_poll`; one
+that refuses on what the store holds instead, because something changed during the read, lists
+the stored inputs. The recorded verdict event keeps these fields as they were when the verdict
+was first reached.
 
 *From a script:* `plotroom gate PR --head SHA` reads the same verdict once, pinned to that head
 (as `expected_head_sha`; `--main SHA` adds `expected_main_sha`), prints it as JSON and exits. It

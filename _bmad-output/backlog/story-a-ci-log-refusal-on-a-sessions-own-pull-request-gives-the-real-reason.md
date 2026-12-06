@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "389"
 remote: "https://github.com/mgd43b/plotroom/issues/389"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A ci_log refusal on a session's own pull request gives the real reason
@@ -45,3 +45,4 @@ tracker_status: backlog
 ## Notes
 
 - Decision: 2026-12-04, filed on mgd43b's go-ahead: "file, then i want to you to creatae some codex sessions gpt-6.2-sol-high to code it".
+- Decision, 2026-12-05: Criterion 1's "not recorded yet" case means the check is recorded and the job is still unfinished. `ci_log` then asks the caller to try again after the next GitHub read. An unknown job ID keeps the ownership refusal. Unit tests cover the recorded but unfinished case. [Closing comment](https://github.com/mgd43b/plotroom/issues/389#issuecomment-7430278353)

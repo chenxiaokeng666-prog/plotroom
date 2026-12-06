@@ -156,8 +156,10 @@ With `wait_for_main_tip = true`, `merge_gate` refuses with `main_tip_unfinished`
 unfinished first attempt or rerun of `ci_workflow`. Plotroom uses the tip's commit to look up
 its runs, adding one request per poll.
 
-In a trial on a private consumer repository, GitHub took 25 to 77 seconds to dispatch CI
-after a merge. From the time Plotroom first observes a new tip, it allows
+In a trial on a private consumer repository, main CI was dispatched after each merge. Across
+77 main commits, the time from merge to run creation had a median of 36 seconds, a p90 of
+63 seconds, and a maximum of 262 seconds. For 3 of 77 commits, dispatch took more than
+90 seconds. From the time Plotroom first observes a new tip, it allows
 `main_tip_grace_seconds` for dispatch (a positive integer that defaults to 90). During
 that grace period, an otherwise mergeable PR gets
 `main_tip_unfinished` if the configured workflow has no run for the tip. If a read after the

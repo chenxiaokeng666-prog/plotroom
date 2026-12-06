@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "405"
 remote: "https://github.com/mgd43b/plotroom/issues/405"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # With wait_for_main_tip on, the merge gate refuses most calls when polls are longer than the tip grace
@@ -64,3 +64,4 @@ Seen on 0.4.4 in a trial on 2026-12-05, before any upgrade, with the published 0
 
 - Decision: 2026-12-05, filed on mgd43b's go-ahead: "Yes, file it".
 - Upgrade guidance for a consumer with `poll_seconds` above 90 until this lands: keep `wait_for_main_tip` off, or raise `main_tip_grace_seconds` above the poll period and accept the wider evidence window.
+- Verification scope, 2026-12-05: The trial verified pinned rechecks and dispatch expiry against a copy of its ledger. Tests covered unpinned reads and configuration. The measured dispatch lag informed the updated guidance in `docs/running.md`. [Closing comment](https://github.com/mgd43b/plotroom/issues/405#issuecomment-7443752149)

@@ -11,7 +11,7 @@ hitl: false
 risk: low
 tracker_id: "413"
 remote: "https://github.com/mgd43b/plotroom/issues/413"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # search refuses an unknown kind, and next can filter by kind

@@ -61,3 +61,4 @@ The poller has no budget of its own. It reads until GitHub refuses, and its only
 
 - Decision: 2026-12-03, filed on mgd43b's go-ahead: "Yes, file it".
 - Done: 2026-12-03, verified live on 0.3.1 with a GitHub App credential at `poll_seconds = 300`. Three cycles logged 199, 182 and 186 requests, with the remaining count at 5452, 5290 and 5123 of 6300, well above the default floor of 1,260. No hold line; no on-demand clause because no client was connected (the clause is omitted at zero). The hold path is covered by `tests/test_github_rate_floor.py` and was not triggered live. Built in https://github.com/mgd43b/plotroom/pull/357 and https://github.com/mgd43b/plotroom/pull/358; issue #355 closed.
+- [Closing comment for the trial and test coverage](https://github.com/mgd43b/plotroom/issues/355#issuecomment-7393123868)

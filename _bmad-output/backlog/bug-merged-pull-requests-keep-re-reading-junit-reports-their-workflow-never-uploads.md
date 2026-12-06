@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "397"
 remote: "https://github.com/mgd43b/plotroom/issues/397"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Merged pull requests keep re-reading JUnit reports their workflow never uploads
