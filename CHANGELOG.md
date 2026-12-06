@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (2026-12-06)
+
+## What's Changed
+* feat: improve orchestrator board workflows by @mgd43b in https://github.com/mgd43b/plotroom/pull/427
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.5.2...v0.6.0
+
 ## 0.5.2 (2026-12-05)
 
 ## What's Changed
