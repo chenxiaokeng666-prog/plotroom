@@ -27,9 +27,10 @@ a kind it does not know is refused with the list of item kinds. The item kinds a
 `ticket_tree_move`, `trigger_notification` and `watcher_not_running`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
-*Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (acknowledge every open item
-of one kind, orchestrator only), `lane_branch` (bind a lane with a `branch_pattern` to another
-matching branch, orchestrator only), `lane_archive`.*
+*Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (orchestrator only,
+acknowledges every open item of one kind and returns the count and the IDs in `items`),
+`lane_branch` (orchestrator only, sets a branch that matches the lane's `branch_pattern`),
+`lane_archive`.*
 
 **Merge safely.** `merge_gate(pr)` returns `MERGE` or `REFUSE` for the exact PR head, with its
 reasons and how old its evidence is. It checks the PR's checks, review threads, main's CI, base
@@ -203,13 +204,19 @@ missing.
 - `brief` drafts a worker's handoff from the ticket's full text and the paths other lanes have
   claimed.
 - `search` covers messages, turn reports, flake candidates as they opened, issue comments, PR
-  bodies, and, for the orchestrator, decisions and asks. It uses full-text search by default, and
-  search by meaning when you configure an embedding endpoint. It finds recorded events and texts,
-  not open items: for those, use `next` with `kind`. Its
+  bodies, and, for the orchestrator and observer, decisions and asks. It uses full-text search by default, and
+  search by meaning when you configure an embedding endpoint. Use `next` with `kind` to find open
+  items. For acknowledgment history, call
+  `search(item_kind="flake_candidate", since="2026-12-01T00:00:00Z", before="2026-12-02T00:00:00Z")`
+  with optional time bounds. The range includes `since` and excludes `before`. Each hit shows the
+  item's latest acknowledgment in that range, even if it was snoozed or later reopened. Items
+  retired by the daemon only appear if someone acknowledged them in the range. To page through
+  the results, pass the returned `next_offset` as `offset` with the same search arguments. Use that
+  same history search to recover IDs from acknowledgments made before `ack_kind` returned IDs. Text search
   `kinds` are `switchboard.message`, `claude.session_message`, `claude.turn_report`,
   `core.flake_candidate` (the event recorded when a flake candidate opens; the open item's kind is
-  `flake_candidate`), `github.issue_comment`, `github.pr_body`, and, for the orchestrator only,
-  `decision` and `ask`. A kind that is none of these is refused with the kinds the caller's role
+  `flake_candidate`), `github.issue_comment`, `github.pr_body`, and, for the orchestrator and
+  observer, `decision` and `ask`. A kind that is none of these is refused with the kinds the caller's role
   may search; another role asking for `decision` or `ask` gets no hits.
 - `budget_open` records a run's spend cap. With a usage meter (OpenRouter is the first), Plotroom
   raises items at 50%, 80% and 100%, and queues a stop request for the lane at 100%.
@@ -217,6 +224,8 @@ missing.
   ([`token_ref`](secret-manager-reference.md)), so it sits in neither the environment nor a
   file.
 
-Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
-`drain` or `bridge`. Every role sees every tool. Each call is checked against the caller's role,
-and anything not allowed is refused with `forbidden`.
+Every token is bound to one project and one role: `orchestrator`, `observer`, `clerk`,
+`worker:<name>`, `drain` or `bridge`. Every role sees every tool. Each call is checked against
+the caller's role, and anything not allowed is refused with `forbidden`. The observer can call
+`snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
+`merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.

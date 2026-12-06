@@ -88,9 +88,9 @@ async def ack_kind(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
     kind = uow.item_kind(args["kind"])
     if not kind.acknowledgeable:
         raise LedgerError("conflict", "this item requires reconciliation before it can be cleared")
-    count = 0
+    items: list[str] = []
     for subject in sorted(await uow.active_item_subjects(kind.name)):
         item = await uow.active_item(kind.name, subject)
         if item is not None and (await ack(uow, {"item": item.id}))["changed"]:
-            count += 1
-    return {"kind": kind.name, "acknowledged": count}
+            items.append(item.id)
+    return {"kind": kind.name, "acknowledged": len(items), "items": items}

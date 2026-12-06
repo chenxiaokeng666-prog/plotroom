@@ -78,7 +78,7 @@ async def test_a_pr_on_a_matching_branch_is_accepted_and_binds_the_lane(board: L
     await project(board, open_pull(branch=SECOND))
     result = await ready(board, checklist=STEPS)
     assert (result["state"], result["branch"], result["pr"]) == ("ready", SECOND, 12)
-    assert result["branch_pattern"] == PATTERN
+    assert result["branch_pattern"] is None
     assert await branch_changes(board) == [{"lane": "lane", "from": FIRST, "to": SECOND}]
     # Bound from now on: the poll that sees the merge activates the checklist.
     merged = replace(open_pull(branch=SECOND), state="merged", updated_at="2026-11-22T12:00:30Z")
@@ -129,14 +129,69 @@ async def test_an_unseen_pr_outside_the_pattern_is_refused(board: Ledger) -> Non
 
 
 async def test_the_orchestrator_sets_a_matching_branch(board: Ledger) -> None:
-    await project(board, open_pull(branch=FIRST))
-    await ready(board, checklist=STEPS)
     changed = await set_branch(board, SECOND)
     assert (changed["branch"], changed["state"], changed["pr"]) == (SECOND, "active", None)
     assert await branch_changes(board) == [{"lane": "lane", "from": FIRST, "to": SECOND}]
-    assert "checklist" not in await lane_row(board)  # the old branch's checklist is gone
     assert (await set_branch(board, SECOND))["branch"] == SECOND  # no change, no event
     assert len(await branch_changes(board)) == 1
+
+
+@pytest.mark.parametrize("pr_branch", [FIRST, SECOND])
+@pytest.mark.parametrize("merge", [False, True])
+async def test_only_an_unbound_pattern_blocks_a_sibling_lane(
+    board: Ledger, pr_branch: str, merge: bool
+) -> None:
+    args: dict[str, Any] = {
+        "lane": "sibling",
+        "worker": "fixture",
+        "branch": "fixture/sibling",
+        "work_items": [],
+    }
+    with pytest.raises(LedgerError, match="can match the same branch"):
+        await board.execute("orchestrator", "lane_start", "before-ready", args)
+
+    pull = open_pull(branch=pr_branch)
+    await project(board, pull)
+    await ready(board, checklist=STEPS)
+    if merge:
+        await project(board, replace(pull, state="merged", updated_at="2026-11-22T12:00:30Z"))
+    lane = await lane_row(board)
+    assert (lane["branch"], lane["branch_pattern"]) == (pr_branch, None)
+    assert (await board.execute("orchestrator", "lane_start", "after-ready", args)).result[
+        "id"
+    ] == ("sibling")
+    with pytest.raises(LedgerError, match="can match the same branch"):
+        await board.execute(
+            "orchestrator",
+            "lane_start",
+            "exact-branch",
+            {**args, "lane": "exact", "branch": pr_branch},
+        )
+
+
+async def test_a_merge_with_a_unique_pattern_owner_binds_the_lane_without_ready(
+    board: Ledger,
+) -> None:
+    pull = open_pull(branch=SECOND)
+    await project(board, pull)
+    await project(board, replace(pull, state="merged", updated_at="2026-11-22T12:00:30Z"))
+    lane = await lane_row(board)
+    assert (lane["branch"], lane["branch_pattern"]) == (SECOND, None)
+    args: dict[str, Any] = {
+        "lane": "sibling",
+        "worker": "fixture",
+        "branch": FIRST,
+        "work_items": [],
+    }
+    result = await board.execute("orchestrator", "lane_start", "after-unreported-merge", args)
+    assert result.result["id"] == "sibling"
+
+
+async def test_initial_merge_history_keeps_an_unbound_pattern(board: Ledger) -> None:
+    historical = replace(open_pull(branch=SECOND), state="merged")
+    await project(board, historical)
+    lane = await lane_row(board)
+    assert (lane["branch"], lane["branch_pattern"]) == (FIRST, PATTERN)
 
 
 @pytest.mark.parametrize(

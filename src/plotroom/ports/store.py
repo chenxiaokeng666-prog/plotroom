@@ -45,7 +45,9 @@ class Transaction(Protocol):
         *,
         fields: Mapping[str, str | bool] | None = None,
         after: int = 0,
-    ) -> Event | None: ...
+    ) -> Event | None:
+        """Find the latest event matching field values. Dots traverse nested objects."""
+        ...
 
     async def latest_run_report(self, run_id: str) -> Event | None: ...
 
@@ -382,6 +384,10 @@ class Store(Protocol):
     ) -> tuple[int, list[Item]]: ...
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None: ...
+
+    async def read_acknowledged(
+        self, role: str, kind: str, since: str | None, before: str | None, offset: int, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]: ...
 
     async def first_item_change(
         self, role: str, cursor: int

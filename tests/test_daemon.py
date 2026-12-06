@@ -236,7 +236,7 @@ async def test_a_mutating_tool_uses_the_authenticated_role_and_project_ledger(
     def fixture_server(_name: str) -> MCPServer[Any]:
         return sdk
 
-    monkeypatch.setattr("plotroom.adapters.mcp.server.MCPServer", fixture_server)
+    monkeypatch.setattr("plotroom.adapters.mcp.server._ToolServer", fixture_server)
 
     def fixture_catalog(
         _workers: frozenset[str],

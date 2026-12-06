@@ -36,6 +36,7 @@ from plotroom.core.github import PULL_DETAIL_ATTEMPT_PREFIX, PullRequest
 from plotroom.core.github_projection import MAIN as MAIN_RESOURCE
 from plotroom.core.github_projection import MAIN_CI, PULL_TEXT, GitHubResource
 from plotroom.core.kodus_review import KodusReviewPolicy
+from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot
 from plotroom.core.next_items import Item
@@ -442,6 +443,7 @@ async def running_daemon(
     clock: FixedClock | None = None,
     poll_seconds: int = 60,
     wait_for_main_tip: bool = False,
+    reviewer_role: str = "clerk",
 ) -> AsyncGenerator[tuple[Daemon, Client, Client, Client]]:
     secret = directory / "token"
     secret.write_text("fixture", encoding="utf-8")
@@ -477,7 +479,7 @@ async def running_daemon(
     )
     tokens = TokenRegistry(config.data_dir)
     orch = tokens.issue("epic4", "orchestrator", local=False)
-    clerk = tokens.issue("epic4", "clerk", local=False)
+    clerk = tokens.issue("epic4", reviewer_role, local=False)
     worker = tokens.issue("epic4", "worker:worker", local=False)
     daemon = Daemon(config, clock=clock or FixedClock(datetime.fromisoformat(LATER)))
     task, port = await start_daemon(daemon)
@@ -1244,6 +1246,74 @@ async def test_legacy_statuses_update_live_and_refresh_at_pinned_confirmation(
         assert unpolled(dry) == denied
         await assert_live_verdict(daemon, pull, dry)
         assert await next_items(clerk, "merge_ready") == []
+
+
+async def test_the_observer_reads_without_acting_or_routing(
+    tmp_path: Path, repository: Repository
+) -> None:
+    pull = Pull(101, lane="feature", body="observer search fixture")
+    repository.add(pull)
+    async with running_daemon(tmp_path, reviewer_role="observer") as (daemon, orch, observer, _):
+        await call(
+            orch,
+            "lane_start",
+            lane="feature",
+            worker="worker",
+            branch="feature",
+            work_items=[],
+            request_id="start",
+        )
+        await repository.refresh()
+        ledger = daemon.ledgers["epic4"]
+        await ledger.run(
+            "system",
+            lambda uow: uow.save_github_resource(
+                REPO,
+                JOB_LOGS,
+                "42",
+                GitHubResource(
+                    (),
+                    attributes={"job": 42, "text": "fixture log", "truncated": False, "bytes": 11},
+                ),
+            ),
+        )
+        [offer] = await next_items(orch, "merge_ready")
+        assert offer["role"] == "orchestrator"
+        reads: list[tuple[str, Row]] = [
+            ("snapshot", {}),
+            ("snapshot", {"lane": "feature"}),
+            ("next", {}),
+            ("next", {"item": offer["id"]}),
+            ("prs", {}),
+            ("search", {"text": "observer search fixture"}),
+            ("pr_ci", {"pr": pull.number}),
+            ("ci_log", {"job": 42}),
+            ("merge_gate", {"pr": pull.number}),
+            ("wait", {"cursor": 0, "timeout": 0}),
+            ("claims", {}),
+            ("overlaps", {"lane": "feature"}),
+            ("asks", {}),
+            ("budget_status", {}),
+            ("decisions", {}),
+            ("goal", {}),
+            ("triggers", {}),
+        ]
+        for name, args in reads:
+            assert await call(observer, name, **args) == await call(orch, name, **args), name
+        assert (await call(observer, "search", text="observer search fixture"))["hits"]
+
+        head_before = await ledger.head_seq()
+        tools = {tool.name for tool in (await observer.list_tools()).tools}
+        for name in sorted(tools - {name for name, _ in reads} | {"unclassified_tool"}):
+            denied = tool_json(await observer.call_tool(name, {}))
+            assert denied["error"]["code"] == "forbidden", name
+            assert "observer" in denied["error"]["message"], name
+        pins = {"pr": pull.number, "expected_head_sha": pull.head}
+        denied = tool_json(await observer.call_tool("merge_gate", pins))
+        assert denied["error"]["code"] == "forbidden"
+        assert "observer" in denied["error"]["message"]
+        assert await ledger.head_seq() == head_before
+        assert await next_items(orch, "merge_ready") == [offer]
 
 
 async def test_clerk_next_and_observed_merges(

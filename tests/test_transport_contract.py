@@ -462,9 +462,17 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert tool["inputSchema"]["properties"]["work_item"]["type"] == "string"
                 assert tool["inputSchema"]["properties"]["worker"]["type"] == "string"
             if tool["name"] == "search":
-                assert tool["inputSchema"]["required"] == ["text"]
-                assert tool["inputSchema"]["properties"]["text"]["type"] == "string"
-                assert tool["inputSchema"]["properties"]["limit"]["type"] == "integer"
+                schema = tool["inputSchema"]
+                assert not schema.get("required")
+                assert schema["properties"]["text"]["anyOf"] == [
+                    {"type": "string"},
+                    {"type": "null"},
+                ]
+                assert (
+                    schema["properties"]["item_kind"]["anyOf"]
+                    == (schema["properties"]["text"]["anyOf"])
+                )
+                assert schema["properties"]["limit"]["type"] == "integer"
             if tool["name"] in REPORT_ARGUMENTS:
                 assert set(tool["inputSchema"]["required"]) == {
                     "request_id",
@@ -505,6 +513,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             directory = str(endpoint.config.parent)
             assert await call("session_worktree", directory=directory) == {"directory": directory}
         assert (await call("snapshot"))["lanes"] == {}
+        await call("search", error="invalid")
+        await call("search", text="needle", item_kind="flake_candidate", error="invalid")
         assert await call("search", text="needle") == {
             "hits": [
                 {"id": endpoint.search_hit, "kind": "switchboard.message", "excerpt": "needle demo"}
@@ -622,7 +632,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         assert (await call("wait", cursor=0, timeout=0))["item"] == item
         assert (await call("ack", item=item["id"]))["state"] == "snoozed"
         swept = await call("ack_kind", kind="flake_candidate")
-        assert swept == {"kind": "flake_candidate", "acknowledged": 0}
+        assert swept == {"kind": "flake_candidate", "acknowledged": 0, "items": []}
         missing = await call("route_request", action_kind="inspect")
         assert missing["lane"] is None
         assert await call("route_request", action_kind="inspect") == missing
