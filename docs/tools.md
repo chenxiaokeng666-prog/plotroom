@@ -123,7 +123,10 @@ When every listed job's log shows when it failed, the item names a `root_cause`:
 failed first, with its failing step and test ids. The job and root cause take `failing_step` from
 the first named step with conclusion `failure` in the GitHub Actions jobs response. If the response
 has no named failed step, the field uses the job log's group header when available. The log still
-supplies the failure location, excerpt, and any tests parsed from its output.
+supplies the failure location, excerpt, and any tests parsed from its output. If long step names
+would push the item over the page's token budget, the page tries shortening them to 60 characters
+with an ellipsis so it can keep the job details. Use `next(item=...)` with the item's ID to read
+the full names.
 `ci_log(job)` pages through the job's kept log. Pass `at="failure"` to start at the first error
 line or `at="step"` to start at the group header the log associates with that failure. Every page
 also gives `step_offset` and `failure_offset` to page from there.

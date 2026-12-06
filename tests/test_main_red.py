@@ -31,7 +31,7 @@ from plotroom.core.main_red import (
 )
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import POLL_CYCLE, GatePolicy
-from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next
+from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next, render_snapshot
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/repo"
@@ -983,20 +983,32 @@ def test_log_pages_with_failure_marks_still_fit_a_small_budget(budget: int) -> N
     assert pages[0]["lines"][0] == "E   boom"
 
 
-async def test_the_eleven_job_item_still_renders_whole_in_the_default_next_budget(
+async def test_long_api_step_names_keep_job_details_in_the_default_page_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store = await build(tmp_path)
     try:
         jobs, texts = eleven_jobs()
+        name = "Run integration tests and collect diagnostics " * 15 + "for the report"
+        for job in jobs:
+            job["failed_step_name"] = name
         await seed(ledger, run_record("failure", jobs=jobs))
         async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [], texts)) as client:
             await poller(ledger, monkeypatch).poll(client)
-        _, rows = await ledger.read_next("orchestrator", 0, 50)
-        page = render_next(0, [row for row in rows if row.kind == MAIN_RED], 0, 2000)
-        [rendered] = page["items"]
-        assert "details_omitted" not in rendered
-        assert rendered["context"]["root_cause"]["job"] == 104
+        rows = await items(ledger)
+        shortened = name[:59] + "…"
+        for page in (render_next(0, rows, 0, 2000), render_snapshot("fixture", 0, rows, {}, 2000)):
+            [rendered] = page["items"]
+            assert "details_omitted" not in rendered
+            assert rendered["context"]["root_cause"]["job"] == 104
+            assert rendered["context"]["root_cause"]["failing_step"] == shortened
+            assert len(rendered["context"]["jobs"]) == 10
+            assert all(job["failing_step"] == shortened for job in rendered["context"]["jobs"])
+            assert rendered["context"]["jobs"][0]["log_excerpt"].startswith("boom 0:")
+            assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= 2000
+        [full] = render_next(0, rows, 0, 5000)["items"]
+        assert full["context"]["root_cause"]["failing_step"] == name
+        assert all(job["failing_step"] == name for job in full["context"]["jobs"])
     finally:
         await ledger.stop()
         await store.close()
