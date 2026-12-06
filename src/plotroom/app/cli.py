@@ -122,7 +122,7 @@ def _parser() -> argparse.ArgumentParser:
     issue = token_commands.add_parser("issue", help="issue a token and print it once as JSON")
     issue.add_argument("--project", required=True, help="project ID from the server config")
     issue.add_argument(
-        "--role", required=True, help="orchestrator, clerk, worker:<name>, drain, bridge"
+        "--role", required=True, help="orchestrator, observer, clerk, worker:<name>, drain, bridge"
     )
     issue.add_argument(
         "--bind-dir",
@@ -194,7 +194,8 @@ def _token(args: argparse.Namespace) -> int:
                 )
             except ValueError:
                 raise TokenError(
-                    "token role must be orchestrator, clerk, worker:<name>, drain or bridge"
+                    "token role must be orchestrator, observer, clerk, worker:<name>, "
+                    "drain or bridge"
                 ) from None
             print(json.dumps({"token_id": issued.token_id, "token": issued.bearer}))
         elif args.action == "bind":

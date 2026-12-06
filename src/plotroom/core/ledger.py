@@ -61,7 +61,7 @@ from plotroom.core.merge_gate import (
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
 from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
-from plotroom.core.roles import OwnershipView, role_family
+from plotroom.core.roles import OBSERVER, OwnershipView, board_read_role, role_family
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
 from plotroom.core.search_sources import PRIVATE_KINDS, SEARCH_KINDS
@@ -94,6 +94,17 @@ def _check_role(role: str) -> str:
         return role_family(role)
     except ValueError as exc:
         raise LedgerError("invalid", str(exc)) from None
+
+
+def _search_time(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    try:
+        if (parsed := observation_time(value)) is not None:
+            return format_time(parsed)
+    except OverflowError:
+        pass
+    raise LedgerError("invalid", f"{label} must be a timestamp with a timezone")
 
 
 def _consume_write_failure(future: asyncio.Future[None]) -> None:
@@ -210,7 +221,7 @@ class Ledger:
         self, text: str, kinds: tuple[str, ...] | None, limit: int, *, role: str = "system"
     ) -> SearchPage:
         visible = SEARCH_KINDS
-        if _check_role(role) != "orchestrator":
+        if _check_role(board_read_role(role)) != "orchestrator":
             visible -= PRIVATE_KINDS
         if self._search is None:
             raise LedgerError("unavailable", "the project search index is unavailable")
@@ -238,6 +249,23 @@ class Ledger:
                 self._search, self.project_id, text.strip(), selected, limit
             )
         return await self._search.query(self.project_id, text.strip(), selected, limit)
+
+    async def search_acknowledged(
+        self, role: str, kind: str, since: str | None, before: str | None, offset: int, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]:
+        _check_role(role)
+        if kind not in self._catalog.items:
+            raise LedgerError("invalid", f"unknown item kind {kind!r}")
+        if not 0 <= offset <= 2**63 - 1:
+            raise LedgerError("invalid", "offset must be a nonnegative SQLite integer")
+        if not 1 <= limit <= MAX_SEARCH_LIMIT:
+            raise LedgerError("invalid", f"search limit must be between 1 and {MAX_SEARCH_LIMIT}")
+        start, end = _search_time(since, "since"), _search_time(before, "before")
+        if start is not None and end is not None and start >= end:
+            raise LedgerError("invalid", "since must be earlier than before")
+        return await self._store.read_acknowledged(
+            board_read_role(role), kind, start, end, offset, limit
+        )
 
     def start(self) -> None:
         self._stopping.clear()
@@ -540,7 +568,8 @@ class Ledger:
         *,
         after_commit: Callable[[T], None] | None = None,
     ) -> asyncio.Future[T]:
-        _check_role(role)
+        if _check_role(role) == OBSERVER:
+            raise LedgerError("forbidden", "role 'observer' may not write to the ledger")
 
         async def in_transaction(tx: Transaction) -> T:
             uow = UnitOfWork(
@@ -889,7 +918,7 @@ class Ledger:
 
     async def budget_status(self, role: str, run: str | None = None) -> list[dict[str, Any]]:
         """Return current committed budget rows, optionally for one run."""
-        if _check_role(role) != "orchestrator":
+        if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may read budgets")
         if run is not None:
             validate_identity(run, "run")
@@ -949,7 +978,9 @@ class Ledger:
                         delay = datetime.fromisoformat(readiness.next_expiry) - moment
                         wake_at = min(until, check_started + delay.total_seconds())
                 else:
-                    head, change = await self._store.first_item_change(role, position)
+                    head, change = await self._store.first_item_change(
+                        board_read_role(role), position
+                    )
                 if position > head:
                     raise LedgerError("invalid", "cursor is ahead of the project ledger")
                 if change is not None:
@@ -981,13 +1012,13 @@ class Ledger:
             raise LedgerError(
                 "invalid", f"unknown item kind {kind!r}; the item kinds are: {listed}"
             )
-        return await self._store.read_next(role, offset, limit, kind)
+        return await self._store.read_next(board_read_role(role), offset, limit, kind)
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:
-        return await self._store.read_open_item(role, item_id)
+        return await self._store.read_open_item(board_read_role(role), item_id)
 
     async def read_board(self, role: str) -> Board:
-        return await self._store.read_board(role)
+        return await self._store.read_board(board_read_role(role))
 
     async def snapshot_board(self, role: str) -> tuple[Board, GitHubSummary | None]:
         board, github, _, _ = await self.read_snapshot(role)
@@ -1035,7 +1066,7 @@ class Ledger:
         self, role: str, *, checklist_lane: str | None = None
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None]:
         board, github, counts, claims, freeze, _ = await self._store.read_snapshot(
-            role,
+            board_read_role(role),
             self.github_repository,
             checklist_lane=checklist_lane,
             refusals_since=self._refusal_cutoff(),
@@ -1046,7 +1077,7 @@ class Ledger:
         self, role: str, *, checklist_lane: str | None = None
     ) -> tuple[Board, GitHubSummary | None, dict[str, int], int, str | None, str | None]:
         board, github, counts, claims, freeze, health = await self._store.read_snapshot(
-            role,
+            board_read_role(role),
             self.github_repository,
             checklist_lane=checklist_lane,
             include_github_health=True,
@@ -1080,7 +1111,7 @@ class Ledger:
     async def read_claims(
         self, role: str, lane: str | None, offset: int, limit: int
     ) -> tuple[int, list[Claim]]:
-        return await self._store.read_claims(role, lane, offset, limit)
+        return await self._store.read_claims(board_read_role(role), lane, offset, limit)
 
     async def brief(
         self, role: str, work_item: str, worker: str, source: WorkItemSource | None
@@ -1105,7 +1136,7 @@ class Ledger:
     async def read_pulls(
         self, role: str, state: str | None, offset: int, limit: int
     ) -> tuple[int, list[PullListing]]:
-        if _check_role(role) not in PULL_READERS:
+        if _check_role(board_read_role(role)) not in PULL_READERS:
             raise LedgerError("forbidden", "only the clerk and orchestrator may list pull requests")
         if state is not None and state not in PULL_STATES:
             raise LedgerError("invalid", "state must be open, closed or merged")
@@ -1122,7 +1153,7 @@ class Ledger:
         pull request's. A worker reads only the log of a failed job of the current head of a pull
         request it owns (see ``worker_ci``); a scoped session, only of its bound lane's.
         """
-        family = _check_role(role)
+        family = _check_role(board_read_role(role))
         if family not in PULL_READERS and family != "worker":
             raise LedgerError("forbidden", "only the clerk, orchestrator and workers read job logs")
         if not 0 < job <= 2**63 - 1:
@@ -1152,7 +1183,7 @@ class Ledger:
     ) -> PullCi:
         """A PR's checks at its head; a worker gets only the PRs it owns, and a scoped session
         only its bound lane's."""
-        family = _check_role(role)
+        family = _check_role(board_read_role(role))
         if family not in PULL_READERS and family != "worker":
             raise LedgerError("forbidden", "only the clerk, orchestrator and workers read CI state")
         if not 1 <= pr <= 2**63 - 1:
@@ -1176,10 +1207,10 @@ class Ledger:
     async def read_overlaps(
         self, role: str, lane: str | None, pr: int | None, offset: int, limit: int
     ) -> tuple[int, list[Item]]:
-        return await self._store.read_overlaps(role, lane, pr, offset, limit)
+        return await self._store.read_overlaps(board_read_role(role), lane, pr, offset, limit)
 
     async def list_triggers(self, role: str, lane: str | None) -> list[dict[str, Any]]:
-        if _check_role(role) != "orchestrator":
+        if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list triggers")
         return [trigger.render() for trigger in await self._store.list_triggers(lane)]
 
@@ -1191,7 +1222,9 @@ class Ledger:
         expected_head_sha: str | None = None,
         expected_main_sha: str | None = None,
     ) -> GateVerdict:
-        if _check_role(role) not in {"clerk", "orchestrator"}:
+        if role == OBSERVER and (expected_head_sha is not None or expected_main_sha is not None):
+            raise LedgerError("forbidden", "role 'observer' may only read the stored merge gate")
+        if _check_role(board_read_role(role)) not in {"clerk", "orchestrator"}:
             raise LedgerError(
                 "forbidden", "only the clerk and orchestrator may query the merge gate"
             )
@@ -1266,7 +1299,7 @@ class Ledger:
         )
 
     async def list_decisions(self, role: str, governs: str | None) -> list[dict[str, Any]]:
-        if _check_role(role) != "orchestrator":
+        if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list decisions")
         return [decision.render() for decision in await self._store.list_decisions(governs)]
 
@@ -1279,7 +1312,7 @@ class Ledger:
         return await self._store.goals_use_blockers()
 
     async def goal(self, role: str, name: str | None) -> dict[str, Any]:
-        if _check_role(role) != "orchestrator":
+        if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may read operator goals")
         if name is not None:
             validate_goal_name(name)
@@ -1299,7 +1332,7 @@ class Ledger:
         return report_goals(goals, facts)
 
     async def list_asks(self, role: str, stale_only: bool) -> list[dict[str, Any]]:
-        if role != "orchestrator":
+        if board_read_role(role) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list asks")
         return [ask.render() for ask in await self._store.list_asks(stale_only)]
 

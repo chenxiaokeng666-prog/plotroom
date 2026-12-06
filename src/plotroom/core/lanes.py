@@ -20,7 +20,7 @@ from plotroom.core.checklists import (
 )
 from plotroom.core.events import FieldSpec, LedgerError, NewEvent
 from plotroom.core.lane_binding import overlapping_keys
-from plotroom.core.merge_lane import branch_belongs_to
+from plotroom.core.merge_lane import branch_belongs_to, owning_lane
 from plotroom.core.merge_notices import retire_merge_notices
 from plotroom.core.roles import OwnershipView
 from plotroom.core.run_reports import validate_identity
@@ -34,6 +34,12 @@ if TYPE_CHECKING:
 LANE_WAITING = "lane_waiting"
 LANE_BRANCH_CHANGED = "core.lane_branch_changed"
 LANE_BRANCH_FIELDS = (FieldSpec("lane", "str"), FieldSpec("from", "str"), FieldSpec("to", "str"))
+LANE_WAITING_CLEARED = "core.lane_waiting_cleared"
+LANE_WAITING_CLEARED_FIELDS = (
+    FieldSpec("lane", "str"),
+    FieldSpec("pr", "int"),
+    FieldSpec("waiting_on", "str"),
+)
 PROJECTION_REFUSAL = "the PR and head must match the open GitHub projection"
 
 
@@ -320,8 +326,18 @@ async def ready_lane(
             lane = await rebind_lane(uow, lane, branch)
     await declare_checklist(uow, lane, repository, args)
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
+    if lane.branch_pattern is not None:
+        uow.pull_overlaps_changed()
     return await _save(
-        uow, replace(lane, state="ready", waiting_on=None, pr=args["pr"], head_sha=args["head_sha"])
+        uow,
+        replace(
+            lane,
+            state="ready",
+            waiting_on=None,
+            pr=args["pr"],
+            head_sha=args["head_sha"],
+            branch_pattern=None,
+        ),
     )
 
 
@@ -396,6 +412,43 @@ async def set_lane_branch(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, An
     if branch == lane.branch:
         return lane.render()
     return (await rebind_lane(uow, lane, branch)).render()
+
+
+async def _clear_waiting_after_merge(uow: UnitOfWork, lane: Lane, pull: PullRequest) -> Lane:
+    if lane.waiting_on is None:
+        return lane
+    await uow.append(
+        NewEvent(
+            "core",
+            LANE_WAITING_CLEARED,
+            f"{lane.id}:{pull.repository}#{pull.number}",
+            {"lane": lane.id, "pr": pull.number, "waiting_on": lane.waiting_on},
+            lane_id=lane.id,
+        )
+    )
+    return replace(lane, waiting_on=None)
+
+
+async def reconcile_active_lane_merge(uow: UnitOfWork, pull: PullRequest) -> None:
+    """Handle a live merge with a unique owner that is not currently ready."""
+    if pull.head_repository != pull.repository:
+        return
+    lanes = await uow.active_lanes()
+    lane = owning_lane(pull, lanes)
+    if lane is None or lane.state != "active":
+        return
+    updated = await _clear_waiting_after_merge(uow, lane, pull)
+    # An exact key may sit outside its lane's own pattern. Honor that reservation too.
+    if (
+        lane.branch_pattern is not None
+        and pull.branch != lane.branch
+        and not any(other.branch == pull.branch for other in lanes)
+    ):
+        updated = await rebind_lane(uow, updated, pull.branch)
+    if updated.branch == pull.branch:
+        updated = replace(updated, branch_pattern=None)
+    if updated != lane:
+        await _save(uow, updated)
 
 
 async def _projection_mismatch(
@@ -491,6 +544,18 @@ async def refresh_ready_lanes(
             pr = await uow.open_branch_pull(repository, branch)
             if pr is not None and (pr.number, pr.head_sha) == (lane.pr, lane.head_sha):
                 continue
+            projected = (
+                await uow.pull_request(repository, lane.pr)
+                if lane.waiting_on is not None and lane.pr is not None
+                else None
+            )
+        if (
+            projected is not None
+            and projected.state == "merged"
+            and projected.branch == branch
+            and projected.head_repository == repository
+        ):
+            lane = await _clear_waiting_after_merge(uow, lane, projected)
         await _save(uow, replace(lane, state="active", pr=None, head_sha=None))
 
 
@@ -570,7 +635,11 @@ async def checklist_import(
         repository,
         {"pr": pull.number, "head_sha": pull.head_sha, "checklist": args["rows"]},
     )
-    await uow.save_lane(replace(lane, state="ready", pr=pull.number, head_sha=pull.head_sha))
+    await uow.save_lane(
+        replace(lane, state="ready", pr=pull.number, head_sha=pull.head_sha, branch_pattern=None)
+    )
+    if lane.branch_pattern is not None:
+        uow.pull_overlaps_changed()
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)  # proposed for the work before this
     imported = await uow.find_checklist(lane.id)
     if imported is None:

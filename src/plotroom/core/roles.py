@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from plotroom.core.lanes import Lane
     from plotroom.core.next_items import Item
 
-SIMPLE_TOKEN_ROLES = frozenset({"orchestrator", "clerk", "drain", "bridge"})
+OBSERVER = "observer"
+SIMPLE_TOKEN_ROLES = frozenset({"orchestrator", "clerk", "drain", "bridge", OBSERVER})
 SIMPLE_ROLES = SIMPLE_TOKEN_ROLES | {"system"}
 WORKER_FAMILY = "worker"
 ROLE_FAMILIES = SIMPLE_ROLES | {WORKER_FAMILY}
@@ -69,6 +70,11 @@ def validate_token_role(role: str) -> None:
         raise ValueError("system is an internal role and cannot have a token")
 
 
+def board_read_role(role: str) -> str:
+    """An observer sees the same committed board as the orchestrator."""
+    return "orchestrator" if role == OBSERVER else role
+
+
 @dataclass(frozen=True, slots=True)
 class OwnershipView:
     """The calling role and read access to events in the command's transaction. ``scope``, when
@@ -109,6 +115,8 @@ class WriterRule:
     owns: Ownership | None = None
 
     def __post_init__(self) -> None:
+        if self.family == OBSERVER:
+            raise ValueError("observer is a read-only role")
         if self.family not in ROLE_FAMILIES:
             raise ValueError(f"unknown writer role family {self.family!r}")
 

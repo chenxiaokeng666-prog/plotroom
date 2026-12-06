@@ -269,6 +269,32 @@ def test_cli_refuses_invalid_token_roles(config_path: Path, role: str) -> None:
     assert not local_token_path().exists()
 
 
+async def test_the_cli_issues_read_only_observer_tokens(
+    config_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        main(
+            [
+                "token",
+                "issue",
+                "--no-local",
+                "--config",
+                str(config_path),
+                "--project",
+                "demo",
+                "--role",
+                "observer",
+            ]
+        )
+        == 0
+    )
+    issued = json.loads(capsys.readouterr().out)
+    registry = TokenRegistry(config_path.parent / "data")
+    assert await registry.authenticate(issued["token"]) == Identity("demo", "observer")
+    assert await registry.has_role("demo", "observer")
+    assert not await registry.has_role("demo", "clerk")
+
+
 def test_cli_refuses_to_issue_for_an_unknown_project(config_path: Path) -> None:
     code = main(
         ["token", "issue", "--config", str(config_path), "--project", "beta", "--role", "clerk"]

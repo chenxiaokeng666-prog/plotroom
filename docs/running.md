@@ -51,6 +51,20 @@ configure trust. These bearer connections go directly to the endpoint and bypass
 Docker Compose and the Helm chart are covered below. See the [local server and ledger design](../_bmad-output/initiative-orchestration-control-plane/tickets/epic-server-and-ledger/epic-server-and-ledger.md)
 and the [architecture notes](../_bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md).
 
+### Give a session read-only access
+
+Issue a separate project-scoped token and pass its ID to the observer's MCP client:
+
+~~~sh
+plotroom token issue --config plotroom.toml --project example --role observer
+~~~
+
+An observer can read the same committed board, lanes, items, search results, and CI evidence
+as the orchestrator. It can also wait for board changes. Observer calls cannot acknowledge or
+write, claim work, or send messages. A merge-gate read uses the stored evidence, so SHA-pinned
+live confirmation is refused. `brief` can read a live ticket source and is reserved for the
+orchestrator. Issuing an observer token leaves item routing and watcher requirements in place.
+
 ### Limit a token to one directory
 
 Claude Code applies a repository's local MCP entry in every worktree of that repository, so an
@@ -162,13 +176,15 @@ interactive terminal UI, the project `.mcp.json` approval flow and Linux were no
 **Key each lane to the branch its pull request comes from.** `lane_ready` accepts a pull request
 on the lane's `branch`, so name the branch the session works on there. When the lane also has a
 `branch_pattern`, the pattern alone binds sessions, so make it cover `branch` too, and `lane_ready`
-also accepts a pull request on any other branch the pattern matches. The lane is then bound to that
-exact branch: its `branch` becomes the pull request's, the change is recorded as a
-`core.lane_branch_changed` event, and polls and merges follow the new branch from then on. The
-orchestrator can do the same with `lane_branch(lane, branch)`, which takes only a branch the
-lane's pattern matches. A pending checklist on the old branch is invalidated and a ready lane is
-active again. Either is refused when another open lane is bound to that exact branch. A refused
-`lane_ready` names the branch it found and the lane's branch and pattern it compared.
+also accepts a pull request on any other branch the pattern matches. A successful `lane_ready`
+clears the pattern and keeps only the PR's exact branch, including after the merge. The worker
+can then start a sibling lane on another branch the old pattern matched. If the branch changed,
+Plotroom records a `core.lane_branch_changed` event, and polls and merges follow the new branch.
+When a live merge has one clear lane owner, it can bind that lane even before `lane_ready`.
+Merges first seen in the initial history scan stay historical.
+Before reporting ready, the orchestrator can set a branch that the pattern matches with
+`lane_branch(lane, branch)`. Moving to a branch already held by another open lane is refused.
+A refused `lane_ready` names the branch it found and the lane's branch and pattern it compared.
 
 **When a session is bound to no lane**, board reads work, and writes, `ack`, `ingest`, `pr_ci` and
 `ci_log` are refused with the reason:

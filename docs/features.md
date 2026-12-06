@@ -177,8 +177,9 @@ An authorized human can apply `keywords-ok` to waive closing keywords in the
 PR body or commit messages. Draft PRs and PRs with the configured skip label
 stay out of the live queue. Each lane can set a case-sensitive `branch_pattern`
 with `lane_start`. The exact lane branch is the default. `lane_ready` on a pull request whose branch
-matches the pattern binds the lane to that branch, and the orchestrator can rebind it with
-`lane_branch` ([running](running.md#share-one-worker-token-between-lane-sessions)).
+matches the pattern binds the lane to that branch and releases the pattern. Before reporting
+ready, the orchestrator can change the branch with `lane_branch`
+([running](running.md#share-one-worker-token-between-lane-sessions)).
 
 The live controller logs verdict changes and creates a `merge_ready` item
 for the clerk, or for the orchestrator when the project has no clerk token.
@@ -617,7 +618,10 @@ opens an archive proposal as soon as its PR merges. So does the merge of a lane'
 lane has no checklist, no dropped checklist to follow up and no other open PR; `lane_ready` for
 new work clears the proposal.
 
-After the merge the lane is `active` again with no open PR. While it holds the checklist, the
+After the merge the lane is `active` again with no open PR. A ready lane keeps its `waiting_on`
+note while the PR is open. When Plotroom records its merge, it clears the note and records
+`core.lane_waiting_cleared` with the lane, PR number, and former note. This also applies if a
+head change returned the lane to active before the merge. While it holds the checklist, the
 board gives the merged PR as `merged_pr`.
 
 ## Operator goals

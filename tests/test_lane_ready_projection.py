@@ -126,6 +126,50 @@ async def test_a_head_the_projection_has_not_polled_names_the_held_head_and_the_
     assert "behind" not in message  # no read confirmed it
 
 
+@pytest.mark.parametrize("checklist", [False, True])
+async def test_a_merge_clears_waiting_but_an_open_poll_preserves_it(
+    board: Ledger, checklist: bool
+) -> None:
+    pull = open_pull()
+    await project(board, pull)
+    extra: dict[str, Any] = {"checklist": STEPS} if checklist else {}
+    await ready(board, head=HELD, **extra)
+    await board.execute(
+        "orchestrator", "lane_update", "waiting", {"lane": "lane", "waiting_on": "orchestrator"}
+    )
+    other = replace(pull, number=13, state="closed", updated_at="2026-11-22T12:00:25Z")
+    await project(board, pull, other)
+    assert (await lane_row(board))["waiting_on"] == "orchestrator"
+    assert "core.lane_waiting_cleared" not in await kinds(board)
+    assert len((await board.read_next("orchestrator", 0, 10, "lane_waiting"))[1]) == 1
+
+    merged = replace(pull, state="merged", updated_at="2026-11-22T12:00:30Z")
+    await project(board, merged)
+    await project(board, merged)
+    assert (await lane_row(board))["waiting_on"] is None
+    assert (await board.read_next("orchestrator", 0, 10, "lane_waiting"))[1] == []
+    [event] = [
+        event for event in await board.events_after(0) if event.kind == "core.lane_waiting_cleared"
+    ]
+    assert event.lane_id == "lane"
+    assert event.fields == {"lane": "lane", "pr": 12, "waiting_on": "orchestrator"}
+
+
+async def test_a_merge_clears_waiting_after_the_pr_head_moved(board: Ledger) -> None:
+    await project(board, open_pull())
+    await ready(board, head=HELD, checklist=STEPS)
+    await board.execute(
+        "orchestrator", "lane_update", "waiting", {"lane": "lane", "waiting_on": "orchestrator"}
+    )
+    latest = pushed()
+    await project(board, latest)
+    lane = await lane_row(board)
+    assert (lane["state"], lane["waiting_on"]) == ("active", "orchestrator")
+    await project(board, replace(latest, state="merged", updated_at="2026-11-22T12:00:30Z"))
+    assert (await lane_row(board))["waiting_on"] is None
+    assert (await kinds(board)).count("core.lane_waiting_cleared") == 1
+
+
 async def test_a_fresh_read_with_the_given_head_accepts_it_in_the_same_call(
     board: Ledger,
 ) -> None:

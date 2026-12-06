@@ -19,7 +19,7 @@ from plotroom.core.github_projection import (
     ask_history_version,
     projected_issues,
 )
-from plotroom.core.lanes import infer_lane, refresh_ready_lanes
+from plotroom.core.lanes import infer_lane, reconcile_active_lane_merge, refresh_ready_lanes
 
 if TYPE_CHECKING:
     from plotroom.core.unit_of_work import UnitOfWork
@@ -422,6 +422,8 @@ async def _project_pull(
         branches.add(current.branch)
     if projected.head_repository == repository:
         branches.add(projected.branch)
+    if PR_MERGED in changes and (not initial or current is not None):
+        await reconcile_active_lane_merge(uow, projected)
     lane_id = (
         await infer_lane(uow, branch=projected.branch)
         if projected.head_repository == repository

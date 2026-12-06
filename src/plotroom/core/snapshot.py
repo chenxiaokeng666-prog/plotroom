@@ -74,6 +74,29 @@ def render_search(page: SearchPage, budget: int) -> dict[str, Any]:
     return data
 
 
+def render_acknowledged(
+    rows: list[dict[str, Any]], total: int, offset: int, budget: int
+) -> dict[str, Any]:
+    """Page through acknowledgment evidence, with the original item context where it fits."""
+    hits: list[dict[str, Any]] = []
+    data: dict[str, Any] = {"hits": hits, "omitted": total, "next_offset": None}
+    for row in rows:
+        position = len(hits) + 1
+        data["omitted"] = total - position
+        data["next_offset"] = offset + position if position < total else None
+        if _add(data, hits, row, budget):
+            continue
+        if not hits:
+            summary = {key: row[key] for key in ("id", "kind", "state", "seq", "acknowledged_at")}
+            if _add(data, hits, summary, budget):
+                break
+            raise LedgerError("unavailable", "acknowledged item exceeds the search token budget")
+        data["omitted"] = total - len(hits)
+        data["next_offset"] = offset + len(hits)
+        break
+    return data
+
+
 def render_snapshot(
     project_id: str,
     cursor: int,

@@ -383,6 +383,10 @@ class Store(Protocol):
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None: ...
 
+    async def read_acknowledged(
+        self, role: str, kind: str, since: str | None, before: str | None, offset: int, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]: ...
+
     async def first_item_change(
         self, role: str, cursor: int
     ) -> tuple[int, dict[str, Any] | None]: ...

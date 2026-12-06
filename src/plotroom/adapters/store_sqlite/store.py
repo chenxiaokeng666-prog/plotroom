@@ -37,6 +37,7 @@ from plotroom.adapters.store_sqlite import (
 from plotroom.adapters.store_sqlite.actions_sql import bridge_action, bridge_expiry, pending_actions
 from plotroom.adapters.store_sqlite.claims_sql import count_claims, read_claims
 from plotroom.adapters.store_sqlite.items_sql import (
+    acknowledged_items,
     first_change,
     open_item,
     open_items,
@@ -638,6 +639,12 @@ class SqliteStore:
         async with self._engine.connect() as connection:
             cursor = int((await connection.execute(HEAD_SEQ)).scalar_one())
             return cursor, await open_items(connection, role, offset=offset, limit=limit, kind=kind)
+
+    async def read_acknowledged(
+        self, role: str, kind: str, since: str | None, before: str | None, offset: int, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]:
+        async with self._engine.connect() as connection:
+            return await acknowledged_items(connection, role, kind, since, before, offset, limit)
 
     async def read_open_item(self, role: str, item_id: str) -> Item | None:
         async with self._engine.connect() as connection:

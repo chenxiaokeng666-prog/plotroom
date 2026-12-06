@@ -1,6 +1,8 @@
 """The search epic's acceptance scenarios through authenticated loopback MCP."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,14 +13,19 @@ from mcp_types import TextContent
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
 from patience import hang_guard
+from plotroom.adapters.mcp.server import build_app
 from plotroom.adapters.store_sqlite import SqliteStore, head_revision
 from plotroom.adapters.store_sqlite.migrate import alembic_config, upgrade_to_head
 from plotroom.app.config import EmbedderConfig
 from plotroom.app.serve import Daemon
 from plotroom.core.catalog import build_catalog
+from plotroom.core.events import format_time
 from plotroom.core.ledger import Ledger
+from plotroom.core.roles import Identity
 from plotroom.core.snapshot import estimate_tokens
+from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.search import DECISION_KIND, MESSAGE_KIND, BackfillSource, EmbeddingModel
+from slow_server import serving_app
 from test_daemon import bearer, make_config, run_daemon, stop
 from test_migrations import _migrations_at  # pyright: ignore[reportPrivateUsage]
 from test_search import message
@@ -26,6 +33,73 @@ from test_search_embeddings import MODEL, Endpoint, await_cursor
 from test_search_embeddings import endpoint as endpoint
 
 SEARCH_BUDGET = 256
+
+
+async def test_search_finds_acknowledged_items_by_kind_and_time(tmp_path: Path) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(), clock)
+    ledger.start()
+
+    async def authenticate(_token: str) -> Identity:
+        return Identity("demo", "orchestrator")
+
+    async def raise_item(kind: str, subject: str) -> str:
+        async def raise_in_transaction(uow: UnitOfWork) -> str:
+            return (await uow.raise_item(kind, subject, "orchestrator", {"case": subject})).id
+
+        return await ledger.run("system", raise_in_transaction)
+
+    app = build_app(
+        ("demo",), ("127.0.0.1:*",), ledgers={"demo": ledger}, authenticate=authenticate
+    )
+    kind = "flake_candidate"
+    try:
+        old = await raise_item(kind, "old")
+        await ledger.execute("orchestrator", "ack", "old", {"item": old})
+        clock.advance(60)
+        start = format_time(clock.now())
+        single = await raise_item(kind, "single")
+        await ledger.execute("orchestrator", "ack", "single", {"item": single})
+        different = await raise_item("lane_merged", "different")
+        await ledger.execute("orchestrator", "ack", "different", {"item": different})
+        await raise_item(kind, "settled")
+        await ledger.run("system", lambda uow: uow.retire_item(kind, "settled"))
+
+        clock.advance(60)
+        batch = [await raise_item(kind, subject) for subject in ("batch-a", "batch-b")]
+        await ledger.execute("orchestrator", "ack_kind", "batch", {"kind": kind})
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "UPDATE events SET fields = json_remove(fields, '$.result.items') "
+                "WHERE kind = 'core.ack_kind'"
+            )
+        legacy = await ledger.execute("orchestrator", "ack_kind", "batch", {"kind": kind})
+        assert legacy.replayed
+        assert legacy.result == {"kind": kind, "acknowledged": 2}
+        clock.advance(60)
+        end = format_time(clock.now())
+        late = await raise_item(kind, "late")
+        await ledger.execute("orchestrator", "ack", "late", {"item": late})
+        await raise_item(kind, "open")
+
+        async with serving_app(app) as url, authenticated_client(url, "test") as client:
+            args = {"item_kind": kind, "since": start, "before": end, "limit": 2}
+            first = tool_json(await client.call_tool("search", args))
+            assert first["ok"], first
+            assert [hit["id"] for hit in first["data"]["hits"]] == list(reversed(batch))
+            assert first["data"]["omitted"] == 1
+            second = tool_json(
+                await client.call_tool("search", {**args, "offset": first["data"]["next_offset"]})
+            )
+            assert [hit["id"] for hit in second["data"]["hits"]] == [single]
+            assert second["data"]["hits"][0]["acknowledged_at"] == start
+            assert second["data"]["hits"][0]["context"] == {"case": "single"}
+            assert second["data"]["omitted"] == 0
+    finally:
+        await ledger.stop()
+        await store.close()
 
 
 async def search(client: Client, text: str, **arguments: Any) -> dict[str, Any]:

@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import CallToolResult, InputRequiredResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
@@ -28,10 +29,11 @@ from plotroom.core.events import LedgerError
 from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.ledger import Ledger
 from plotroom.core.outbox import lease_request_id
-from plotroom.core.roles import Identity, within_binding
+from plotroom.core.roles import OBSERVER, Identity, within_binding
 from plotroom.core.snapshot import (
     DEFAULT_SNAPSHOT_BUDGET,
     LOG_STARTS,
+    render_acknowledged,
     render_claims,
     render_job_log,
     render_next,
@@ -44,6 +46,25 @@ from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.work_items import WorkItemSource
 
 _NEXT_PAGE_SIZE = 64
+_OBSERVER_TOOLS = frozenset(
+    {
+        "asks",
+        "budget_status",
+        "ci_log",
+        "claims",
+        "decisions",
+        "goal",
+        "merge_gate",
+        "next",
+        "overlaps",
+        "pr_ci",
+        "prs",
+        "search",
+        "snapshot",
+        "triggers",
+        "wait",
+    }
+)
 
 type Authenticate = Callable[[str], Awaitable[Identity | None]]
 type Backup = Callable[[str], Awaitable[str]]
@@ -172,6 +193,24 @@ def _project_request(ctx: Context[Any, Request]) -> ProjectRequest:
     return caller
 
 
+class _ToolServer(MCPServer[None]):
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[None, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        # The allowlist guards dispatch, including handlers that do not use the command registry.
+        if (
+            name not in _OBSERVER_TOOLS
+            and context is not None
+            and _project_request(context).identity.role == OBSERVER
+        ):
+            refusal = err("forbidden", f"role 'observer' may not call {name}")
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(refusal, indent=2))],
+                structured_content=refusal,
+            )
+        return await super().call_tool(name, arguments, context)
+
+
 def _private_local_request(ctx: Context[Any, Request]) -> bool:
     request = ctx.request_context.request
     if request is None:
@@ -216,7 +255,7 @@ def build_app(
     ``unavailable`` is set when the server is up but cannot honor calls (SQLite below the floor);
     every tool then answers ``unavailable``.
     """
-    server = MCPServer("plotroom")
+    server = _ToolServer("plotroom")
 
     def board_access(ctx: Context[Any, Request]) -> ProjectRequest:
         caller = _project_request(ctx)
@@ -314,17 +353,32 @@ def build_app(
     @server.tool()
     async def search(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
-        text: str,
+        text: str | None = None,
         kinds: list[str] | None = None,
         limit: int = DEFAULT_SEARCH_LIMIT,
+        item_kind: str | None = None,
+        since: str | None = None,
+        before: str | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        """Find a word or phrase in the current project's visible committed records: events
-        and texts, not open items (use next with kind for those). An unknown kind is refused
-        with the kinds this role may search."""
+        """Find text in visible committed records, or search acknowledgments with item_kind.
+
+        For acknowledged items, omit text and kinds. Supply since (inclusive) and before
+        (exclusive) timestamps with timezones and page using next_offset. Use next for open items.
+        """
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
+            if item_kind is not None:
+                if text is not None or kinds is not None:
+                    return err("invalid", "item_kind cannot be combined with text or kinds")
+                total, rows = await caller.ledger.search_acknowledged(
+                    caller.identity.role, item_kind, since, before, offset, limit
+                )
+                return ok(render_acknowledged(rows, total, offset, search_budget))
+            if text is None or since is not None or before is not None or offset != 0:
+                return err("invalid", "provide text or item_kind; dates and offset need item_kind")
             page = await caller.ledger.search(
                 text, None if kinds is None else tuple(kinds), limit, role=caller.identity.role
             )
@@ -552,7 +606,7 @@ def build_app(
     async def ack_kind(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request], kind: str, request_id: str
     ) -> dict[str, Any]:
-        """Acknowledge every open next item of one kind."""
+        """Acknowledge every open next item of one kind and return their IDs with the count."""
         if unavailable is not None:
             return err("unavailable", unavailable)
         return await execute_command(ctx, "ack_kind", request_id, {"kind": kind})
@@ -659,7 +713,7 @@ def build_app(
         """Report the pull request and head ready for review with optional post-merge steps.
 
         A lane with a branch_pattern takes a PR on any branch the pattern matches, and is bound
-        to that exact branch from then on."""
+        to that exact branch from then on. The pattern is cleared."""
         args: dict[str, Any] = {"lane": lane, "pr": pr, "head_sha": head_sha}
         if checklist is not None:
             args["checklist"] = [entry.model_dump() for entry in checklist]

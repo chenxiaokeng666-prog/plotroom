@@ -48,6 +48,64 @@ _NEXT_ROLE_CHANGE = text(
     "SELECT item FROM item_changes WHERE role = :role AND seq > :cursor ORDER BY seq LIMIT 1"
 )
 
+# Each successful acknowledgment allocates one sequence per changed item immediately before
+# its command receipt. This also recovers older bulk acknowledgments with count-only receipts.
+_ACKNOWLEDGED = text("""
+    WITH changes AS (
+        SELECT changes.item, changes.seq, receipts.observed_at,
+               row_number() OVER (
+                 PARTITION BY json_extract(changes.item, '$.id') ORDER BY changes.seq DESC
+               ) AS occurrence
+        FROM events AS receipts JOIN item_changes AS changes
+          ON changes.seq < receipts.seq
+          AND changes.seq >= receipts.seq - CASE receipts.kind
+            WHEN 'core.ack' THEN 1 ELSE json_extract(receipts.fields, '$.result.acknowledged')
+          END
+        WHERE receipts.source = 'core' AND receipts.kind IN ('core.ack', 'core.ack_kind')
+          AND CASE receipts.kind
+            WHEN 'core.ack' THEN json_extract(receipts.fields, '$.result.changed') = 1
+                AND json_extract(receipts.fields, '$.result.item')
+                    = json_extract(changes.item, '$.id')
+            ELSE json_extract(receipts.fields, '$.args.kind') = :kind
+          END
+          AND (:since IS NULL OR receipts.observed_at >= :since)
+          AND (:before IS NULL OR receipts.observed_at < :before)
+          AND (:role = 'orchestrator' OR changes.role = :role)
+          AND json_extract(changes.item, '$.kind') = :kind
+          AND json_extract(changes.item, '$.state') IN ('closed', 'snoozed')
+    )
+    SELECT item, observed_at, count(*) OVER () AS total FROM changes
+    WHERE occurrence = 1 ORDER BY seq DESC LIMIT :limit OFFSET :offset
+""")
+
+
+async def acknowledged_items(
+    connection: AsyncConnection,
+    role: str,
+    kind: str,
+    since: str | None,
+    before: str | None,
+    offset: int,
+    limit: int,
+) -> tuple[int, list[dict[str, Any]]]:
+    rows = (
+        await connection.execute(
+            _ACKNOWLEDGED,
+            {
+                "role": role,
+                "kind": kind,
+                "since": since,
+                "before": before,
+                "offset": offset,
+                "limit": limit,
+            },
+        )
+    ).all()
+    return (
+        rows[0].total - offset if rows else 0,
+        [{**json.loads(row.item), "acknowledged_at": row.observed_at} for row in rows],
+    )
+
 
 async def first_change(
     connection: AsyncConnection, role: str, cursor: int

@@ -316,8 +316,10 @@ async def test_the_orchestrator_acknowledges_a_whole_kind(tmp_path: Path) -> Non
             await ledger.execute("clerk", "ack_kind", "no", args)
         with pytest.raises(LedgerError, match="unknown next item kind"):
             await ledger.execute("orchestrator", "ack_kind", "typo", {"kind": "no_such"})
+        ids = [item.id for item in await outside_items(ledger)]
         done = await ledger.execute("orchestrator", "ack_kind", "all", args)
-        assert done.result == {"kind": OUTSIDE_GATE_MERGE, "acknowledged": 2}
+        assert done.result == {"kind": OUTSIDE_GATE_MERGE, "acknowledged": 2, "items": ids}
+        assert (await ledger.execute("orchestrator", "ack_kind", "all", args)).result == done.result
         assert await outside_items(ledger) == []
 
 

@@ -73,6 +73,62 @@ def test_history_is_linear() -> None:
         assert parents is None or isinstance(parents, str), f"{revision.revision} is a merge"
 
 
+async def test_bound_lane_patterns_are_released_when_upgrading(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-bound-patterns", "0030"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.executemany(
+                "INSERT INTO lanes (id, worker, work_items, branch, state, branch_pattern) "
+                "VALUES (?, 'worker', '[]', ?, ?, ?)",
+                [
+                    ("ready", "fixture/ready", "ready", "fixture/*"),
+                    ("merged", "feature/merged", "active", "feature/*"),
+                    ("unbound", "work/unbound", "active", "work/*"),
+                    ("observed", "seen/both", "active", "seen/*"),
+                    ("historical", "seen/old", "active", "seen/old*"),
+                ],
+            )
+            db.execute(
+                "INSERT INTO events VALUES (1, 'receipt', 'core', 'core.lane_ready', "
+                """'worker:worker:ready', NULL, '{"args": {"lane": "merged"}}', '', """
+                "'2026-11-22T12:00:00.000000Z')"
+            )
+            db.executemany(
+                "INSERT INTO events VALUES (?, ?, 'github', ?, ?, ?, ?, '', "
+                "'2026-11-22T12:00:00.000000Z')",
+                [
+                    (
+                        seq,
+                        f"event-{seq}",
+                        kind,
+                        str(seq),
+                        lane,
+                        json.dumps(
+                            {"repository": "fixture/project", "number": pr, "branch": branch}
+                        ),
+                    )
+                    for seq, kind, lane, pr, branch in (
+                        (2, PR_OPENED, "observed", 2, "seen/both"),
+                        (3, PR_MERGED, "observed", 2, "seen/both"),
+                        (4, PR_MERGED, "historical", 3, "seen/old"),
+                    )
+                ],
+            )
+        await store.migrate()
+        with closing(sqlite3.connect(store.path)) as db:
+            assert db.execute("SELECT id, branch_pattern FROM lanes ORDER BY id").fetchall() == [
+                ("historical", "seen/old*"),
+                ("merged", None),
+                ("observed", None),
+                ("ready", None),
+                ("unbound", "work/*"),
+            ]
+    finally:
+        await store.close()
+
+
 async def test_embedding_rejection_upgrade_keeps_populated_0023_index(tmp_path: Path) -> None:
     model = EmbeddingModel("migration-fixture", 2)
     vector = pack_vector((1, 0), model.dimension)

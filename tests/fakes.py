@@ -1239,6 +1239,27 @@ class MemoryStore:
             return None
         return copy.deepcopy(item)
 
+    async def read_acknowledged(
+        self, role: str, kind: str, since: str | None, before: str | None, offset: int, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]:
+        changes = {change.seq: change for change in self._changes}
+        found: dict[str, dict[str, Any]] = {}
+        for event in reversed(self._events):
+            if event.kind not in {"core.ack", "core.ack_kind"}:
+                continue
+            if (since is not None and event.observed_at < since) or (
+                before is not None and event.observed_at >= before
+            ):
+                continue
+            count = 1 if event.kind == "core.ack" else event.fields["result"]["acknowledged"]
+            for seq in range(event.seq - 1, event.seq - count - 1, -1):
+                change = changes.get(seq)
+                if change is not None and change.kind == kind and visible(change, role):
+                    found.setdefault(
+                        change.id, {**asdict(change), "acknowledged_at": event.observed_at}
+                    )
+        return max(0, len(found) - offset), list(found.values())[offset : offset + limit]
+
     async def first_item_change(self, role: str, cursor: int) -> tuple[int, dict[str, Any] | None]:
         found = min(
             (i for i in self._changes if i.seq > cursor and visible(i, role)),
