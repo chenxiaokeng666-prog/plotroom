@@ -11,6 +11,7 @@ import pytest
 from fakes import FixedClock
 from plotroom.adapters.github import LocalGitHubCredential
 from plotroom.adapters.github import job_logs as job_logs_module
+from plotroom.adapters.github.ci import fetch_main_ci
 from plotroom.adapters.github.details import MAX_LOG_ATTEMPTS, GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.store_sqlite import SqliteStore
@@ -24,12 +25,13 @@ from plotroom.core.main_red import (
     MAIN_RED,
     MAIN_RED_REPORTED,
     MAX_LOG_CHARS,
+    job_report,
     log_excerpt,
     root_cause,
 )
 from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import POLL_CYCLE, GatePolicy
-from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next
+from plotroom.core.snapshot import estimate_tokens, render_job_log, render_next, render_snapshot
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/repo"
@@ -776,6 +778,106 @@ async def test_every_failing_job_names_its_step_and_the_excerpt_starts_at_the_fa
         await store.close()
 
 
+@pytest.mark.parametrize(
+    "step_data",
+    [
+        pytest.param({}, id="no-steps"),
+        pytest.param(
+            {"steps": [{"number": 1, "name": "Checkout", "conclusion": "success"}]},
+            id="no-failed-step",
+        ),
+        pytest.param(
+            {"steps": [{"number": 1, "name": " ", "conclusion": "failure"}]},
+            id="blank-failed-step-name",
+        ),
+    ],
+)
+async def test_red_main_names_the_api_step_and_keeps_log_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step_data: dict[str, Any]
+) -> None:
+    ledger, store = await build(tmp_path)
+    run = {
+        "id": 100,
+        "name": "CI",
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": HEAD,
+        "run_attempt": 1,
+        "workflow_id": 5,
+        "created_at": NOW,
+        "event": "push",
+        "head_branch": "main",
+        "repository": {"full_name": REPO},
+        "head_repository": {"full_name": REPO},
+    }
+    name = "Run the unit test suite"
+    failed = {"status": "completed", "conclusion": "failure"}
+    jobs = [
+        {
+            **failed,
+            "id": 7,
+            "name": "tests",
+            "steps": [
+                {"number": 1, "name": "Checkout", "conclusion": "success"},
+                {"number": 2, "name": name, "conclusion": "failure"},
+                {"number": 3, "name": "Collect test artifacts", "conclusion": "failure"},
+            ],
+        },
+        {**failed, "id": 8, "name": "lint", **step_data},
+    ]
+    runs_path = f"/repos/{REPO}/actions/workflows/ci.yml/runs"
+    jobs_path = f"/repos/{REPO}/actions/runs/100/attempts/1/jobs"
+    requests: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == runs_path:
+            return httpx.Response(200, json={"total_count": 1, "workflow_runs": [run]})
+        assert request.url.path == jobs_path
+        return httpx.Response(200, json={"total_count": 2, "jobs": jobs})
+
+    try:
+        main = GitHubResource((), attributes={"branch": "main", "head_sha": HEAD})
+        api = GitHubReadClient(API, REPO)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            resource = await fetch_main_ci(api, client, "fixture", "ci.yml", None, main)
+        assert requests == [runs_path, jobs_path]
+        await seed(ledger, *resource.records)
+        lint_log = actions_log(
+            [("uv run ruff check", ["F401 unused import"])], error_at="exit 1", second=9
+        )
+        transport = serve_logs(monkeypatch, [], {7: PYTEST_FAILURE, 8: lint_log})
+        async with httpx.AsyncClient(transport=transport) as client:
+            await poller(ledger, monkeypatch).poll(client)
+        [item] = await items(ledger)
+        tests, lint = item.context["jobs"]
+        failed_tests = ["tests/test_x.py::test_y", "tests/test_x.py::test_z"]
+        assert lint["failing_step"] == "Run uv run ruff check"
+        assert tests["log_excerpt"].splitlines()[0] == "E   assert 1 == 2"
+        assert tests["failing_tests"] == failed_tests
+        kept = await ledger.read_job_log("orchestrator", 7)
+        page = render_job_log(kept, 0, 2000, at="failure")
+        assert page["offset"] == page["failure_offset"] == 12
+        assert page["lines"][0].endswith("E   assert 1 == 2")
+        assert tests["failing_step"] == name
+        assert item.context["root_cause"] == {
+            "job": 7,
+            "name": "tests",
+            "failing_step": name,
+            "tests": failed_tests,
+        }
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+def test_the_api_step_name_is_available_before_the_log() -> None:
+    job = {"id": 7, "name": "tests", "conclusion": "failure", "failed_step_name": "Run tests"}
+    report = job_report(job, None, None)
+    assert report["failing_step"] == "Run tests"
+    assert report["log_kept"] is False
+
+
 def eleven_jobs() -> tuple[list[dict[str, Any]], dict[int, str]]:
     jobs = [
         {
@@ -881,20 +983,32 @@ def test_log_pages_with_failure_marks_still_fit_a_small_budget(budget: int) -> N
     assert pages[0]["lines"][0] == "E   boom"
 
 
-async def test_the_eleven_job_item_still_renders_whole_in_the_default_next_budget(
+async def test_long_api_step_names_keep_job_details_in_the_default_page_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger, store = await build(tmp_path)
     try:
         jobs, texts = eleven_jobs()
+        name = "Run integration tests and collect diagnostics " * 15 + "for the report"
+        for job in jobs:
+            job["failed_step_name"] = name
         await seed(ledger, run_record("failure", jobs=jobs))
         async with httpx.AsyncClient(transport=serve_logs(monkeypatch, [], texts)) as client:
             await poller(ledger, monkeypatch).poll(client)
-        _, rows = await ledger.read_next("orchestrator", 0, 50)
-        page = render_next(0, [row for row in rows if row.kind == MAIN_RED], 0, 2000)
-        [rendered] = page["items"]
-        assert "details_omitted" not in rendered
-        assert rendered["context"]["root_cause"]["job"] == 104
+        rows = await items(ledger)
+        shortened = name[:59] + "…"
+        for page in (render_next(0, rows, 0, 2000), render_snapshot("fixture", 0, rows, {}, 2000)):
+            [rendered] = page["items"]
+            assert "details_omitted" not in rendered
+            assert rendered["context"]["root_cause"]["job"] == 104
+            assert rendered["context"]["root_cause"]["failing_step"] == shortened
+            assert len(rendered["context"]["jobs"]) == 10
+            assert all(job["failing_step"] == shortened for job in rendered["context"]["jobs"])
+            assert rendered["context"]["jobs"][0]["log_excerpt"].startswith("boom 0:")
+            assert estimate_tokens(json.dumps(ok(page), ensure_ascii=False, indent=2)) <= 2000
+        [full] = render_next(0, rows, 0, 5000)["items"]
+        assert full["context"]["root_cause"]["failing_step"] == name
+        assert all(job["failing_step"] == name for job in full["context"]["jobs"])
     finally:
         await ledger.stop()
         await store.close()
