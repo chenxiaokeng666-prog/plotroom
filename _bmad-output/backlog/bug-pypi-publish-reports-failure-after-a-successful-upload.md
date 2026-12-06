@@ -58,3 +58,4 @@ Expected: the job passes once PyPI lists the uploaded files, and fails only when
 
 - Decision: 2026-12-01, mgd43b: "Yes, file them" (the three release-process fixes found while releasing 0.1.2).
 - Built: https://github.com/mgd43b/plotroom/pull/303
+- Verification scope, 2026-12-01: Main CI passed before closure. The next release was to verify that PyPI publishing passes on its first attempt. [Closing comment](https://github.com/mgd43b/plotroom/issues/301#issuecomment-7317867855)

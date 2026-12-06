@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "383"
 remote: "https://github.com/mgd43b/plotroom/issues/383"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # The merge gate can refuse while the tip's main CI run is unfinished
@@ -54,3 +54,4 @@ The main verdict reads completed runs only, so while the tip commit's main CI ru
 - Decision: 2026-12-04, filed and built on mgd43b's go-ahead: "file and build - use a single session for all of it".
 - Decision: off by default. On, a repository that merges often has an unfinished tip run most of the time, so turning it on for everyone would slow merges that are accepted today.
 - Assumption: a tip with no run at all is not waited for; it may be a commit CI never runs on.
+- Verification scope, 2026-12-05: This ticket waited for an unfinished run once it existed. The trial saw a stored `MERGE` verdict before dispatch and no merge followed. Ticket #398 covered the dispatch gap separately. [Closing comment](https://github.com/mgd43b/plotroom/issues/383#issuecomment-7432244531)

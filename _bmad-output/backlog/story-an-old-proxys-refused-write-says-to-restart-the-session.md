@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "385"
 remote: "https://github.com/mgd43b/plotroom/issues/385"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A refused write from a session with no binding report says to restart the session
