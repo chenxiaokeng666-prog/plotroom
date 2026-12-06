@@ -52,7 +52,7 @@ from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
     from plotroom.core.budgets import Budget
-    from plotroom.core.checklists import Checklist
+    from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
     from plotroom.core.human_queue import Decision
     from plotroom.core.outbox import OutboxLease, OutboxMessage
     from plotroom.core.triggers import Trigger
@@ -453,6 +453,21 @@ class SqliteTransaction:
         return await checklists_sql.set_checklist_step_completion(
             self._live(), lane, version, step, completion_ref
         )
+
+    async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]:
+        return await checklists_sql.follow_up_steps(self._live(), lane)
+
+    async def find_follow_up_step(self, lane: str, step_id: str) -> FollowUpStep | None:
+        return await checklists_sql.find_follow_up_step(self._live(), lane, step_id)
+
+    async def insert_follow_up_step(self, step: FollowUpStep) -> None:
+        await checklists_sql.insert_follow_up_step(self._live(), step)
+
+    async def set_follow_up_completion(self, lane: str, step_id: str, completion_ref: str) -> None:
+        await checklists_sql.set_follow_up_completion(self._live(), lane, step_id, completion_ref)
+
+    async def reminder_steps(self, cutoff: str) -> tuple[ReminderStep, ...]:
+        return await checklists_sql.reminder_steps(self._live(), cutoff)
 
     async def insert_action(self, action: Action) -> None:
         await actions_sql.insert_action(self._live(), action)

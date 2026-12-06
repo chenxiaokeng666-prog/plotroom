@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from plotroom.core.events import FieldSpec, LedgerError, NewEvent, validate_fields
+from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time, validate_fields
 
 if TYPE_CHECKING:
     from plotroom.core.github import ObservedPull, PullRequest
@@ -17,6 +18,7 @@ CHECKLIST_ARG = FieldSpec("checklist", "array", required=False)
 ARCHIVE_PROPOSAL = "archive_lane"
 CHECKLIST_DROPPED = "checklist_dropped"
 CHECKLIST_EMPTY = "core.checklist_empty"
+CHECKLIST_REMINDER = "checklist_reminder"
 CHECKLIST_EMPTY_FIELDS = (FieldSpec("lane", "str"), FieldSpec("version", "int"))
 _STEP_FIELDS = (FieldSpec("step", "str"), FieldSpec("owner", "str"), FieldSpec("ref", "str"))
 
@@ -30,6 +32,39 @@ class ChecklistStep:
 
 
 @dataclass(frozen=True)
+class FollowUpStep:
+    id: str
+    lane: str
+    moved_at: str
+    step: str
+    owner: str
+    ref: str
+    completion_ref: str | None = None
+
+    def render(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "step": self.step,
+            "owner": self.owner,
+            "ref": self.ref,
+            "completion_ref": self.completion_ref,
+        }
+
+
+@dataclass(frozen=True)
+class ReminderStep:
+    lane: str
+    id: int | str
+    step: str
+    owner: str
+    ref: str
+
+    def render(self) -> dict[str, Any]:
+        selector = "step_id" if isinstance(self.id, int) else "follow_up_id"
+        return {selector: self.id, "step": self.step, "owner": self.owner, "ref": self.ref}
+
+
+@dataclass(frozen=True)
 class Checklist:
     lane: str
     version: int
@@ -39,6 +74,7 @@ class Checklist:
     head_sha: str
     state: Literal["pending", "active", "invalidated"]
     steps: tuple[ChecklistStep, ...]
+    merged_at: str | None = None
 
     def open_steps(self) -> tuple[ChecklistStep, ...]:
         return tuple(step for step in self.steps if step.completion_ref is None)
@@ -196,8 +232,9 @@ async def invalidate_checklist(uow: UnitOfWork, checklist: Checklist | None) -> 
         await uow.save_checklist(replace(checklist, state="invalidated"))
 
 
-async def activate_checklist(uow: UnitOfWork, checklist: Checklist) -> None:
-    await uow.save_checklist(replace(checklist, state="active"))
+async def activate_checklist(uow: UnitOfWork, checklist: Checklist, pull: PullRequest) -> None:
+    merged = datetime.fromisoformat(pull.merged_at) if pull.merged_at else uow.now()
+    await uow.save_checklist(replace(checklist, state="active", merged_at=format_time(merged)))
     if not checklist.steps:
         await propose_lane_archive(uow, checklist.lane)
 
@@ -224,30 +261,42 @@ def find_step(checklist: Checklist, name: str | None, step_id: int | None) -> Ch
     raise LedgerError("not_found", f"checklist step {asked} not found; {open_steps}")
 
 
-def step_selector(args: dict[str, Any]) -> tuple[str | None, int | None]:
-    """The step a ``checklist_done`` call names: exactly one of ``step`` and ``step_id``."""
+def step_selector(args: dict[str, Any], command: str) -> tuple[str | None, int | None]:
+    """Validate a selector for native or independent checklist work."""
     name, step_id = args.get("step"), args.get("step_id")
-    if (name is None) == (step_id is None):
-        raise LedgerError("invalid", "checklist_done takes exactly one of step and step_id")
+    selectors = (name, step_id, args.get("follow_up_id"))
+    if sum(value is not None for value in selectors) != 1:
+        choices = (
+            "step, step_id and follow_up_id" if command == "checklist_done" else "step and step_id"
+        )
+        raise LedgerError("invalid", f"{command} takes exactly one of {choices}")
     if step_id is not None and not 1 <= step_id <= 2**63 - 1:
         raise LedgerError("invalid", "step_id must be a positive integer")
     return name, step_id
 
 
-async def complete_checklist_step(
-    uow: UnitOfWork,
-    lane: str,
-    name: str | None,
-    completion_ref: str | None,
-    *,
-    step_id: int | None = None,
+async def complete_follow_up_step(
+    uow: UnitOfWork, lane: str, follow_up_id: str, completion_ref: str | None
 ) -> dict[str, Any]:
-    checklist = await uow.find_checklist(lane)
-    if checklist is None or checklist.state != "active":
-        raise LedgerError("conflict", "the lane has no active checklist")
     if completion_ref is not None and not completion_ref.strip():
         raise LedgerError("invalid", "completion ref must be non-empty")
-    step = find_step(checklist, name, step_id)
+    step = await uow.find_follow_up_step(lane, follow_up_id)
+    if step is None:
+        raise LedgerError("not_found", f"follow-up step {follow_up_id!r} not found")
+    if step.completion_ref is not None:
+        return {"changed": False, **step.render()}
+    ref = completion_ref or step.ref
+    await uow.set_follow_up_completion(lane, follow_up_id, ref)
+    return {"changed": True, **replace(step, completion_ref=ref).render()}
+
+
+async def complete_checklist_step(
+    uow: UnitOfWork,
+    checklist: Checklist,
+    step: ChecklistStep,
+    completion_ref: str | None,
+) -> dict[str, Any]:
+    lane = checklist.lane
     if step.completion_ref is not None:
         return {"changed": False, **checklist.render_step(step)}
     ref = completion_ref or step.ref

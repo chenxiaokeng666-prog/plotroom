@@ -31,6 +31,7 @@ from plotroom.core.budgets import (
     budget_open,
     validate_openrouter_budget,
 )
+from plotroom.core.checklist_reminders import CHECKLIST_REMINDER_ITEM
 from plotroom.core.checklists import (
     CHECKLIST_ARG,
     CHECKLIST_DROPPED,
@@ -68,6 +69,7 @@ from plotroom.core.lanes import (
     archive_lane,
     checklist_done,
     checklist_import,
+    checklist_move,
     owns_lane,
     owns_run,
     ready_lane,
@@ -247,6 +249,7 @@ def build_catalog(
     catalog.register_item(MAIN_UNVERIFIED_ITEM)
     catalog.register_item(LANE_MERGE_UNROUTED_ITEM)
     catalog.register_item(LANE_MERGED_ITEM)
+    catalog.register_item(CHECKLIST_REMINDER_ITEM)
     catalog.register_item(
         ItemKind(
             CHECKLIST_DROPPED,
@@ -404,6 +407,7 @@ def build_catalog(
                 lane,
                 FieldSpec("step", "str", required=False),
                 FieldSpec("step_id", "int", required=False),
+                FieldSpec("follow_up_id", "str", required=False),
                 FieldSpec("ref", "str", required=False),
             ),
             partial(checklist_done, repository=github_repository),
@@ -411,6 +415,20 @@ def build_catalog(
             lane_scoped=True,
         ),
         rules=owner,
+    )
+    catalog.commands.register(
+        Command(
+            "checklist_move",
+            (
+                lane,
+                FieldSpec("destination", "str"),
+                FieldSpec("step", "str", required=False),
+                FieldSpec("step_id", "int", required=False),
+            ),
+            checklist_move,
+            lane_scoped=True,
+        ),
+        rules=orchestrator,
     )
     catalog.commands.register(
         Command(

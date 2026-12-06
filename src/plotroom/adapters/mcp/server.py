@@ -788,12 +788,14 @@ def build_app(
         step: str | None = None,
         step_id: int | None = None,
         ref: str | None = None,
+        follow_up_id: str | None = None,
     ) -> dict[str, Any]:
-        """Complete an active checklist step. Pass exactly one of step (its exact text) and
-        step_id (the id snapshot(lane=...) lists for it). With no ref, use the declared ref.
+        """Complete a post-merge step. Use step or step_id for a PR checklist step, or
+        follow_up_id for an independent step listed in snapshot(lane=...). Pass one selector.
+        With no ref, use the declared ref.
 
-        Right after the PR merges, before a poll has seen it, the merge is confirmed with
-        GitHub and the step closes; the result then carries "merge": "confirmed_live"."""
+        A PR checklist step can close before a poll sees the merge if GitHub confirms it.
+        The result then carries "merge": "confirmed_live". Follow-ups require no GitHub read."""
         args: dict[str, Any] = {"lane": lane}
         if step is not None:
             args["step"] = step
@@ -801,7 +803,30 @@ def build_app(
             args["step_id"] = step_id
         if ref is not None:
             args["ref"] = ref
+        if follow_up_id is not None:
+            args["follow_up_id"] = follow_up_id
         return await execute_command(ctx, "checklist_done", request_id, args)
+
+    @server.tool()
+    async def checklist_move(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        lane: str,
+        destination: str,
+        request_id: str,
+        step: str | None = None,
+        step_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Move an open PR checklist step from a merged lane to another live lane.
+
+        Orchestrator only. Pass the exact step text or its step_id. The move closes the source
+        step and returns the follow_up_id for the independent destination step.
+        """
+        args: dict[str, Any] = {"lane": lane, "destination": destination}
+        if step is not None:
+            args["step"] = step
+        if step_id is not None:
+            args["step_id"] = step_id
+        return await execute_command(ctx, "checklist_move", request_id, args)
 
     @server.tool()
     async def freeze(  # pyright: ignore[reportUnusedFunction]

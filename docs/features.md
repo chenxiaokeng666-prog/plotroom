@@ -618,6 +618,30 @@ opens an archive proposal as soon as its PR merges. So does the merge of a lane'
 lane has no checklist, no dropped checklist to follow up and no other open PR; `lane_ready` for
 new work clears the proposal.
 
+On the first tick at least 24 hours after a merge, Plotroom posts one `checklist_reminder`
+per lane and declared owner with the eligible open steps. It uses GitHub's
+merge time when available at activation, otherwise the recorded activation time. A declared owner
+that matches a configured worker receives the item in that worker's inbox. The orchestrator receives
+items for other owners. An open reminder's steps reflect the latest tick. These silent updates
+keep the 24-hour publication schedule, which continues after the merge notice is acknowledged.
+Acknowledging a reminder snoozes it until the first tick at least 24 hours after it was last
+published, including across restarts. Once an owner's steps close, the next tick retires the
+reminder.
+
+The orchestrator can use `checklist_move` with the source `lane`, `destination`, and either
+`step_id` or exact `step` text to move an open step from a merged checklist to another live lane.
+The move preserves the text, owner, and ref. It records the destination step's ID in the source
+step's completion ref and in the `core.checklist_move` event. A request replay returns the same ID.
+Moving the last native step
+emits `core.checklist_empty` and releases the source lane's work items as a normal completion
+would.
+
+A named `snapshot(lane=...)` lists the moved steps under `follow_up_steps`. They live on the
+destination lane independently of its PR and next `lane_ready`. The destination worker or
+orchestrator can pass the step's `id` as `follow_up_id` to `checklist_done`, with an optional
+completion `ref`. Use `follow_up_id` as the sole selector. Open follow-up steps block the
+destination lane's archive and become eligible for reminders 24 hours after the move.
+
 After the merge the lane is `active` again with no open PR. A ready lane keeps its `waiting_on`
 note while the PR is open. When Plotroom records its merge, it clears the note and records
 `core.lane_waiting_cleared` with the lane, PR number, and former note. If a head change returned

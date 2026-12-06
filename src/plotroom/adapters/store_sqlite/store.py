@@ -7,7 +7,7 @@ import contextlib
 import sqlite3
 from collections.abc import AsyncGenerator, Awaitable, Collection
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -421,7 +421,10 @@ class SqliteStore:
                 for index, lane in enumerate(lanes):
                     if lane.id == checklist_lane:
                         checklist = await checklists_sql.find_checklist(connection, lane.id)
-                        lanes[index] = lane.with_checklist(checklist)
+                        follow_ups = await checklists_sql.follow_up_steps(connection, lane.id)
+                        lanes[index] = replace(
+                            lane.with_checklist(checklist), follow_up_steps=follow_ups
+                        )
                         break
             trigger_counts = await triggers_sql.trigger_counts(connection)
             claim_count = await count_claims(connection, role)

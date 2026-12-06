@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from plotroom.core.checklists import CHECKLIST_REMINDER
 from plotroom.core.events import LedgerError
 from plotroom.core.roles import OwnershipView
 
@@ -46,7 +47,8 @@ async def owns_ack(view: OwnershipView, args: dict[str, Any]) -> bool:
     and a bound one nothing about a sibling lane of its worker.
 
     A worker's item names its lane as ``lane`` in its context (a merge refusal, a branch update
-    conflict). One that names no open lane is the whole worker's.
+    conflict). One that names no open lane is the whole worker's. A checklist reminder can
+    explicitly address a worker about a different worker's lane.
     """
     scope = view.scope
     if scope is not None and scope.lane is None:
@@ -59,6 +61,8 @@ async def owns_ack(view: OwnershipView, args: dict[str, Any]) -> bool:
         if isinstance(named, str) and named != scope.lane:
             lane = await view.find_lane(named)
             if lane is not None and lane.state != "archived":
+                if item.kind == CHECKLIST_REMINDER and view.role != f"worker:{lane.worker}":
+                    return True  # This worker was explicitly addressed about another worker's lane.
                 raise LedgerError(
                     "forbidden", f"{scope.reason}, and the item is about another lane"
                 )

@@ -21,7 +21,7 @@ from plotroom.core.actions import BRANCH_UPDATE, CONTROLLER_MERGE, Action, Queue
 from plotroom.core.ask_checks import ASK_STALE, Ask, IssueComment, comment_time
 from plotroom.core.budgets import Budget
 from plotroom.core.catalog import Catalog
-from plotroom.core.checklists import Checklist
+from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.commands import Command, CommandError, CommandRegistry
 from plotroom.core.events import AppendResult, EventKind, EventRegistry, FieldSpec, NewEvent
@@ -150,6 +150,15 @@ def _event_field(fields: dict[str, Any], path: str) -> Any:
     return value
 
 
+def stored_follow_ups(steps: dict[str, FollowUpStep], lane: str) -> tuple[FollowUpStep, ...]:
+    return tuple(
+        sorted(
+            (step for step in steps.values() if step.lane == lane),
+            key=lambda step: (step.moved_at, step.id),
+        )
+    )
+
+
 def _outbox_deliverable(
     message: OutboxMessage, actions: dict[str, Action], lanes: dict[str, Lane]
 ) -> bool:
@@ -183,6 +192,7 @@ class _MemoryTransaction:
         self.openrouter_bindings: dict[str, str] = {}
         self.routes: dict[str, str] = {}
         self.checklists: dict[str, Checklist] = {}
+        self.follow_ups: dict[str, FollowUpStep] = {}
         self.claims: dict[tuple[str, str], Claim] = {}
         self.work_items: tuple[WorkItem, ...] = ()
         self.claude_turns: dict[tuple[str, str], set[str]] = {}
@@ -469,6 +479,9 @@ class _MemoryTransaction:
 
     async def save_checklist(self, checklist: Checklist) -> None:
         self._live()
+        prior = self.checklists.get(checklist.lane)
+        if prior is not None and prior.merged_at is not None:
+            checklist = replace(checklist, merged_at=prior.merged_at)
         self.checklists[checklist.lane] = checklist
 
     async def set_checklist_step_completion(
@@ -485,6 +498,50 @@ class _MemoryTransaction:
                 self.checklists[lane] = replace(checklist, steps=tuple(steps))
                 return True
         return False
+
+    async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]:
+        self._live()
+        return stored_follow_ups(self.follow_ups, lane)
+
+    async def find_follow_up_step(self, lane: str, step_id: str) -> FollowUpStep | None:
+        self._live()
+        step = self.follow_ups.get(step_id)
+        return step if step is not None and step.lane == lane else None
+
+    async def insert_follow_up_step(self, step: FollowUpStep) -> None:
+        self._live()
+        assert step.id not in self.follow_ups
+        self.follow_ups[step.id] = step
+
+    async def set_follow_up_completion(self, lane: str, step_id: str, completion_ref: str) -> None:
+        step = await self.find_follow_up_step(lane, step_id)
+        assert step is not None
+        assert step.completion_ref is None
+        self.follow_ups[step_id] = replace(step, completion_ref=completion_ref)
+
+    async def reminder_steps(self, cutoff: str) -> tuple[ReminderStep, ...]:
+        self._live()
+        live = {lane.id for lane in self.lanes.values() if lane.state != "archived"}
+        native = [
+            ReminderStep(row.lane, index, step.step, step.owner, step.ref)
+            for row in self.checklists.values()
+            if row.lane in live
+            and row.state == "active"
+            and row.merged_at is not None
+            and row.merged_at <= cutoff
+            for index, step in enumerate(row.steps, 1)
+            if step.completion_ref is None
+        ]
+        follow_ups = [
+            ReminderStep(step.lane, step.id, step.step, step.owner, step.ref)
+            for step in self.follow_ups.values()
+            if step.lane in live and step.moved_at <= cutoff and step.completion_ref is None
+        ]
+        return tuple(
+            sorted(
+                native + follow_ups, key=lambda step: (step.lane, isinstance(step.id, str), step.id)
+            )
+        )
 
     async def insert_action(self, action: Action) -> None:
         self._live()
@@ -759,6 +816,7 @@ class MemoryStore:
         self._openrouter_bindings: dict[str, str] = {}
         self._routes: dict[str, str] = {}
         self._checklists: dict[str, Checklist] = {}
+        self._follow_ups: dict[str, FollowUpStep] = {}
         self._claims: dict[tuple[str, str], Claim] = {}
         self._work_items: tuple[WorkItem, ...] = ()
         self._claude_turns: dict[tuple[str, str], set[str]] = {}
@@ -803,6 +861,7 @@ class MemoryStore:
         tx.openrouter_bindings = self._openrouter_bindings.copy()
         tx.routes = self._routes.copy()
         tx.checklists = self._checklists.copy()
+        tx.follow_ups = self._follow_ups.copy()
         tx.claims = self._claims.copy()
         tx.work_items = self._work_items
         tx.claude_turns = {key: ids.copy() for key, ids in self._claude_turns.items()}
@@ -832,6 +891,7 @@ class MemoryStore:
             self._openrouter_bindings = tx.openrouter_bindings
             self._routes = tx.routes
             self._checklists = tx.checklists
+            self._follow_ups = tx.follow_ups
             self._claims = tx.claims
             self._work_items = tx.work_items
             self._claude_turns = tx.claude_turns
@@ -922,7 +982,10 @@ class MemoryStore:
             _, _, _, lanes = board
             for index, lane in enumerate(lanes):
                 if lane.id == checklist_lane:
-                    lanes[index] = lane.with_checklist(self._checklists.get(checklist_lane))
+                    lanes[index] = replace(
+                        lane.with_checklist(self._checklists.get(checklist_lane)),
+                        follow_up_steps=stored_follow_ups(self._follow_ups, lane.id),
+                    )
                     break
         trigger_counts = dict(Counter(t.state for t in self._triggers.values()))
         claim_count = len(_visible_claims(self._claims, self._lanes, role))

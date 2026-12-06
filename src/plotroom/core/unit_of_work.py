@@ -70,7 +70,7 @@ from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
     from plotroom.core.ask_checks import Ask, IssueComment
-    from plotroom.core.checklists import Checklist
+    from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
     from plotroom.core.goal_projection import StoredGoal
     from plotroom.core.human_queue import Decision
     from plotroom.core.log_retention import KeptLog
@@ -421,6 +421,21 @@ class UnitOfWork:
     ) -> bool:
         return await self._tx.set_checklist_step_completion(lane, version, step, completion_ref)
 
+    async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]:
+        return await self._tx.follow_up_steps(lane)
+
+    async def find_follow_up_step(self, lane: str, step_id: str) -> FollowUpStep | None:
+        return await self._tx.find_follow_up_step(lane, step_id)
+
+    async def insert_follow_up_step(self, step: FollowUpStep) -> None:
+        await self._tx.insert_follow_up_step(step)
+
+    async def set_follow_up_completion(self, lane: str, step_id: str, completion_ref: str) -> None:
+        await self._tx.set_follow_up_completion(lane, step_id, completion_ref)
+
+    async def reminder_steps(self, cutoff: str) -> tuple[ReminderStep, ...]:
+        return await self._tx.reminder_steps(cutoff)
+
     async def enqueue_action(
         self,
         cause: Event,
@@ -505,11 +520,10 @@ class UnitOfWork:
         """
         self._quiet_items = True
 
-    async def save_item(self, item: Item) -> None:
-        if not self._quiet_items:
-            await self._tx.save_item(item)
+    async def save_item(self, item: Item, *, record_change: bool = True) -> None:
+        await self._tx.save_item(item, record_change=record_change and not self._quiet_items)
+        if not record_change or not self._quiet_items:
             return
-        await self._tx.save_item(item, record_change=False)
         last = self._quiet_last.get(item.role)
         if last is None or item.seq > last.seq:
             self._quiet_last[item.role] = item

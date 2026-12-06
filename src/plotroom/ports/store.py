@@ -19,7 +19,7 @@ from plotroom.ports.work_items import WorkItem
 if TYPE_CHECKING:
     from plotroom.core.ask_checks import Ask, IssueComment
     from plotroom.core.budgets import Budget
-    from plotroom.core.checklists import Checklist
+    from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
     from plotroom.core.goal_projection import GoalFacts, StoredGoal
     from plotroom.core.human_queue import Decision
     from plotroom.core.lane_binding import SessionCheckout
@@ -164,6 +164,20 @@ class Transaction(Protocol):
         self, lane: str, version: int, step: str, completion_ref: str
     ) -> bool:
         """Update an open step of the lane's active checklist at the given version."""
+        ...
+
+    async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]: ...
+
+    async def find_follow_up_step(self, lane: str, step_id: str) -> FollowUpStep | None: ...
+
+    async def insert_follow_up_step(self, step: FollowUpStep) -> None: ...
+
+    async def set_follow_up_completion(
+        self, lane: str, step_id: str, completion_ref: str
+    ) -> None: ...
+
+    async def reminder_steps(self, cutoff: str) -> tuple[ReminderStep, ...]:
+        """Open steps on live lanes merged or moved at or before the cutoff."""
         ...
 
     async def lane_claims(self, lane: str | None = None) -> list[Claim]: ...

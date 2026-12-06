@@ -66,6 +66,7 @@ TOOL_NAMES = {
     "lane_archive",
     "checklist_done",
     "checklist_import",
+    "checklist_move",
     "clerk_import",
     "deploy_report",
     "run_report",
@@ -104,6 +105,7 @@ WRITER_TOOLS = {
     "lane_archive",
     "checklist_done",
     "checklist_import",
+    "checklist_move",
     "deploy_report",
     "run_report",
     "budget_open",
@@ -457,6 +459,11 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert schema["properties"]["directory"]["type"] == "string"
             if tool["name"] in WRITER_TOOLS:
                 assert "request_id" in tool["inputSchema"]["required"]
+            if tool["name"] == "checklist_move":
+                schema = tool["inputSchema"]
+                assert set(schema["required"]) == {"lane", "destination", "request_id"}
+            if tool["name"] == "checklist_done":
+                assert "follow_up_id" in tool["inputSchema"]["properties"]
             if tool["name"] == "brief":
                 assert set(tool["inputSchema"]["required"]) == {"work_item", "worker"}
                 assert tool["inputSchema"]["properties"]["work_item"]["type"] == "string"
@@ -643,6 +650,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         await call("route", action_kind="inspect", lane="lane")
         assert (await call("lane_ready", lane="lane", pr=1, head_sha="a" * 40))["state"] == "ready"
         await call("checklist_done", lane="lane", step="fixture", error="conflict")
+        await call("checklist_done", lane="lane", follow_up_id="missing", error="not_found")
+        await call("checklist_move", lane="lane", destination="lane", step_id=1, error="conflict")
         local_only = "forbidden" if transport == "http" else None
         rows = [{"step": "Verify artifact", "owner": "fixture", "ref": "fixture:ledger"}]
         checklist = await call("checklist_import", lane="lane", rows=rows, error=local_only)
@@ -832,6 +841,7 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             "lane_archive": {"lane": "fixture"},
             "checklist_done": {"lane": "fixture", "step": "fixture"},
             "checklist_import": {"lane": "fixture", "rows": []},
+            "checklist_move": {"lane": "fixture", "destination": "other", "step_id": 1},
             "clerk_import": {"triggers": [], "pulls": [], "skips": []},
             "ingest": {"kind": "claude.session_message", "session_id": "fixture", "body": "test"},
             "trigger": {
