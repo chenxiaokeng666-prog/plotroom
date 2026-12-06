@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "398"
 remote: "https://github.com/mgd43b/plotroom/issues/398"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # The merge gate can say merge before main's CI run for the tip exists
@@ -63,3 +63,4 @@ No merge followed that time, but a controller that merges could have merged onto
 
 - Decision: 2026-12-05, filed on mgd43b's go-ahead: "File all three". This changes the documented rule that a tip with no run is not waited for, within the grace period only.
 - How the tip's change time is known (the merge commit's committer time, or when Plotroom first saw the tip) is the build's choice; say which in the PR.
+- Verification scope, 2026-12-05: The trial verified the dispatch wait after Plotroom observed the new tip. One `MERGE` verdict during a dispatch gap used a main read from before the merge. Separating dispatch wait from main CI evidence age and documenting the default moved to #405. [Closing comment](https://github.com/mgd43b/plotroom/issues/398#issuecomment-7441388571)

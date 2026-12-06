@@ -212,7 +212,8 @@ and migrates the ledger on startup. An older daemon cannot open the migrated led
 workers before starting their lanes.
 
 **Limits.** As with a directory binding, the client reports its own checkout: this tells sessions
-apart to stop mistakes and is not access control against a process of the same user. Delivery is
+apart to stop mistakes and is not access control against a process of the same user. Under a shared
+worker, a session that names a sibling lane's worktree binds to that lane. Delivery is
 per worker, not per lane: merge notices, trigger messages and a budget `stop` go to the worker's one
 channel. While a worker holds several lanes, reports read from its Claude Desktop session are
 recorded on no lane, a trigger that sends to it is tied to none, and its lane briefs list all of its
@@ -221,8 +222,8 @@ claims with the other lanes' claims.
 **The tools a lane session needs** are `snapshot`, `next`, `wait`, `ack`, `claim`, `release`,
 `claims`, `overlaps`, `lane_update`, `lane_ready`, `checklist_done`, `deploy_report`, `run_report`,
 `ingest`, `pr_ci` and `ci_log`. Include `session_worktree` for Desktop threads that need to select
-a worktree. Under Codex's `approval_policy = "never"` each needs approval in advance, for example
-in the repository's `.codex/config.toml`:
+a worktree. With `approval_policy = "never"` and a write-limited sandbox managed by Codex,
+approve the tools in advance, for example in the repository's `.codex/config.toml`:
 
 ```toml
 approval_policy = "never"
@@ -266,6 +267,12 @@ approval_mode = "approve"
 [mcp_servers.plotroom.tools.ci_log]
 approval_mode = "approve"
 ```
+
+For `session_worktree`, `approval_mode = "prompt"` controls approval of the whole call, including
+when it names a sibling lane's worktree. By design, with `approval_policy = "never"`, Codex runs
+the call without asking with full write access or an externally managed sandbox. It refuses the call
+in a write-limited sandbox managed by Codex. With an interactive approval policy, Codex requests
+approval.
 
 ## Keep GitHub's rate limit for your other tools
 
@@ -329,9 +336,10 @@ watch.
 In a project's `[projects.example.github]` table, `main_tip_grace_seconds` defaults to 90
 and applies to dispatch when `wait_for_main_tip = true`. The gate's main CI evidence
 window starts at twice `poll_seconds` and can widen with the measured cadence.
-Existing values for `main_tip_grace_seconds` still load and set the dispatch wait.
-If you raised the grace to cover a long poll in 0.4.4, remove the override to restore the
-90-second dispatch wait after upgrading. See [merge readiness](features.md#local-merge-readiness).
+Keep `main_tip_grace_seconds` at least as long as the repository's observed dispatch lag.
+With the default 90-second wait, a slow dispatch (3 of 77 main commits in a trial on a
+private consumer repository) can let a PR merge before main's run exists. See
+[merge readiness](features.md#local-merge-readiness).
 
 ## When a GitHub read keeps failing
 

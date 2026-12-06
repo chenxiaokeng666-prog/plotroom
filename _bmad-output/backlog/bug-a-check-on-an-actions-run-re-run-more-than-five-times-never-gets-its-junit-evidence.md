@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "393"
 remote: "https://github.com/mgd43b/plotroom/issues/393"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A check on an Actions run re-run more than five times never gets its JUnit evidence
@@ -53,3 +53,5 @@ Seen live on 0.4.1 in a private consumer repository on 2026-12-05: 169 such warn
 
 - Decision: 2026-12-05, filed on mgd43b's go-ahead: "File it".
 - The trial is sizing which kinds of jobs the affected checks are and whether their attempts upload JUnit artifacts; that sets how much flake evidence is lost.
+- Verification scope, 2026-12-05: All 93 affected checks reached `no_report` in the trial. Those runs uploaded no reports. Tests in #394 and #403 cover reading a report from a late attempt. [Closing comment](https://github.com/mgd43b/plotroom/issues/393#issuecomment-7446591533)
+- The [follow-up latency plan](plan-history/bug-a-check-on-an-actions-run-re-run-more-than-five-times-never-gets-its-junit-evidence-latency-plan.md) records the second build under this ticket.

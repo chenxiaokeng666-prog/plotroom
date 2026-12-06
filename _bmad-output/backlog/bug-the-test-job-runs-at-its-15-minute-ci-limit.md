@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "373"
 remote: "https://github.com/mgd43b/plotroom/issues/373"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # The test job runs at its 15-minute CI limit

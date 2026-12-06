@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "419"
 remote: "https://github.com/mgd43b/plotroom/issues/419"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # JUnit lookups on heads no pull request reads again stay open forever
@@ -63,3 +63,4 @@ Seen live on 0.5.0 in a trial on a private consumer repository on 2026-12-05. Af
 ## Notes
 
 - Decision: 2026-12-05, filed on mgd43b's go-ahead: "Yes, file it".
+- Verification scope, 2026-12-06: The trial visited only unread heads. Heads still read by a PR had no open lookup at upgrade, and the trial did not exercise the held-merged path. Requests stayed within the documented bound, with too few samples to compare versions. [Closing comment](https://github.com/mgd43b/plotroom/issues/419#issuecomment-7448784262)

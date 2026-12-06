@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "426"
 remote: "https://github.com/mgd43b/plotroom/issues/426"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A read-only observer role can read the board and act on nothing
@@ -51,3 +51,4 @@ Asked for in a trial on a private consumer repository on 2026-12-06 on 0.5.2: th
 ## Notes
 
 - Decision: 2026-12-06, filed on mgd43b's go-ahead: "File all five".
+- Verification scope, 2026-12-06: `test_the_observer_reads_without_acting_or_routing` covered criterion 3 because the trial project had a clerk. The trial verified the permitted reads and refused writes. [Closing comment](https://github.com/mgd43b/plotroom/issues/426#issuecomment-7452304914)

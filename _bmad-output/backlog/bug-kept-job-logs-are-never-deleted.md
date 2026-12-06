@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "353"
 remote: "https://github.com/mgd43b/plotroom/issues/353"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Kept job logs are never deleted
@@ -60,3 +60,4 @@ Expected: a kept log is deleted once no item, PR head or reader can need it, aft
 ## Notes
 
 - Decision: 2026-12-03, filed on mgd43b's go-ahead: "Yes, file it".
+- Verification scope, 2026-12-05: The trial verified deletion after the grace period. Tests covered the deletion timing, sweep request cost, and `ci_log` returning `not_found` for a deleted log. [Closing comment](https://github.com/mgd43b/plotroom/issues/353#issuecomment-7432191442)
