@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "362"
 remote: "https://github.com/mgd43b/plotroom/issues/362"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # outside_gate_merge items never close when controller_merges is false

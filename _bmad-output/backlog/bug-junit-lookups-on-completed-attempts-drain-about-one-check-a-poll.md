@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "414"
 remote: "https://github.com/mgd43b/plotroom/issues/414"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # JUnit lookups on completed attempts drain about one check a poll, so merged pull requests leave the queue unread
@@ -75,3 +75,5 @@ So a failed-then-passed test on a re-run is never seen at test level, which is w
 ## Notes
 
 - Decision: 2026-12-05, filed on mgd43b's go-ahead: "Yes, file it".
+- Verification scope, 2026-12-05: The held backlog drained within two held passes, and requests per poll stayed bounded. The cause of the higher request count compared with 0.5.0 remains unknown. [Closing comment](https://github.com/mgd43b/plotroom/issues/414#issuecomment-7447524873)
+- The [follow-up held-pass plan](plan-history/bug-junit-lookups-on-completed-attempts-drain-about-one-check-a-poll-held-plan.md) records the second build under this ticket.
