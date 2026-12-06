@@ -762,6 +762,14 @@ class _MemoryTransaction:
             if item.kind == kind and item.state != "closed"
         }
 
+    async def active_items(self, kind: str) -> list[Item]:
+        self._live()
+        return [
+            copy.deepcopy(item)
+            for item in self.items.values()
+            if item.kind == kind and item.state != "closed"
+        ]
+
     async def find_item(self, item_id: str) -> Item | None:
         self._live()
         return copy.deepcopy(self.items.get(item_id))

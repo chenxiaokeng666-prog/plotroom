@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from plotroom.core.actions import Action
 from plotroom.core.asks import reconcile_asks
@@ -546,8 +546,9 @@ class UnitOfWork:
         context: dict[str, Any],
         *,
         current_at: Callable[[datetime], bool] | None = None,
+        state: Literal["open", "snoozed"] = "open",
     ) -> Item:
-        """Open or update an occurrence while its evidence is current."""
+        """Publish or update an occurrence while its evidence is current."""
         registered = self.item_kind(kind)
         role_family(role)
         key = f"{kind}:{subject_ref}"
@@ -555,7 +556,7 @@ class UnitOfWork:
         if current is not None and (not registered.state_backed or current.context == context):
             item = current
         elif current is not None:
-            item = replace(current, state="open", context=context, seq=await self.allocate_seq())
+            item = replace(current, state=state, context=context, seq=await self.allocate_seq())
         else:
             seq = await self.allocate_seq()
             item = Item(
@@ -565,7 +566,7 @@ class UnitOfWork:
                 key,
                 role,
                 registered.rank_class,
-                "open",
+                state,
                 seq,
                 None,
                 seq,
@@ -583,6 +584,9 @@ class UnitOfWork:
 
     async def active_item_subjects(self, kind: str) -> set[str]:
         return await self._tx.active_item_subjects(kind)
+
+    async def active_items(self, kind: str) -> list[Item]:
+        return await self._tx.active_items(kind)
 
     async def clear_item(self, kind: str, subject_ref: str) -> None:
         if not self.item_kind(kind).state_backed:

@@ -319,6 +319,9 @@ class SqliteTransaction:
     async def active_item_subjects(self, kind: str) -> set[str]:
         return await items_sql.active_item_subjects(self._live(), kind)
 
+    async def active_items(self, kind: str) -> list[Item]:
+        return await items_sql.active_items(self._live(), kind)
+
     async def find_item(self, item_id: str) -> Item | None:
         return await items_sql.find_item(self._live(), item_id)
 

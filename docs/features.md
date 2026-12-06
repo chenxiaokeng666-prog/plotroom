@@ -640,7 +640,9 @@ A named `snapshot(lane=...)` lists the moved steps under `follow_up_steps`. They
 destination lane independently of its PR and next `lane_ready`. The destination worker or
 orchestrator can pass the step's `id` as `follow_up_id` to `checklist_done`, with an optional
 completion `ref`. Use `follow_up_id` as the sole selector. Open follow-up steps block the
-destination lane's archive and become eligible for reminders 24 hours after the move.
+destination lane's archive and become eligible for reminders 24 hours after the move. An archive
+proposal stays snoozed until the last follow-up closes. Reporting new work ready clears an older
+proposal.
 
 After the merge the lane is `active` again with no open PR. A ready lane keeps its `waiting_on`
 note while the PR is open. When Plotroom records its merge, it clears the note and records

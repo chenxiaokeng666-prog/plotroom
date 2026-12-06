@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from fakes import FixedClock
-from plotroom.core.checklists import CHECKLIST_EMPTY
+from plotroom.core.checklists import CHECKLIST_EMPTY, propose_lane_archive
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
 from plotroom.core.triggers import TRIGGER_FIRED
@@ -37,9 +37,9 @@ async def prepare(ledger: Ledger, steps: list[dict[str, str]]) -> None:
     )
 
 
-async def archive_ids(ledger: Ledger) -> list[str]:
+async def archive_ids(ledger: Ledger, lane: str = LANE) -> list[str]:
     _, items, _, _ = await ledger.read_board("orchestrator")
-    return [item.id for item in items if item.kind == "archive_lane" and item.subject_ref == LANE]
+    return [item.id for item in items if item.kind == "archive_lane" and item.subject_ref == lane]
 
 
 async def start_destination(ledger: Ledger) -> None:
@@ -142,6 +142,50 @@ async def test_move_the_last_step_and_close_it_while_destination_checklist_is_pe
         repeated = await ledger.execute("worker:relay", "checklist_done", "repeated", complete)
         assert repeated.result == {**done.result, "changed": False}
         await ledger.execute("orchestrator", "lane_archive", "after", {"lane": DESTINATION})
+
+
+@pytest.mark.parametrize("proposal", ["before-move", "after-move", "superseded"])
+async def test_archive_proposal_waits_for_all_destination_follow_ups(
+    tmp_path: Path, proposal: str
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        await start_destination(ledger)
+        await pull(ledger, 1)
+        if proposal != "after-move":
+            await ledger.run("system", lambda uow: propose_lane_archive(uow, DESTINATION))
+            assert await archive_ids(ledger, DESTINATION)
+        moved: list[str] = []
+        for step_id in (1, 2):
+            result = await ledger.execute(
+                "orchestrator",
+                "checklist_move",
+                f"move-{step_id}",
+                {"lane": LANE, "destination": DESTINATION, "step_id": step_id},
+            )
+            moved.append(result.result["follow_up_id"])
+        if proposal == "after-move":
+            await ledger.run("system", lambda uow: propose_lane_archive(uow, DESTINATION))
+        assert await archive_ids(ledger, DESTINATION) == []
+
+        if proposal == "superseded":
+            await pull(ledger, 2, state="open")
+            await ledger.execute(
+                "worker:relay",
+                "lane_ready",
+                "ready-for-new-work",
+                {"lane": DESTINATION, "pr": 2, "head_sha": SHA},
+            )
+        for follow_up_id in moved:
+            await ledger.execute(
+                "worker:relay",
+                "checklist_done",
+                follow_up_id,
+                {"lane": DESTINATION, "follow_up_id": follow_up_id},
+            )
+            if follow_up_id == moved[0]:
+                assert await archive_ids(ledger, DESTINATION) == []
+        assert len(await archive_ids(ledger, DESTINATION)) == (0 if proposal == "superseded" else 1)
 
 
 @pytest.mark.parametrize(

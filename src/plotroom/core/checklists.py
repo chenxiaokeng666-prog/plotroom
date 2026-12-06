@@ -21,6 +21,7 @@ CHECKLIST_EMPTY = "core.checklist_empty"
 CHECKLIST_REMINDER = "checklist_reminder"
 CHECKLIST_EMPTY_FIELDS = (FieldSpec("lane", "str"), FieldSpec("version", "int"))
 _STEP_FIELDS = (FieldSpec("step", "str"), FieldSpec("owner", "str"), FieldSpec("ref", "str"))
+_ARCHIVE_WAITING = "waiting_for_follow_ups"
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,12 @@ async def propose_lane_archive(uow: UnitOfWork, lane: str) -> None:
     if checklist is not None and checklist.state == "active" and not checklist.open_steps():
         # The checklist becoming actionable wakes an earlier snoozed proposal under the same ID.
         context["checklist_version"] = checklist.version
-    await uow.raise_item(ARCHIVE_PROPOSAL, lane, "orchestrator", context)
+    if any(step.completion_ref is None for step in await uow.follow_up_steps(lane)):
+        # Preserve the proposal's intent without offering an archive that would be refused.
+        context[_ARCHIVE_WAITING] = True
+        await uow.raise_item(ARCHIVE_PROPOSAL, lane, "orchestrator", context, state="snoozed")
+    else:
+        await uow.raise_item(ARCHIVE_PROPOSAL, lane, "orchestrator", context)
 
 
 def find_step(checklist: Checklist, name: str | None, step_id: int | None) -> ChecklistStep:
@@ -287,6 +293,9 @@ async def complete_follow_up_step(
         return {"changed": False, **step.render()}
     ref = completion_ref or step.ref
     await uow.set_follow_up_completion(lane, follow_up_id, ref)
+    proposal = await uow.active_item(ARCHIVE_PROPOSAL, lane)
+    if proposal is not None and proposal.context.get(_ARCHIVE_WAITING):
+        await propose_lane_archive(uow, lane)
     return {"changed": True, **replace(step, completion_ref=ref).render()}
 
 

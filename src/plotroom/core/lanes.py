@@ -19,6 +19,7 @@ from plotroom.core.checklists import (
     drop_checklist,
     find_step,
     invalidate_checklist,
+    propose_lane_archive,
     step_selector,
 )
 from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time
@@ -665,6 +666,9 @@ async def checklist_move(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any
             follow_up_id, destination.id, format_time(uow.now()), step.step, step.owner, step.ref
         )
     )
+    proposal = await uow.active_item(ARCHIVE_PROPOSAL, destination.id)
+    if proposal is not None and proposal.state == "open":
+        await propose_lane_archive(uow, destination.id)
     await complete_checklist_step(uow, checklist, step, f"follow_up:{follow_up_id}")
     return {
         "lane": source.id,
