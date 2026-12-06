@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 
 from fakes import FixedClock
-from plotroom.core.checklists import CHECKLIST_EMPTY
+from plotroom.core.checklists import CHECKLIST_EMPTY, propose_lane_archive
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
 from plotroom.core.triggers import TRIGGER_FIRED
-from test_trigger_actions import open_ledger, pull, runtime, trigger
+from test_trigger_actions import REPO, TIMESTAMP, open_ledger, pull, runtime, trigger
 
 LANE = "post-merge"
 SHA = "a" * 40
@@ -18,6 +18,7 @@ STEPS = [
     {"step": "Inspect smoke", "owner": "desktop", "ref": "logs/smoke"},
     {"step": "Record evidence", "owner": "orchestrator", "ref": "tickets/result"},
 ]
+DESTINATION = "new-lane"
 
 
 async def prepare(ledger: Ledger, steps: list[dict[str, str]]) -> None:
@@ -36,9 +37,189 @@ async def prepare(ledger: Ledger, steps: list[dict[str, str]]) -> None:
     )
 
 
-async def archive_ids(ledger: Ledger) -> list[str]:
+async def archive_ids(ledger: Ledger, lane: str = LANE) -> list[str]:
     _, items, _, _ = await ledger.read_board("orchestrator")
-    return [item.id for item in items if item.kind == "archive_lane" and item.subject_ref == LANE]
+    return [item.id for item in items if item.kind == "archive_lane" and item.subject_ref == lane]
+
+
+async def start_destination(ledger: Ledger) -> None:
+    await ledger.execute(
+        "orchestrator",
+        "lane_start",
+        "destination",
+        {"lane": DESTINATION, "worker": "relay", "branch": "branch-2", "work_items": []},
+    )
+
+
+async def lane_snapshot(ledger: Ledger, lane_id: str, *, named: bool = True) -> dict[str, object]:
+    board, *_ = await ledger.snapshot_summary(
+        "orchestrator", checklist_lane=lane_id if named else None
+    )
+    return next(lane.render() for lane in board[3] if lane.id == lane_id)
+
+
+async def test_move_the_last_step_and_close_it_while_destination_checklist_is_pending(
+    tmp_path: Path,
+) -> None:
+    from plotroom.core.github import PULL_REQUESTS, ObservedPull, apply_pull_poll
+
+    clock = FixedClock()
+    async with open_ledger(tmp_path, clock) as ledger:
+        await prepare(ledger, STEPS[:1])
+        await start_destination(ledger)
+        await pull(ledger, 1)
+        runner = runtime(ledger, clock)
+        clock.advance(24 * 3600)
+        assert await runner.tick_if_due()
+        _, items = await ledger.read_next("orchestrator", 0, 50, kind="checklist_reminder")
+        [source_reminder] = items
+        assert source_reminder.context["lane"] == LANE
+
+        args = {"lane": LANE, "destination": DESTINATION, "step_id": 1}
+        moved = await ledger.execute("orchestrator", "checklist_move", "move", args)
+        follow_up_id = moved.result["follow_up_id"]
+        assert follow_up_id
+        assert moved.result["destination"] == DESTINATION
+        replay = await ledger.execute("orchestrator", "checklist_move", "move", args)
+        assert replay.replayed
+        assert replay.result == moved.result
+        events = await ledger.events_after(0, limit=250)
+        [receipt] = [event for event in events if event.kind == "core.checklist_move"]
+        assert receipt.lane_id == LANE
+        assert receipt.fields["args"] == args
+        [empty] = [event for event in events if event.kind == CHECKLIST_EMPTY]
+        assert empty.fields["lane"] == LANE
+        assert len(await archive_ids(ledger)) == 1
+        source = await lane_snapshot(ledger, LANE)
+        assert source["checklist"] == {
+            "version": 1,
+            "pr": 1,
+            "head_sha": SHA,
+            "state": "active",
+            "steps": [{"id": 1, **STEPS[0], "completion_ref": f"follow_up:{follow_up_id}"}],
+        }
+
+        await pull(ledger, 2, state="open")
+        ready = {"lane": DESTINATION, "pr": 2, "head_sha": SHA, "checklist": STEPS[1:]}
+        await ledger.execute("worker:relay", "lane_ready", "destination-ready", ready)
+        cursor = await ledger.fetch_cursor(REPO, PULL_REQUESTS)
+        new_head = "b" * 40
+        updated = ObservedPull(2, "branch-2", new_head, REPO, "open", TIMESTAMP, "fixture input")
+        assert await ledger.run(
+            "system", lambda uow: apply_pull_poll(uow, REPO, cursor, (updated,), TIMESTAMP)
+        )
+        await ledger.execute(
+            "worker:relay", "lane_ready", "destination-next-head", {**ready, "head_sha": new_head}
+        )
+        destination = await lane_snapshot(ledger, DESTINATION)
+        expected_step = {"id": follow_up_id, **STEPS[0], "completion_ref": None}
+        assert destination["follow_up_steps"] == [expected_step]
+        assert "follow_up_steps" not in await lane_snapshot(ledger, DESTINATION, named=False)
+        with pytest.raises(LedgerError, match="Inspect smoke") as refusal:
+            await ledger.execute("orchestrator", "lane_archive", "early", {"lane": DESTINATION})
+        assert refusal.value.code == "conflict"
+
+        clock.advance(24 * 3600 - 1)
+        assert await runner.tick_if_due()
+        _, items = await ledger.read_next("orchestrator", 0, 50, kind="checklist_reminder")
+        assert not items
+        clock.advance(60)
+        assert await runner.tick_if_due()
+        _, items = await ledger.read_next("orchestrator", 0, 50, kind="checklist_reminder")
+        [destination_reminder] = items
+        assert destination_reminder.context["lane"] == DESTINATION
+        assert destination_reminder.context["steps"] == [{**STEPS[0], "follow_up_id": follow_up_id}]
+
+        complete = {"lane": DESTINATION, "follow_up_id": follow_up_id}
+        with pytest.raises(LedgerError) as forbidden:
+            await ledger.execute("worker:desktop", "checklist_done", "wrong-lane", complete)
+        assert forbidden.value.code == "forbidden"
+        for selector in ({"step_id": 1}, {"step": STEPS[0]["step"]}):
+            with pytest.raises(LedgerError, match="exactly one"):
+                await ledger.execute("worker:relay", "checklist_done", "both", complete | selector)
+        done = await ledger.execute("worker:relay", "checklist_done", "follow-up", complete)
+        assert done.result == {**expected_step, "changed": True, "completion_ref": STEPS[0]["ref"]}
+        repeated = await ledger.execute("worker:relay", "checklist_done", "repeated", complete)
+        assert repeated.result == {**done.result, "changed": False}
+        await ledger.execute("orchestrator", "lane_archive", "after", {"lane": DESTINATION})
+
+
+@pytest.mark.parametrize("proposal", ["before-move", "after-move", "superseded"])
+async def test_archive_proposal_waits_for_all_destination_follow_ups(
+    tmp_path: Path, proposal: str
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        await start_destination(ledger)
+        await pull(ledger, 1)
+        if proposal != "after-move":
+            await ledger.run("system", lambda uow: propose_lane_archive(uow, DESTINATION))
+            assert await archive_ids(ledger, DESTINATION)
+        moved: list[str] = []
+        for step_id in (1, 2):
+            result = await ledger.execute(
+                "orchestrator",
+                "checklist_move",
+                f"move-{step_id}",
+                {"lane": LANE, "destination": DESTINATION, "step_id": step_id},
+            )
+            moved.append(result.result["follow_up_id"])
+        if proposal == "after-move":
+            await ledger.run("system", lambda uow: propose_lane_archive(uow, DESTINATION))
+        assert await archive_ids(ledger, DESTINATION) == []
+
+        if proposal == "superseded":
+            await pull(ledger, 2, state="open")
+            await ledger.execute(
+                "worker:relay",
+                "lane_ready",
+                "ready-for-new-work",
+                {"lane": DESTINATION, "pr": 2, "head_sha": SHA},
+            )
+        for follow_up_id in moved:
+            await ledger.execute(
+                "worker:relay",
+                "checklist_done",
+                follow_up_id,
+                {"lane": DESTINATION, "follow_up_id": follow_up_id},
+            )
+            if follow_up_id == moved[0]:
+                assert await archive_ids(ledger, DESTINATION) == []
+        assert len(await archive_ids(ledger, DESTINATION)) == (0 if proposal == "superseded" else 1)
+
+
+@pytest.mark.parametrize(
+    "reason", ["pending", "archived-source", "archived-destination", "same", "closed", "worker"]
+)
+async def test_refused_move_leaves_no_follow_up_or_command_receipt(
+    tmp_path: Path, reason: str
+) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS[:1])
+        await start_destination(ledger)
+        if reason not in {"pending", "archived-source"}:
+            await pull(ledger, 1)
+        if reason.startswith("archived-"):
+            archived = LANE if reason == "archived-source" else DESTINATION
+            await ledger.execute("orchestrator", "lane_archive", "end", {"lane": archived})
+        if reason == "closed":
+            await ledger.execute(
+                "orchestrator", "checklist_done", "done", {"lane": LANE, "step_id": 1}
+            )
+        source = await lane_snapshot(ledger, LANE) if reason != "archived-source" else None
+        role = "worker:desktop" if reason == "worker" else "orchestrator"
+        destination = LANE if reason == "same" else DESTINATION
+        args = {"lane": LANE, "destination": destination, "step": STEPS[0]["step"]}
+        with pytest.raises(LedgerError) as refused:
+            await ledger.execute(role, "checklist_move", "refused", args)
+        assert refused.value.code == ("forbidden" if reason == "worker" else "conflict")
+        if source is not None:
+            assert await lane_snapshot(ledger, LANE) == source
+        if reason != "archived-destination":
+            assert "follow_up_steps" not in await lane_snapshot(ledger, DESTINATION)
+        assert all(
+            event.kind != "core.checklist_move" for event in await ledger.events_after(0, limit=250)
+        )
 
 
 async def test_completion_updates_only_the_selected_sqlite_step(tmp_path: Path) -> None:
@@ -190,8 +371,8 @@ async def test_a_step_id_survives_new_wording(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("selector", "message"),
     [
-        ({}, "exactly one of step and step_id"),
-        ({"step": "Inspect smoke", "step_id": 1}, "exactly one of step and step_id"),
+        ({}, "exactly one of step, step_id and follow_up_id"),
+        ({"step": "Inspect smoke", "step_id": 1}, "exactly one of step, step_id and follow_up_id"),
         ({"step_id": 0}, "step_id must be a positive integer"),
     ],
 )

@@ -43,6 +43,7 @@ from plotroom.core.github_projection import (
 )
 from plotroom.core.lanes import Lane
 from plotroom.core.ledger import Ledger
+from plotroom.core.merge_controller import MERGE_OBSERVED
 from plotroom.core.operator_goals import FIRST_GOAL
 from plotroom.core.search import pack_vector
 from plotroom.core.unit_of_work import UnitOfWork
@@ -147,6 +148,69 @@ async def test_bound_lane_patterns_are_released_when_upgrading(tmp_path: Path) -
                 ("ready", None),
                 ("unbound", "work/*"),
             ]
+    finally:
+        await store.close()
+
+
+async def test_populated_checklist_upgrade_recovers_the_matching_merge_time(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-reminders", "0031"))
+    store = SqliteStore("demo", tmp_path)
+    repo = "fixture/repo"
+    sha = "a" * 40
+    observation = "2026-11-22T12:30:00.123456Z"
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            for pr, lane in enumerate(("dated", "observed", "pending", "controller"), 1):
+                state = "pending" if lane == "pending" else "active"
+                db.execute(
+                    "INSERT INTO lanes(id, worker, work_items, branch, state) "
+                    "VALUES (?, 'fixture', '[]', ?, 'active')",
+                    (lane, lane),
+                )
+                db.execute(
+                    "INSERT INTO lane_checklists VALUES (?, 1, ?, ?, ?, ?, ?)",
+                    (lane, repo, lane, pr, sha, state),
+                )
+                db.execute(
+                    "INSERT INTO lane_checklist_steps VALUES (?, 0, 'verify', 'fixture', 'logs', NULL)",
+                    (lane,),
+                )
+            db.execute(
+                "INSERT INTO github_pull_requests "
+                "(repository, number, branch, head_sha, head_repository, state, updated_at, merged_at) "
+                "VALUES (?, 1, 'dated', ?, ?, 'merged', ?, '2026-11-22T12:00:00Z')",
+                (repo, sha, repo, observation),
+            )
+            for seq, pr, branch, head, stamp in (
+                (1, 2, "observed", "b" * 40, "2026-11-21T10:00:00.000000Z"),
+                (2, 2, "observed", sha, observation),
+                (3, 3, "pending", sha, observation),
+            ):
+                fields = {"repository": repo, "number": pr, "branch": branch, "head_sha": head}
+                db.execute(
+                    "INSERT INTO events VALUES (?, ?, 'github', ?, ?, NULL, ?, '', ?)",
+                    (seq, f"id-{seq}", PR_MERGED, f"pr-{seq}", json.dumps(fields), stamp),
+                )
+            db.execute(
+                "INSERT INTO events VALUES (4, 'id-4', 'core', ?, 'pr-4', NULL, ?, '', ?)",
+                (
+                    MERGE_OBSERVED,
+                    json.dumps({"repository": repo, "number": 4, "head_sha": sha}),
+                    observation,
+                ),
+            )
+        await store.migrate()
+        with closing(sqlite3.connect(store.path)) as db:
+            assert db.execute(
+                "SELECT lane, merged_at FROM lane_checklists ORDER BY lane"
+            ).fetchall() == [
+                ("controller", observation),
+                ("dated", "2026-11-22T12:00:00.000000Z"),
+                ("observed", observation),
+                ("pending", None),
+            ]
+            assert db.execute("SELECT count(*) FROM lane_checklist_steps").fetchone() == (4,)
     finally:
         await store.close()
 
@@ -1203,7 +1267,25 @@ async def test_guardrail_upgrade_preserves_existing_ledger_and_enables_budgets_a
                 "UPDATE lanes SET imported_channel = ?, imported_trigger_id = ? WHERE id = ?",
                 ("switchboard", "fixture-trigger", "lane"),
             )
-        await ledger.run("system", lambda uow: uow.save_checklist(checklist))
+            db.execute(
+                "INSERT INTO lane_checklists (lane, version, repository, branch, pr, head_sha, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    checklist.lane,
+                    checklist.version,
+                    checklist.repository,
+                    checklist.branch,
+                    checklist.pr,
+                    checklist.head_sha,
+                    checklist.state,
+                ),
+            )
+            [step] = checklist.steps
+            db.execute(
+                "INSERT INTO lane_checklist_steps (lane, position, step, owner, ref, completion_ref) "
+                "VALUES (?, 0, ?, ?, ?, ?)",
+                (checklist.lane, step.step, step.owner, step.ref, step.completion_ref),
+            )
         message = await ledger.append(
             "system",
             NewEvent(

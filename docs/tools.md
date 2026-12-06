@@ -19,7 +19,7 @@ waiting on the orchestrator, PRs ready to merge, stale questions and missing act
 `kind`, such as `next(kind="flake_candidate")`, it pages through the open items of that kind only;
 a kind it does not know is refused with the list of item kinds. The item kinds are `archive_lane`,
 `ask_buried`, `ask_optionless`, `ask_orphaned`, `ask_stale`, `branch_update_conflict`,
-`branch_update_reconciliation`, `budget`, `checklist_dropped`, `claim_overlap`,
+`branch_update_reconciliation`, `budget`, `checklist_dropped`, `checklist_reminder`, `claim_overlap`,
 `clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
 `duplicate_lane_pr`, `failed_action`, `flake_candidate`, `idle_worker`, `inbound_message`,
 `lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
@@ -203,6 +203,15 @@ images built, or a checklist emptying. It can message a worker, notify the orche
 lane or propose archiving it.
 *New in 0.1.2:* when a lane's PR merges, its worker is told once, in its
 own channel ([lane merge notices](lane-merge-notices.md)).
+
+Plotroom publishes `checklist_reminder` items every 24 hours by lane and owner. An open item's
+step list reflects the latest tick. These list updates are silent.
+Configured workers receive their own items, and the orchestrator receives items for unmapped
+owners. `ack` snoozes a reminder until at least 24 hours after publication. The orchestrator can
+call `checklist_move(lane, destination, request_id, step_id=...)` with a native step ID or use
+`step` for exact text. The destination lane's named snapshot lists the resulting
+`follow_up_steps`. Use `checklist_done(lane, request_id, follow_up_id=...)` to complete one.
+Open follow-up steps block archiving and are eligible for reminders 24 hours after the move.
 
 **Keep your word, exactly.** `decide` records a decision word for word, with where you said it
 and the tickets it governs, and `decisions` lists them. `ask` tracks a question tied to a GitHub

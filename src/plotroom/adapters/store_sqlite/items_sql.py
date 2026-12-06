@@ -13,6 +13,7 @@ from plotroom.core.next_items import Item
 _ACTIVE_SUBJECTS = text(
     "SELECT subject_ref FROM next_items WHERE kind = :kind AND state != 'closed'"
 )
+_ACTIVE_ITEMS = text("SELECT * FROM next_items WHERE kind = :kind AND state != 'closed'")
 _BY_ID = text("SELECT * FROM next_items WHERE id = :id")
 _ACTIVE = text("SELECT * FROM next_items WHERE dedup_key = :key AND state != 'closed'")
 _VISIBLE_OPEN = (
@@ -128,6 +129,10 @@ async def active_item_subjects(connection: AsyncConnection, kind: str) -> set[st
     return {
         str(row.subject_ref) for row in await connection.execute(_ACTIVE_SUBJECTS, {"kind": kind})
     }
+
+
+async def active_items(connection: AsyncConnection, kind: str) -> list[Item]:
+    return [_item(row) for row in await connection.execute(_ACTIVE_ITEMS, {"kind": kind})]
 
 
 async def find_item(connection: AsyncConnection, item_id: str) -> Item | None:

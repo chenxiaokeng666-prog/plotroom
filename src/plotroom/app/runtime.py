@@ -152,6 +152,7 @@ class ProjectRuntime:
                 uow,
                 repository=self.ledger.github_repository,
                 policy=self.ledger.merge_gate_policy,
+                workers=self.workers,
             )
             uow.all_merge_pulls = True
 

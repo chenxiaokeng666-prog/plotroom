@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from fakes import FixedClock
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import load_config
@@ -13,8 +15,10 @@ from plotroom.app.runtime import ProjectRuntime
 from plotroom.core.actions import SWITCHBOARD_SEND, Action
 from plotroom.core.catalog import build_catalog
 from plotroom.core.checklists import ARCHIVE_PROPOSAL
+from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import PULL_REQUESTS, ObservedPull, apply_pull_poll
 from plotroom.core.item_sweep import sweep_settled_items
+from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.lane_merge_notice import LANE_MERGE_UNROUTED
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_OBSERVED
@@ -38,7 +42,12 @@ async def open_ledger(directory: Path, clock: FixedClock) -> AsyncGenerator[Ledg
     await store.migrate()
     ledger = Ledger(
         store,
-        build_catalog(WORKERS, github_repository=REPO, delivery_routes=ROUTES),
+        build_catalog(
+            WORKERS,
+            github_repository=REPO,
+            delivery_routes=ROUTES,
+            shared_workers=frozenset({"codex"}),
+        ),
         clock,
         github_repository=REPO,
         drain_enabled=True,
@@ -318,3 +327,190 @@ async def test_an_imported_checklist_withdraws_the_proposal_of_the_work_before(
         rows = {"lane": "lane-codex", "rows": CHECKLIST}
         await ledger.execute("orchestrator", "checklist_import", "import", rows)
         assert await items_of(ledger, ARCHIVE_PROPOSAL) == []
+
+
+def reminder_runtime(ledger: Ledger, clock: FixedClock) -> ProjectRuntime:
+    return ProjectRuntime(ledger, clock, tick_seconds=1, action_attempts=2, workers=WORKERS)
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+async def test_acknowledged_merge_notices_remind_each_owner_on_the_fixed_interval(
+    tmp_path: Path, bulk: bool
+) -> None:
+    clock = FixedClock()
+    actual_merge = format_time(clock.now())
+    clock.advance(3600)
+    lane = "lane-unrouted"
+    owned = [*CHECKLIST, {"step": "Record", "owner": "codex", "ref": "fixture:record"}]
+    unmapped = [
+        {"step": "Report", "owner": "unmapped", "ref": "fixture:report"},
+        {"step": "Log", "owner": "unmapped", "ref": "fixture:log"},
+    ]
+    steps = owned + unmapped
+    async with open_ledger(tmp_path, clock) as ledger:
+        await start_lanes(ledger)
+        runner = reminder_runtime(ledger, clock)
+        await poll(ledger, observed("unrouted", 1, "open"))
+        ready = {"lane": lane, "pr": 1, "head_sha": "a" * 40, "checklist": steps}
+        await ledger.execute("orchestrator", "lane_ready", "ready", ready)
+        await poll(
+            ledger, replace(observed("unrouted", 1, "merged", MERGE_SHA), merged_at=actual_merge)
+        )
+        [notice] = await unrouted_items(ledger)
+        if bulk:
+            await ledger.execute("orchestrator", "ack_kind", "merge", {"kind": notice.kind})
+        else:
+            await ledger.execute("orchestrator", "ack", "merge", {"item": notice.id})
+        assert await unrouted_items(ledger) == []
+
+        clock.advance(23 * 3600 - 1)
+        assert await runner.tick_if_due()
+        assert await items_of(ledger, "checklist_reminder") == []
+        clock.advance(1)
+        assert await runner.tick_if_due()
+        by_owner = {
+            item.context["owner"]: item for item in await items_of(ledger, "checklist_reminder")
+        }
+        assert set(by_owner) == {"codex", "unmapped"}
+        unmapped_reminder = by_owner["unmapped"]
+        assert unmapped_reminder.role == "orchestrator"
+        assert [step["step"] for step in unmapped_reminder.context["steps"]] == ["Report", "Log"]
+        _, worker_items = await ledger.read_next("worker:codex", 0, 50)
+        [worker_reminder] = [item for item in worker_items if item.kind == "checklist_reminder"]
+        assert worker_reminder.id == by_owner["codex"].id
+        assert worker_reminder.context["lane"] == lane
+        assert [step["step"] for step in worker_reminder.context["steps"]] == ["Verify", "Record"]
+
+        checkout = SessionCheckout("worktree", branch="b-codex")
+        with pytest.raises(LedgerError) as denied:
+            await ledger.execute(
+                "worker:codex",
+                "checklist_done",
+                "other-lane",
+                {"lane": lane, "step_id": 1},
+                checkout=checkout,
+            )
+        assert denied.value.code == "forbidden"
+        snooze = await ledger.execute(
+            "worker:codex", "ack", "reminder", {"item": worker_reminder.id}, checkout=checkout
+        )
+        assert snooze.result["state"] == "snoozed"
+        await ledger.execute(
+            "orchestrator", "checklist_done", "one-step", {"lane": lane, "step_id": 1}
+        )
+        await ledger.execute(
+            "orchestrator", "checklist_done", "report", {"lane": lane, "step_id": 3}
+        )
+
+    async with open_ledger(tmp_path, clock) as ledger:
+        runner = reminder_runtime(ledger, clock)
+        before_tick = await ledger.head_seq()
+        clock.advance(24 * 3600 - 1)
+        assert await runner.tick_if_due()
+        assert await ledger.read_open_item("worker:codex", worker_reminder.id) is None
+        updated = await ledger.read_open_item("orchestrator", unmapped_reminder.id)
+        assert updated is not None
+        assert updated.seq == unmapped_reminder.seq
+        assert updated.context["published_at"] == unmapped_reminder.context["published_at"]
+        assert [step["step"] for step in updated.context["steps"]] == ["Log"]
+
+        async def unexpected_progress(_elapsed: float, _cap: float) -> None:
+            pytest.fail("a zero-time wait should not report progress")
+
+        _, change = await ledger.wait_for_item("orchestrator", before_tick, 0, unexpected_progress)
+        assert change is None
+        clock.advance(1)
+        assert await runner.tick_if_due()
+        reopened = await ledger.read_open_item("worker:codex", worker_reminder.id)
+        assert reopened is not None
+        assert [step["step"] for step in reopened.context["steps"]] == ["Record"]
+        refreshed = await ledger.read_open_item("orchestrator", unmapped_reminder.id)
+        assert refreshed is not None
+        assert refreshed.context["published_at"] == format_time(clock.now())
+        assert [step["step"] for step in refreshed.context["steps"]] == ["Log"]
+        for step_id in (2, 4):
+            await ledger.execute(
+                "orchestrator",
+                "checklist_done",
+                f"done-{step_id}",
+                {"lane": lane, "step_id": step_id},
+            )
+        for delay in (1, 3 * 24 * 3600):
+            clock.advance(delay)
+            assert await runner.tick_if_due()
+            assert await items_of(ledger, "checklist_reminder") == []
+
+
+async def test_recorded_activation_time_survives_late_merge_enrichment(tmp_path: Path) -> None:
+    clock = FixedClock()
+    actual_merge = format_time(clock.now())
+    clock.advance(3600)
+    async with open_ledger(tmp_path, clock) as ledger:
+        await start_lanes(ledger)
+        runner = reminder_runtime(ledger, clock)
+        await poll(ledger, observed("codex", 1, "open"))
+        await ledger.execute(
+            "orchestrator",
+            "lane_ready",
+            "ready",
+            {"lane": "lane-codex", "pr": 1, "head_sha": "a" * 40, "checklist": CHECKLIST},
+        )
+        merged = observed("codex", 1, "merged", MERGE_SHA)
+        await poll(ledger, merged)
+        clock.advance(23 * 3600)
+        await poll(ledger, replace(merged, merged_at=actual_merge))
+        pull = await ledger.pull_request(REPO, 1)
+        assert pull is not None
+        assert pull.merged_at == actual_merge
+        assert await runner.tick_if_due()
+        assert await items_of(ledger, "checklist_reminder") == []
+        clock.advance(3600)
+        assert await runner.tick_if_due()
+        [item] = await items_of(ledger, "checklist_reminder")
+        assert item.context["lane"] == "lane-codex"
+
+
+async def test_a_shared_worker_cannot_ack_its_sibling_lanes_reminder(tmp_path: Path) -> None:
+    clock = FixedClock()
+    async with open_ledger(tmp_path, clock) as ledger:
+        await start_lanes(ledger)
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "sibling",
+            {"lane": "sibling", "worker": "codex", "branch": "b-sibling", "work_items": []},
+        )
+        await poll(ledger, observed("sibling", 1, "open"))
+        await ledger.execute(
+            "orchestrator",
+            "lane_ready",
+            "ready",
+            {
+                "lane": "sibling",
+                "pr": 1,
+                "head_sha": "a" * 40,
+                "checklist": CHECKLIST,
+            },
+        )
+        await poll(ledger, observed("sibling", 1, "merged", MERGE_SHA))
+        runner = reminder_runtime(ledger, clock)
+        clock.advance(24 * 3600)
+        assert await runner.tick_if_due()
+        [item] = await items_of(ledger, "checklist_reminder")
+        with pytest.raises(LedgerError) as denied:
+            await ledger.execute(
+                "worker:codex",
+                "ack",
+                "sibling",
+                {"item": item.id},
+                checkout=SessionCheckout("worktree", branch="b-codex"),
+            )
+        assert denied.value.code == "forbidden"
+        result = await ledger.execute(
+            "worker:codex",
+            "ack",
+            "sibling",
+            {"item": item.id},
+            checkout=SessionCheckout("worktree", branch="b-sibling"),
+        )
+        assert result.result["state"] == "snoozed"

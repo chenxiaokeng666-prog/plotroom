@@ -1,5 +1,6 @@
 """Persistent lane lifecycle and worker ownership."""
 
+import uuid
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -8,17 +9,20 @@ from plotroom.core.checklists import (
     ARCHIVE_PROPOSAL,
     CHECKLIST_DROPPED,
     Checklist,
+    FollowUpStep,
     HeadMove,
     activate_checklist,
     carried_forward,
     complete_checklist_step,
+    complete_follow_up_step,
     declare_checklist,
     drop_checklist,
     find_step,
     invalidate_checklist,
+    propose_lane_archive,
     step_selector,
 )
-from plotroom.core.events import FieldSpec, LedgerError, NewEvent
+from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time
 from plotroom.core.lane_binding import overlapping_keys
 from plotroom.core.merge_lane import branch_belongs_to, owning_lane
 from plotroom.core.merge_notices import retire_merge_notices
@@ -125,6 +129,7 @@ class Lane:
     imported_channel: str | None = None
     imported_trigger_id: str | None = None
     merged_pr: int | None = None  # on the board: the merged PR whose checklist the lane holds
+    follow_up_steps: tuple[FollowUpStep, ...] = ()
 
     def with_checklist(self, checklist: Checklist | None) -> Lane:
         if checklist is None or checklist.state == "invalidated":
@@ -153,6 +158,8 @@ class Lane:
             result["merged_pr"] = self.merged_pr
         if self.checklist is not None:
             result["checklist"] = self.checklist.render()
+        if self.follow_up_steps:
+            result["follow_up_steps"] = [step.render() for step in self.follow_up_steps]
         if self.imported_channel is not None:
             result["imported_channel"] = self.imported_channel
         if self.imported_trigger_id is not None:
@@ -552,8 +559,8 @@ async def refresh_ready_lanes(
             )
             if state == "open":
                 continue
-            if state == "merged":
-                await activate_checklist(uow, checklist)
+            if state == "merged" and projected is not None:
+                await activate_checklist(uow, checklist, projected)
             else:
                 await drop_checklist(uow, checklist, projected)
         else:
@@ -585,6 +592,9 @@ async def archive_lane(
     if checklist is not None and checklist.state == "active" and (steps := checklist.open_steps()):
         names = ", ".join(repr(step.step) for step in steps)
         raise LedgerError("conflict", f"the lane has open checklist steps: {names}")
+    follow_ups = await uow.follow_up_steps(lane.id)
+    if names := ", ".join(repr(step.step) for step in follow_ups if step.completion_ref is None):
+        raise LedgerError("conflict", f"the lane has open follow-up steps: {names}")
     await invalidate_checklist(uow, checklist)
     result = await _save(uow, replace(lane, state="archived", waiting_on=None))
     await uow.retire_stale_outbox()
@@ -599,17 +609,24 @@ async def archive_lane(
 async def checklist_done(
     uow: UnitOfWork, args: dict[str, Any], *, repository: str | None = None
 ) -> dict[str, Any]:
-    name, step_id = step_selector(args)
+    name, step_id = step_selector(args, "checklist_done")
     lane = await _current(uow, args["lane"])
+    if (follow_up_id := args.get("follow_up_id")) is not None:
+        return await complete_follow_up_step(uow, lane.id, follow_up_id, args.get("ref"))
     checklist = await uow.find_checklist(lane.id)
-    if repository is not None and checklist is not None and checklist.state == "pending":
+    if (
+        checklist is None
+        or checklist.state == "invalidated"
+        or (checklist.state == "pending" and repository is None)
+    ):
+        raise LedgerError("conflict", "the lane has no active checklist")
+    if (ref := args.get("ref")) is not None and not ref.strip():
+        raise LedgerError("invalid", "completion ref must be non-empty")
+    step = find_step(checklist, name, step_id)
+    if checklist.state == "pending":
         # The steps open when the PR merges; the ledger asks GitHub whether it already has. A
         # close that would fail anyway is refused first, without spending a read.
         from plotroom.core.github import PULL_REQUESTS
-
-        if (ref := args.get("ref")) is not None and not ref.strip():
-            raise LedgerError("invalid", "completion ref must be non-empty")
-        find_step(checklist, name, step_id)
 
         held = await uow.pull_request(checklist.repository, checklist.pr)
         cursor = await uow.fetch_cursor(checklist.repository, PULL_REQUESTS)
@@ -625,10 +642,40 @@ async def checklist_done(
             head=checklist.head_sha,
             version=held.version if held is not None else None,
         )
-    result = await complete_checklist_step(uow, lane.id, name, args.get("ref"), step_id=step_id)
+    result = await complete_checklist_step(uow, checklist, step, ref)
     if uow.merge_confirmed_live is not None:
         result["merge"] = "confirmed_live"
     return result
+
+
+async def checklist_move(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    name, step_id = step_selector(args, "checklist_move")
+    source = await _current(uow, args["lane"])
+    destination = await _current(uow, args["destination"])
+    if source.id == destination.id:
+        raise LedgerError("conflict", "the destination must be another lane")
+    checklist = await uow.find_checklist(source.id)
+    if checklist is None or checklist.state != "active":
+        raise LedgerError("conflict", "the lane has no active checklist")
+    step = find_step(checklist, name, step_id)
+    if step.completion_ref is not None:
+        raise LedgerError("conflict", "the checklist step is already closed")
+    follow_up_id = f"follow_up_{uuid.uuid7()}"
+    await uow.insert_follow_up_step(
+        FollowUpStep(
+            follow_up_id, destination.id, format_time(uow.now()), step.step, step.owner, step.ref
+        )
+    )
+    proposal = await uow.active_item(ARCHIVE_PROPOSAL, destination.id)
+    if proposal is not None and proposal.state == "open":
+        await propose_lane_archive(uow, destination.id)
+    await complete_checklist_step(uow, checklist, step, f"follow_up:{follow_up_id}")
+    return {
+        "lane": source.id,
+        "destination": destination.id,
+        "source_step_id": checklist.step_id(step),
+        "follow_up_id": follow_up_id,
+    }
 
 
 async def checklist_import(
