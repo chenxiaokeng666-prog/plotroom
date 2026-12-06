@@ -181,6 +181,9 @@ def job_report(
     other = False  # an annotation that is not a test and is not GitHub's exit status
     # What the log names as failing confirms a bare annotation title, like a JUnit report does.
     failure = locate_failure(log["text"]) if log is not None else None
+    step = job.get("failed_step_name") or (failure.step if failure is not None else None)
+    if step is not None:
+        report["failing_step"] = step
     logged = failure.tests if failure is not None else ()
     check_id = job.get("check_run_id")
     if checks is not None and check_id is not None:
@@ -211,13 +214,10 @@ def job_report(
             report["tests_omitted"] = len(tests) - MAX_TESTS_PER_JOB
     if notes:
         report["annotations"] = notes[:MAX_TESTS_PER_JOB]
-    if log is not None:
-        if failure is not None and failure.step is not None:
-            report["failing_step"] = failure.step
-        if not tests or other:
-            report["log_excerpt"] = _excerpt_from(log_lines(log["text"]), failure)
-            if failure is not None and failure.tests:
-                report["failing_tests"] = list(failure.tests)
+    if log is not None and (not tests or other):
+        report["log_excerpt"] = _excerpt_from(log_lines(log["text"]), failure)
+        if failure is not None and failure.tests:
+            report["failing_tests"] = list(failure.tests)
     return report
 
 
@@ -241,8 +241,9 @@ def root_cause(
         return None
     _, report, failure = found[0]
     cause: dict[str, Any] = {"job": report["id"], "name": report["name"]}
-    if failure.step is not None:
-        cause["failing_step"] = failure.step
+    step = report.get("failing_step", failure.step)
+    if step is not None:
+        cause["failing_step"] = step
     tests = [entry["test"] for entry in report.get("tests", [])] or list(failure.tests)
     if tests:
         cause["tests"] = tests
