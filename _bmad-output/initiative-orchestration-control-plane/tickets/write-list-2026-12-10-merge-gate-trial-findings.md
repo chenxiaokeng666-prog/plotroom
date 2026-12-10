@@ -1,0 +1,22 @@
+# Tracker write-list for four merge-gate trial findings
+
+Status: AWAITING APPROVAL from mgd43b.
+
+Found while investigating the merge-gate reasons that a trial of the published 0.7.0 on a private consumer
+repository recorded from 2026-12-06 to 2026-12-10, and checked against main (whose `src/` is identical to v0.7.0).
+
+| Entry | Type | Title | Parent | Blocked by | Labels |
+|---|---|---|---|---|---|
+| Backlog 51 | bug | [A new head's merge verdict says the checks could not be read before they are read](../../backlog/bug-a-new-heads-merge-verdict-says-the-checks-could-not-be-read-before-they-are-read.md) | None | None | `bug`, `backlog`, `risk:low`, `P3` |
+| Backlog 52 | bug | [overlap_unreadable names no cause when the comparison is not read yet or its read failed](../../backlog/bug-overlap-unreadable-names-no-cause-when-the-comparison-is-not-read-yet-or-its-read-failed.md) | None | None | `bug`, `backlog`, `risk:low`, `P3` |
+| Backlog 53 | bug | [A failed check-run read logs only its error class, so a ValueError cannot be traced](../../backlog/bug-a-failed-check-run-read-logs-only-its-error-class.md) | None | None | `bug`, `backlog`, `risk:low`, `P3` |
+| Backlog 54 | bug | [A PR with 300 or more changed files never passes the overlap rule, and its reason says to update the branch](../../backlog/bug-a-pr-with-300-or-more-changed-files-never-passes-the-overlap-rule.md) | None | None | `bug`, `backlog`, `risk:medium`, `P2` |
+
+51 and 52 share a decision (a code of their own for a "not read yet" state; see each ticket's Assumption line) and are best
+built by one lane, 51 first.
+
+Not filed, by decision of this investigation: a fallback that reads the overlap of a PR far behind the default branch
+without the compare endpoint's file list. Updating the branch clears it, and the current reason says so.
+
+On approval, create these four GitHub issues from the linked drafts and mirror their tracker IDs, URLs, and backlog status
+into the tree.
