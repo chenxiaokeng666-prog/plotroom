@@ -18,7 +18,9 @@ from plotroom.adapters.github.junit_xml import JUnitEvidenceError
 from plotroom.adapters.github.kodus_review import parse_review_check
 from plotroom.adapters.github.read import (
     GitHubNotFound,
+    GitHubPagesShifted,
     GitHubReadClient,
+    GitHubShapeError,
     Row,
     number,
     obj,
@@ -389,7 +391,7 @@ async def fetch_checks(
     ):
         fields: Row = {**_status(row), "head_sha": sha}
         if row.get("head_sha", sha) != sha:
-            raise ValueError("GitHub returned a check for a different head")
+            raise GitHubShapeError("GitHub returned a check for a different head")
         pulls = [number(pull["number"]) for pull in rows(row.get("pull_requests", []))]
         details: Row = {"pull_numbers": pulls}
         if row.get("html_url"):
@@ -404,7 +406,7 @@ async def fetch_checks(
         if row.get("completed_at") is not None:
             timestamp = datetime.fromisoformat(string(row["completed_at"]))
             if timestamp.utcoffset() is None:
-                raise ValueError("check completion time has no offset")
+                raise GitHubShapeError("check completion time has no offset")
             details["completed_at"] = timestamp.timestamp()
         if (started := _optional_time(row.get("started_at"))) is not None:
             details["started_at"] = started
@@ -515,7 +517,10 @@ async def fetch_checks(
                     junit_pending.append((check, cached, evidence, False, False))
         checks.append(check)
     if len({check.key for check in checks}) != len(checks):
-        raise ValueError("GitHub returned duplicate check IDs")
+        # Runs are listed newest first, so one created between page reads pushes the last run of
+        # a page onto the next. (Re-reading each page would not tell this from a run that only
+        # changed status while CI runs.)
+        raise GitHubPagesShifted
     if junit_pending and junit is not None:
         budget = junit_budget if junit_budget is not None else JUnitBudget()
         failures = [

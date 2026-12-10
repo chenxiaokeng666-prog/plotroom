@@ -10,10 +10,17 @@ import pytest
 from fakes import FixedClock
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.events import format_time
-from plotroom.core.github_projection import CHECKS, REFUSED, GitHubResource
+from plotroom.core.github_projection import (
+    CHECKS,
+    MAIN,
+    MAIN_CI,
+    REFUSED,
+    GitHubRecord,
+    GitHubResource,
+)
 from plotroom.core.ledger import Ledger
 from plotroom.core.unit_of_work import UnitOfWork
-from test_branch_updates import HEAD, NEXT, REPO, observe
+from test_branch_updates import HEAD, NEXT, REPO, TIP, WORKFLOW, observe
 from test_controller_fixture_merge import runtime_for
 
 REPORTED = "core.merge_refusal_reported"
@@ -305,3 +312,58 @@ async def test_a_moved_head_during_an_outage_does_not_hold_the_old_head_item(
     await ledger.run("system", move)
     rows = await refusal_rows(store, "orchestrator")
     assert reasons(rows) == [f"open:{UNRESOLVED}", f"closed:{UNRESOLVED}"]
+
+
+async def move_tip(ledger: Ledger, tip: str) -> None:
+    """A new green default-branch tip that no comparison has been read against yet."""
+
+    async def write(uow: UnitOfWork) -> None:
+        now = format_time(uow.now())
+        refs = {"branch": "main", "head_sha": tip}
+        run = GitHubRecord(
+            "2/1",
+            "workflow_run",
+            {"id": 2, "head_sha": tip, "status": "completed", "conclusion": "success"},
+        )
+        await uow.save_github_resource(
+            REPO, MAIN, "", GitHubResource((), attributes=refs, as_of=now)
+        )
+        ci = GitHubResource((run,), attributes={**refs, "workflow": WORKFLOW}, as_of=now)
+        await uow.save_github_resource(REPO, MAIN_CI, "", ci)
+
+    await ledger.run("system", write)
+
+
+async def test_a_comparison_not_read_for_a_new_tip_opens_no_item(fixture: Fixture) -> None:
+    store, ledger = fixture
+    await observe(ledger, overlap=False)
+    await move_tip(ledger, NEXT)
+    verdict = await ledger.merge_gate("clerk", 7)
+    assert verdict.reasons[0].code == "overlap_not_compared"
+    assert TIP[:8] in verdict.reasons[0].detail
+    assert await refusal_rows(store, "orchestrator") == []
+    assert await kinds(ledger, REPORTED) == []
+
+
+async def test_a_comparison_not_read_for_a_new_tip_holds_the_open_item(fixture: Fixture) -> None:
+    store, ledger = fixture
+    await observe(ledger, overlap=True)
+    await move_tip(ledger, NEXT)
+    assert (await ledger.merge_gate("clerk", 7)).reasons[0].code == "overlap_not_compared"
+    assert reasons(await refusal_rows(store, "orchestrator")) == ["open:stale_ci"]
+    assert await kinds(ledger, REPORTED) == ["a:stale_ci"]
+
+
+async def test_a_new_head_whose_checks_are_not_read_opens_no_item(fixture: Fixture) -> None:
+    store, ledger = fixture
+    await observe(ledger, overlap=False)
+
+    async def move(uow: UnitOfWork) -> None:
+        pull = await uow.pull_request(REPO, 7)
+        assert pull is not None
+        await uow.save_pull_request(replace(pull, head_sha=NEXT, version=pull.version + 1))
+
+    await ledger.run("system", move)
+    assert (await ledger.merge_gate("clerk", 7)).reasons[0].code == "checks_not_read"
+    assert await refusal_rows(store, "orchestrator") == []
+    assert await kinds(ledger, REPORTED) == []

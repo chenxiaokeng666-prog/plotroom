@@ -750,7 +750,8 @@ async def test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence(
             assert request.url.params["page"] == "1"
             left, _, right = path.removeprefix("/compare/").partition("...")
             assert (left, right) in {(HEAD, TIP), (BASE, HEAD), (BASE, TIP)}
-            count = 300 if problem == "cap" and (left, right) == (BASE, HEAD) else 1
+            # The default branch's side at the cap: a PR-side cap reads the PR's file list instead.
+            count = 300 if problem == "cap" and (left, right) == (BASE, TIP) else 1
             repo_file = {"filename": "both.txt", "status": "modified"}
             return httpx.Response(
                 200,
@@ -797,10 +798,11 @@ async def test_compare_uses_full_immutable_shas_and_refuses_incomplete_evidence(
             return
         comparison = await fetch_pull_comparison(api, client, "fixture", pull, "main", TIP)
     assert comparison.complete == (problem is None)
+    # The default branch's side is compared first: at its cap no PR-side read is needed.
     assert requests[:3] == [
         f"/compare/{HEAD}...{TIP}",
-        f"/compare/{BASE}...{HEAD}",
         f"/compare/{BASE}...{TIP}",
+        f"/compare/{BASE}...{HEAD}",
     ]
     if problem is None:
         assert (

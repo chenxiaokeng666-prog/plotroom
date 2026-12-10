@@ -2,7 +2,8 @@
 
 import json
 import logging
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -25,6 +26,7 @@ from plotroom.core.catalog import build_catalog
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github import GitHubSummary
 from plotroom.core.github_projection import (
+    CHECKS,
     COMMIT_STATUSES,
     KODUS_REVIEW,
     MAIN,
@@ -36,7 +38,7 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.next_items import Item
 from plotroom.core.snapshot import render_snapshot
-from test_github_details import API, MAIN_SHA, REPO, SECOND, Fixture
+from test_github_details import API, MAIN_SHA, REPO, SECOND, Fixture, status
 from test_merge_gate_main import WORKFLOW, run
 
 RUNS = "/actions/runs"
@@ -53,6 +55,10 @@ class Provider:
     fixture: Fixture = field(default_factory=Fixture)
     # Path under the repository -> an HTTP status, "timeout" or "garbage".
     faults: dict[str, int | str] = field(default_factory=lambda: dict[str, int | str]())
+    # Path under the repository -> a responder that serves it instead of the fixture.
+    serve: dict[str, Callable[[httpx.Request], httpx.Response]] = field(
+        default_factory=lambda: dict[str, Callable[[httpx.Request], httpx.Response]]()
+    )
     headers: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     ci: str = "success"  # the conclusion of the tip's run of the CI workflow
 
@@ -65,6 +71,8 @@ class Provider:
             return httpx.Response(200, json={"unexpected": SECRET})
         if isinstance(fault, int):
             return httpx.Response(fault, headers=self.headers, json={"message": SECRET})
+        if path in self.serve:
+            return self.serve[path](request)
         if path.startswith("/compare/"):
             return httpx.Response(404)  # the comparison itself is not under test
         if path == CI_RUNS:
@@ -198,13 +206,19 @@ async def test_a_failed_read_records_and_logs_its_cause_without_provider_payload
     path = f"/repos/{REPO}{RUNS}" if endpoint else None
     row = await harness.row(MAIN)
     assert not row.complete
-    assert row.attributes["failing"] == {
+    failing = row.attributes["failing"]
+    raised_at = failing.pop("raised_at")
+    assert failing == {
         "since": harness.now(),
         "last_seen": harness.now(),
         "error": error,
         "status": status,
         "endpoint": path,
+        "said": None,
     }
+    # Where it was raised is said for anything but an HTTP error, and never what it said.
+    assert (raised_at is None) == (status is not None)
+    assert raised_at is None or re.fullmatch(r"[a-z_]+\.py:\d+( from [a-z_]+\.py:\d+)?", raised_at)
     [record] = warnings(caplog, MAIN)
     assert (record["error"], record["status"], record["endpoint"]) == (error, status, path)
     assert error in record["msg"] % record["args"]
@@ -213,10 +227,11 @@ async def test_a_failed_read_records_and_logs_its_cause_without_provider_payload
     for private in (SECRET, "Bearer", "per_page"):
         assert private not in json.dumps(record, default=str)
     assert all(entry.exc_info is None for entry in caplog.records)
-    # One failure is not yet a standing one: no board entry, and the plain refusal.
+    # One failure is not yet a standing one: no board entry, and a refusal naming the read.
     assert "failing" not in (await harness.board())["github"]
     assert await harness.reasons() == {
-        "overlap_unreadable": "could not compare the PR with the default branch"
+        "overlap_unreadable": "could not compare the PR with the default branch: "
+        "the read of trunk's run list did not complete"
     }
 
 
@@ -460,3 +475,98 @@ async def test_an_http_read_error_carries_its_status_and_path(code: int, name: s
         code,
         f"/repos/{REPO}/pulls",
     )
+
+
+CHECK_RUNS = f"/commits/{SECOND}/check-runs"
+
+
+class CheckRuns:
+    """A head's check runs, newest first and 100 a page, as GitHub lists them."""
+
+    def __init__(self, count: int) -> None:
+        self.ids = list(range(count, 0, -1))
+        self.create_after_first_page = False
+        self.bad_completion: str | None = None
+        self.progress = False  # every read finds page 1's newest run in a new state
+        self.reads = 0
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params.get("page", 1))
+        runs = [
+            {**status(n, f"check-{n}", "success"), "head_sha": SECOND}
+            for n in self.ids[(page - 1) * 100 : page * 100]
+        ]
+        if self.bad_completion is not None and runs:
+            runs[0]["completed_at"] = self.bad_completion
+        self.reads += 1
+        if self.progress and page == 1 and runs:
+            newest = self.ids[0]
+            runs[0] = {**status(newest, f"check-{newest}", None), "head_sha": SECOND}
+            runs[0]["started_at"] = f"2026-11-22T12:00:{self.reads:02d}Z"
+        headers: dict[str, str] = {}
+        if page * 100 < len(self.ids):
+            headers["Link"] = f'<{request.url.copy_set_param("page", page + 1)}>; rel="next"'
+        body = {"total_count": len(self.ids), "check_runs": runs}
+        if page == 1 and self.create_after_first_page:
+            # A run created before the next page is read pushes page 1's last run onto page 2.
+            self.create_after_first_page = False
+            self.ids.insert(0, self.ids[0] + 1)
+        return httpx.Response(200, json=body, headers=headers)
+
+
+async def test_a_check_run_page_shift_is_reported_as_one_and_read_again_next_poll(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    runs = CheckRuns(120)
+    runs.create_after_first_page = True
+    runs.progress = True  # runs that only change status are not a shift
+    harness.provider.serve = {CHECK_RUNS: runs.handle}
+    await harness.poll()
+
+    row = await harness.row(CHECKS, SECOND)
+    assert not row.complete
+    failing = row.attributes["failing"]
+    assert failing["error"] == "GitHubPagesShifted"
+    assert failing["said"] == "GitHub pages shifted during the read"
+    assert re.fullmatch(r"ci\.py:\d+", failing["raised_at"])
+    [record] = warnings(caplog, CHECKS)
+    line = record["msg"] % record["args"]
+    assert "error GitHubPagesShifted (GitHub pages shifted during the read)" in line
+    assert f"raised at {failing['raised_at']}" in line
+    assert "ValueError" not in line
+
+    await harness.poll()  # nothing more is created: the next poll reads the head as usual
+    again = await harness.row(CHECKS, SECOND)
+    assert again.complete
+    assert len(again.records) == 121
+
+
+async def test_a_malformed_check_run_names_where_it_failed_but_not_the_value(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="plotroom.github")
+    runs = CheckRuns(3)
+    runs.bad_completion = f"2026-13-45T{SECRET}"
+    harness.provider.serve = {CHECK_RUNS: runs.handle}
+    await harness.poll()
+
+    row = await harness.row(CHECKS, SECOND)
+    failing = row.attributes["failing"]
+    assert (failing["error"], failing["said"]) == ("ValueError", None)
+    assert re.fullmatch(r"ci\.py:\d+", failing["raised_at"])
+    [record] = warnings(caplog, CHECKS)
+    assert f"raised at {failing['raised_at']}" in record["msg"] % record["args"]
+    for stored in (json.dumps(record, default=str), json.dumps(row.attributes)):
+        assert SECRET not in stored
+        assert "2026-13-45" not in stored
+
+
+async def test_check_runs_that_change_state_while_paged_are_read_whole(harness: Harness) -> None:
+    runs = CheckRuns(150)
+    runs.progress = True
+    harness.provider.serve = {CHECK_RUNS: runs.handle}
+    await harness.poll()
+    row = await harness.row(CHECKS, SECOND)
+    assert row.complete
+    assert len(row.records) == 150
