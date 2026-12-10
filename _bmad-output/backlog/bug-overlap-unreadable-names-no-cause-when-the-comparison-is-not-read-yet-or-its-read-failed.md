@@ -16,11 +16,11 @@ severity: P3
 
 ## Description
 
-The merge gate refuses with `overlap_unreadable` and the bare text "could not compare the PR with the default branch" in two kinds of case. In the first, nothing failed: the PR's comparison was read for an earlier default-branch tip, head or PR revision and has not been read again yet. In the second, the comparison read itself failed or was refused, and the stored evidence records why, but the reason drops it. The docs promise that a comparison that cannot be read names its cause in `merge_gate`.
+The merge gate refuses with `overlap_unreadable` and the bare text "could not compare the PR with the default branch" in two kinds of case. In the first, nothing failed: the PR's comparison was read for an earlier default-branch tip, or before the PR's last update, and has not been read again yet. In the second, the comparison read itself failed or was refused, and the stored evidence records why, but the reason drops it. The docs promise that a comparison that cannot be read names its cause in `merge_gate`.
 
 ## Reproduction
 
-Seen in a trial of the published 0.7.0 on a private consumer repository, 2026-12-06 to 2026-12-10, with a 300-second poll. Of 194 `overlap_unreadable` verdicts:
+Seen in a trial of the published 0.7.0 on a private consumer repository, 2026-12-06 to 2026-12-10. Of 194 `overlap_unreadable` verdicts:
 
 - 68 named GitHub's 300-file compare cap.
 - 24 said the PR or main moved while the comparison was read.
@@ -28,26 +28,26 @@ Seen in a trial of the published 0.7.0 on a private consumer repository, 2026-12
 
 To reproduce, with a PR whose checks pass and whose comparison was read for the current head and the default branch's tip:
 
-1. Merge another PR into the default branch, or change the PR in a way that moves its `updated_at`, such as a label or a review comment.
+1. Merge another PR into the default branch. Or change the PR without a new head or state, for example a label, a review comment or a title edit; that moves its `updated_at` but not its version.
 2. Read `merge_gate` for the first PR after the poller has recorded the change, but before the next detail poll reaches that PR.
 
 Actual: `REFUSE` with `overlap_unreadable`, "could not compare the PR with the default branch".
 
 Expected: a refusal that says the comparison has not been read yet for the current head and tip.
 
-A probe of the overlap rule on main gives the bare text for each of these inputs:
+A scratch probe on main ran the whole gate on the test suite's snapshot that passes the overlap rule. Each of these inputs refused with the bare text:
 
 - a comparison pinned to an earlier tip;
-- a comparison pinned to an earlier PR revision;
+- a PR whose `updated_at` moved and whose version did not;
 - no comparison;
 - a comparison whose read is failing with a transport error;
 - a comparison refused with HTTP 403.
 
-A comparison pinned to the current head and tip gives an overlap verdict.
+A new head or a new PR version is refused earlier, by the checks or review-thread rules, so it does not reach this one.
 
 ## Cause Hypothesis
 
-A comparison counts only for the exact head, default-branch tip and PR revision it was read for. A new tip or PR revision queues every affected PR for the controller at once. The comparison is read again only on that PR's next turn in the detail poll, the same rotation that delays a new head's checks (backlog 51). Until then the comparison does not match, and the rule names a cause only when an incomplete comparison carries a "compare could not be read" cause for this head and tip.
+A comparison counts only for the exact head, default-branch tip, PR version and PR `updated_at` it was read for. A new tip queues every open PR for the controller at once, and any PR activity moves `updated_at`. The comparison is read again only on that PR's next turn in the detail poll, the same rotation that may delay a new head's checks (backlog 51). Until then the comparison does not match, and the rule names a cause only when an incomplete comparison carries a "compare could not be read" cause for this head and tip.
 
 These other cases also fall through to the bare text:
 
@@ -65,7 +65,7 @@ The paraphrased trial data cannot split the 102 between these. Each verdict's `i
 ## Acceptance Criteria
 
 1. **A comparison not yet read for the current head and tip says so**
-   **Given** a PR whose stored comparison was read for an earlier default-branch tip, head or PR revision, or that has no comparison yet
+   **Given** a PR whose stored comparison was read for an earlier default-branch tip or before the PR's last update, or that has no comparison yet
    **When** `merge_gate` is read for it
    **Then** the verdict refuses with a reason that says the comparison has not been read yet for the current head and tip. It names both short SHAs and does not read as a read failure.
 2. **A failed or refused comparison read names its cause**
@@ -83,7 +83,7 @@ The paraphrased trial data cannot split the 102 between these. Each verdict's `i
 5. **Tests cover the condition found and fixed**
    **Given** the test suite
    **When** it runs
-   **Then** a test that fails on the defect and passes on the fix covers a comparison pinned to an earlier tip. Others cover an earlier PR revision, a failing streak, a refusal and a missing comparison.
+   **Then** a test that fails on the defect and passes on the fix covers a comparison pinned to an earlier tip. Others cover a PR updated since its comparison, a failing streak, a refusal and a missing comparison. Each goes through the whole gate, not the overlap rule alone.
 6. **Or: no change is needed, with proof**
    **Given** the reproduction
    **When** it is run on the current code

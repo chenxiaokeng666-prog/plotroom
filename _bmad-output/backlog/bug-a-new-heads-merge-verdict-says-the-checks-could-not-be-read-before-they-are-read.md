@@ -20,7 +20,7 @@ When a pull request gets a new head, the merge gate judges it before the poller 
 
 ## Reproduction
 
-Seen in a trial of the published 0.7.0 on a private consumer repository, 2026-12-06 to 2026-12-10, with a 300-second poll:
+Seen in a trial of the published 0.7.0 on a private consumer repository, 2026-12-06 to 2026-12-10:
 
 - 136 verdicts on 128 heads in 59 PRs had the reason text "could not read the checks".
 - 126 of them had no checks evidence among their inputs. For 124 of the 128 heads it was that head's first verdict.
@@ -41,7 +41,7 @@ Expected: a refusal that says the new head's checks have not been read yet. A la
 
 Saving a pull request with a new head queues it for the merge controller at once. The gate snapshot looks up check evidence by the PR's current head, and none exists for a head no detail poll has reached yet. The checks rule maps "no row", "incomplete row" and "row the rule cannot bucket" to the same reason, and names a cause only for a recorded provider refusal. A failing-read streak recorded on the row is not shown.
 
-The delay before the first read is the detail poll's turn. Open PRs are read least-recently-read first, 17 at a time, and a new head gets no priority. At a 300-second poll that gives the 3-minute median. More open PRs than slots, or a held rate budget, gives the long tail.
+Each poll cycle runs the PR list poll and then the detail poll. The list poll records the new head, and the gate judges it then. The detail poll reads only 17 open PRs a cycle, least recently read first, and a new head gets no priority. A PR outside this cycle's 17 waits one or more cycles, and the verdict says the checks could not be read for that whole time. This is a hypothesis: the trial's poll interval and open-PR count were not in the data. It fits a median wait of about one cycle, and a held rate budget would fit the long tail. If the head were read in the same cycle, the next verdict would come seconds later, not minutes.
 
 `src/` on main is identical to v0.7.0, so main has the same behavior.
 
@@ -89,5 +89,5 @@ The delay before the first read is the detail poll's turn. Open PRs are read lea
 ## Notes
 
 - Assumption: the waiting state gets its own code (for example `checks_not_read`) rather than new detail under `checks_unreadable`. The merge controller and lanes already need to tell the two apart, and today they do it by matching the detail's "could not read" prefix.
-- Open question: should a PR whose head just changed be read on the next detail poll, ahead of the least-recently-read rotation? The trial gives no sign it delayed a merge: the next verdict was `checks_pending` in 115 of 127. So it is left out of this ticket.
+- Open question: should a PR whose head just changed be read in the same cycle's detail poll, ahead of the least-recently-read rotation? The trial gives no sign it delayed a merge: the next verdict was `checks_pending` in 115 of 127. So it is left out of this ticket, and the trial's poll interval and open-PR count would show whether the rotation is the cause of the wait.
 - Code locations, for the builder: the checks rule and its message helper in `src/plotroom/core/merge_gate.py` (`_rule_checks`, `_unreadable_message`); the evidence-gap sets and prefix in `src/plotroom/core/merge_controller.py` (`_EVIDENCE_GAPS`, `_UNREAD_PREFIX`, `_transient_gap`, `_was_gap`, `_refusal_item`); the trigger in `src/plotroom/core/unit_of_work.py` (`save_pull_request`); the rotation in `src/plotroom/adapters/store_sqlite/github_sql.py` (`ACTIVE_DETAIL_TARGETS`).

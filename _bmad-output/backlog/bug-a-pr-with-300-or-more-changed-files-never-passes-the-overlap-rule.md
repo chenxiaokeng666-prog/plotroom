@@ -36,14 +36,14 @@ A scratch probe of the comparison read on main gave the first half of this resul
 
 ## Cause Hypothesis
 
-The comparison reads two compares from the merge base, one to the PR's head and one to the default branch's tip, and stops at the cap on either. There is one cap cause and one message, written for the default-branch side. GitHub's pull request files endpoint lists up to 3,000 files, and the poller already reads it for other uses, but the overlap rule does not use it.
+The comparison reads two compares from the merge base, one to the PR's head and one to the default branch's tip, and stops at the cap on either. There is one cap cause and one message, written for the default-branch side. GitHub's pull request files endpoint pages its list, 100 files a page, and the poller already reads it for other uses, but the overlap rule does not use it.
 
 `src/` on main is identical to v0.7.0.
 
 ## Acceptance Criteria
 
 1. **A large PR that is up to date reaches a verdict**
-   **Given** an open PR with between 300 and 3,000 changed files, whose merge base has fewer than 300 changed files on the default branch's side
+   **Given** an open PR with 300 or more changed files, within what GitHub lists for a pull request, whose merge base has fewer than 300 changed files on the default branch's side
    **When** the poller reads its comparison and `merge_gate` is read
    **Then** the overlap rule reaches a verdict: no overlap passes, and overlapping files refuse with the stale-CI reason that lists them.
 2. **A PR past what GitHub can list says so**
@@ -73,7 +73,7 @@ The comparison reads two compares from the merge base, one to the PR's head and 
 
 - Comparison causes — docs/features.md, GitHub section ("the file list reached GitHub's 300-file compare limit")
 - GitHub REST — [Compare two commits](https://docs.github.com/en/rest/commits/commits#compare-two-commits) (at most 300 changed files for the whole comparison, on the first page only)
-- GitHub REST — [List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) (at most 3,000 files, 100 a page)
+- GitHub REST — [List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) (paged, 100 files a page, with a documented maximum)
 - Related — epic-merge-controller ticket 21, "Overlap stays unreadable when main is far past a PR's merge base" (chose to name the cap and the branch update)
 
 ## Notes
