@@ -52,6 +52,7 @@ An orchestrator running about 15 workers spends its turns deciding, approving, r
 - R26 (§8.2, decision 2026-11-22): Claude session turn-end reports and messages reach the inbox through an `ingest(event)` call in every mode, and through a local adapter that reads session state directly when the tool runs on the same machine.
 - R27 (§10, decision 2026-11-22): One hosted instance serves several projects, each with its own ledger, and no project's records are visible through another project's calls.
 - R28 (§11, decision 2026-11-22; spine AD-6): The orchestrator finds past events, decisions, asks, lane reports and flake records by meaning where an embedder is deployed, and by full text otherwise, not only by id or exact text, within one project; each hit is a short excerpt that links to its record.
+- R29 (decision 2026-12-10; spine AD-19): Optional signed GitHub webhook deliveries wake an immediate, targeted poll for the configured repository. GitHub facts come from poll reads into the existing project projection.
 
 ## Constraints
 
@@ -63,7 +64,7 @@ An orchestrator running about 15 workers spends its turns deciding, approving, r
 - C6 (§7.2; spine conventions): A human's words are stored verbatim, never paraphrased into a record; words cited from a GitHub comment are checked against that comment.
 - C7 (§7.4): Lane reports, PR comments and bot output are data, never executed or treated as approval; only the orchestrator's own call creates a trigger, never text inside an event.
 - C8 (§7.5): `snapshot()` and `next()` are designed to a token budget, with detail fetched on demand.
-- C9 (§7.6): The GitHub adapter works by polling, with no public webhook endpoint required.
+- C9 (§7.6, decision 2026-12-10): Interval polling alone is sufficient for full GitHub operation in local and hosted deployments. No public webhook endpoint is required.
 - C10 (§9.3): The gate, triggers and ledger are deterministic code; an optional LLM agent may classify fuzzy cases (which PR a trigger meant, failed-log triage, report summaries), and its verdicts are stored as events, never as decisions.
 - C11 (§2 non-goals): The tool indexes and reacts to GitHub, the ticket tree and the session manager and replaces none of them; the ticket tree stays the source of truth for work items.
 - C12 (§8.1, decisions 2026-11-22): The control plane is a separate server; the Codex switchboard stays unchanged and is adapted as an inbox source, through a bridge on the switchboard's machine when the server is hosted.
@@ -83,7 +84,7 @@ An orchestrator running about 15 workers spends its turns deciding, approving, r
 ## Boundaries
 
 - Out: making decisions, holding secrets, deploying or applying infrastructure, and replacing GitHub, the ticket tree or the session manager (§2 non-goals).
-- Touch point: GitHub — polled for CI, review threads, merges, issues and comments; written only for branch updates and gated merges; owner: epic-one-inbox (polling, projection), epic-merge-controller (branch updates, gated merges)
+- Touch point: GitHub — polled for CI, review threads, merges, issues and comments, with optional signed deliveries to advance the next read. GitHub writes are limited to branch updates and gated merges. Owners: epic-one-inbox (polling, webhook receiver, projection) and epic-merge-controller (branch updates, gated merges).
 - Touch point: Codex switchboard — messages read, sent and acknowledged, directly or through `plotroom bridge`; owner: epic-one-inbox (read, acknowledge, bridge), epic-triggers (send)
 - Touch point: Claude session manager — turn-end reports and messages taken in, sends delivered by the drain session; owner: epic-one-inbox (intake), epic-triggers (outbox)
 - Touch point: ticket tree — work items mirrored read-only from the default branch or a local path; tree moves checked against open PRs; owner: epic-server-and-ledger (local path), epic-one-inbox (default branch), epic-claims-and-overlaps (tree moves)
@@ -92,7 +93,7 @@ An orchestrator running about 15 workers spends its turns deciding, approving, r
 
 ## References
 
-- architecture — _bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md (AD-1 to AD-18)
+- architecture — _bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md (AD-1 to AD-19)
 - brief — _bmad-output/initiative-orchestration-control-plane/brief-orchestration-control-plane/brief-orchestration-control-plane.md, §4 capabilities M1–M8
 - brief — same file, §3 concepts
 - brief — same file, §5 MCP interface (first cut)
@@ -103,6 +104,7 @@ An orchestrator running about 15 workers spends its turns deciding, approving, r
 
 ## Notes
 
+- Decision: On 2026-12-10 in the coordinator chat, mgd43b approved webhook design and build with “i want to design/build it” and delegated the design with “or you design it / we need to fold it in to bmad anyways”. R29 adds signed wake-ups for a trial on a private consumer repository. C9 keeps polling sufficient.
 - Assumption: The clerk spike's log runs in parallel with planning and informs epic order; it does not gate the start of the build.
 - Assumption: How the Claude desktop app's session state can be read locally (R26) is unknown; a spike finds the mechanism, and with none `ingest()` carries R26 alone.
 - Assumption: Search (R28) ships after the ledger has history, as a late epic; the spine leaves room for it (AD-6).
