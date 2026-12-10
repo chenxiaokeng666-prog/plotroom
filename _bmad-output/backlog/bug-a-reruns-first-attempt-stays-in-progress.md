@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "384"
 remote: "https://github.com/mgd43b/plotroom/issues/384"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A rerun's earlier workflow attempt stays in_progress for good

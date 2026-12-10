@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "368"
 remote: "https://github.com/mgd43b/plotroom/issues/368"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # lane_ready accepts a head GitHub confirms before the next poll

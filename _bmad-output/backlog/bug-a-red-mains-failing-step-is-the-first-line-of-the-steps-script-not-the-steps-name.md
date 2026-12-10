@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "404"
 remote: "https://github.com/mgd43b/plotroom/issues/404"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A red main's failing step is the first line of the step's script, not the step's name

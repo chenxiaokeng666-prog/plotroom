@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "348"
 remote: "https://github.com/mgd43b/plotroom/issues/348"
-tracker_status: in-progress
+tracker_status: done
 ---
 
 # A worker reads the CI state and failing-job logs of its own PRs

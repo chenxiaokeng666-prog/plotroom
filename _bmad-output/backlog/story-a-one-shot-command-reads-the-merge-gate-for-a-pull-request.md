@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "409"
 remote: "https://github.com/mgd43b/plotroom/issues/409"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A one-shot command reads the merge gate for a pull request

@@ -11,7 +11,7 @@ hitl: false
 risk: low
 tracker_id: "410"
 remote: "https://github.com/mgd43b/plotroom/issues/410"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Checklist steps have stable ids, and a missing step names the steps that exist

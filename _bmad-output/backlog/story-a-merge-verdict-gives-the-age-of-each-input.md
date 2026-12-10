@@ -10,7 +10,7 @@ hitl: false
 risk: low
 tracker_id: "367"
 remote: "https://github.com/mgd43b/plotroom/issues/367"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A merge verdict gives the age of each input

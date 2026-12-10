@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "382"
 remote: "https://github.com/mgd43b/plotroom/issues/382"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # After a merge a lane looks unmerged, keeps its unrouted notice and may get no archive proposal

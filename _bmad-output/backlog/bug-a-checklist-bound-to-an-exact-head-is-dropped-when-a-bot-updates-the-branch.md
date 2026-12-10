@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "364"
 remote: "https://github.com/mgd43b/plotroom/issues/364"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A checklist bound to an exact head is dropped when a bot updates the branch

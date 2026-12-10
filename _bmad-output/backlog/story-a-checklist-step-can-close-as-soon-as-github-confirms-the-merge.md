@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "408"
 remote: "https://github.com/mgd43b/plotroom/issues/408"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A checklist step can close as soon as GitHub confirms the merge

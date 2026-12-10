@@ -12,7 +12,7 @@ risk: low
 severity: P2
 tracker_id: "422"
 remote: "https://github.com/mgd43b/plotroom/issues/422"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A lane bound to one branch keeps its pattern and blocks a sibling lane
