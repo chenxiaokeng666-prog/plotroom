@@ -285,3 +285,15 @@ covers = ["R9"]
 after = [11]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 26
+type = "story"
+title = "Wake GitHub polling from signed webhooks"
+description = "Accept optional signed repository and GitHub App deliveries to wake the existing poller for a project ahead of its next interval."
+verify = "Replay a signed documented or recorded GitHub delivery against the published package with an isolated GitHub read fixture. Observe the API fact in snapshot before the next interval, then confirm an invalid signature starts no poll."
+covers = ["R13"]
+after = [23]
+refine = true
+hitl = false
+risk = "medium"
