@@ -9,7 +9,7 @@ hitl: true
 risk: medium
 tracker_id: "274"
 remote: "https://github.com/mgd43b/plotroom/issues/274"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Name the GitHub credential by a secret-manager reference

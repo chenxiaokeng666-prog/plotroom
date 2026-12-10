@@ -10,7 +10,7 @@ hitl: false
 risk: low
 tracker_id: "323"
 remote: "https://github.com/mgd43b/plotroom/issues/323"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Invalid GitHub deployment status rows flood the log
