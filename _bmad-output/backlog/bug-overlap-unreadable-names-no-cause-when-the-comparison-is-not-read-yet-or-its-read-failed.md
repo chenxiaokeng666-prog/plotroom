@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "445"
+remote: "https://github.com/mgd43b/plotroom/issues/445"
+tracker_status: backlog
 ---
 
 # overlap_unreadable names no cause when the comparison is not read yet or its read failed
