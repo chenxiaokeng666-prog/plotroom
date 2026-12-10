@@ -7,8 +7,8 @@ paradigm: 'hexagonal (ports and adapters) around an append-only event log'
 scope: 'The plotroom server: core, ports, adapters, storage, transport, identity, operations and packaging, for every epic of the orchestration control plane initiative'
 status: final
 created: '2026-11-22'
-updated: '2026-11-22'
-binds: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28]
+updated: '2026-12-10'
+binds: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29]
 sources:
   - _bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md
 ---
@@ -164,6 +164,14 @@ flowchart LR
 - **Prevents:** each epic inventing its own item format, and every tick raising the same item again.
 - **Rule:** A next item is a row `(id, kind, subject_ref, dedup_key, role, rank_class, state, opened_seq, closed_seq, context, suggested_actions[])`, with `kind` from a registry in core. At most one item per `dedup_key` is open. Every open, close or change takes a new `seq`. A state-backed item (a gate refusal, an empty checklist, a stale ask) closes itself when its condition clears, and `ack` snoozes it until the condition changes; an event-backed item closes on `ack`. `next()` orders by `rank_class`, then `opened_seq`.
 
+### AD-19 — Signed GitHub deliveries wake polls [ADOPTED]
+
+- **Binds:** R29, R27, C9, AD-2, AD-8, AD-12, AD-14, AD-16
+- **Prevents:** parallel GitHub state, deliveries crossing project boundaries, and bursts exhausting the GitHub read budget.
+- **Rule:** With a webhook secret configured, the HTTP server exposes one `POST /webhooks/github` route with the normal host check and GitHub signature authentication. Without a configured secret the path returns 404. Require one well-formed `X-Hub-Signature-256` header, bound the raw body, and verify HMAC-SHA256 with constant-time comparisons against the configured keys before decoding JSON. Use project-scoped `PLOTROOM_<PROJECT>_GITHUB_WEBHOOK_SECRET` bindings or their configured mounted-file or secret-manager references. Match `repository.full_name` case-insensitively against configured repositories and schedule only projects whose signing binding verified. Verified work and ignores, including unmatched repositories, share an empty 202. A verified `ping` returns an empty 200. A verified supported delivery with malformed JSON returns an empty 400 without entering the queue or the delivery cache. A missing, malformed, repeated or mismatched signature returns 401. If the stream exceeds the cap before a well-formed signature can be verified, return 413. Log bounded event and delivery identifiers and the outcome.
+
+  A delivery supplies only a refresh target. GitHub API observations are the inputs to AD-2 and AD-14 and update the AD-16 projection through its existing single writer. Limit and coalesce background work per project and keep a bounded recent-delivery cache in memory. Serialize forced reads with scheduled reads for that project. Give a due interval poll priority and keep its deadline independent of forced work. Apply the existing budget floor and cooldown to each forced provider read, including repository-wide fallback, without using the gate reserve. Acknowledge after verification and bounded scheduling. Interval polling recovers from absent, dropped or missed hints.
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -279,6 +287,7 @@ erDiagram
 | R25 one open PR per lane | `core` | AD-16 |
 | R26 Claude session intake | `adapters.mcp` (`ingest`), `adapters.session_reader` | AD-2 |
 | R28 search | `adapters.search_sqlite` | AD-5, AD-6, AD-13 |
+| R29 GitHub wake-ups | HTTP route, project poll scheduling, `adapters.github` | AD-12, AD-14, AD-16, AD-19 |
 | Codex channel in hosted mode | `app` (`bridge`), `adapters.switchboard` | AD-10 |
 
 ## Deferred
@@ -293,7 +302,6 @@ erDiagram
 - **Local session reader mechanism (R26)**: a time-boxed spike behind the `SessionReader` port; with none, `ingest()` carries R26 alone.
 - **Client spikes**: real Claude Code and Codex clients through the stdio proxy (cancellation, daemon start, lock refusal) and their handling of a 401 with no `WWW-Authenticate`; run in the transport epic before its contract test is final.
 - **Cross-project `next()`**: ids and AD-8 leave room; not built.
-- **GitHub webhooks**: polling only (C9); a webhook adapter would append the same events.
 - **Poll cadence, rate limits and backoff**: per adapter, in its epic.
 - **Metrics and tracing**: beyond JSON logs and health endpoints, settled when hosted runs in earnest.
 - **Scheduled backups and restore**: beyond AD-5's pre-migration backup, settled in the packaging epic.

@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "437"
+remote: "https://github.com/mgd43b/plotroom/issues/437"
+tracker_status: backlog
 ---
 
 # The CLI has no version flag

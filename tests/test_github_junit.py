@@ -12,7 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import httpx
 import pytest
@@ -21,6 +21,7 @@ from fakes import START, FixedClock
 from plotroom.adapters.github import (
     GitHubPoller,
     GitHubRateLimited,
+    GitHubUnavailable,
     LocalGitHubCredential,
     PullRequestFetcher,
 )
@@ -40,6 +41,7 @@ from plotroom.adapters.github.junit import (
     MAX_ARCHIVE,
     STALLED_RUN_HOURS,
     JUnitCache,
+    JUnitFinal,
     JUnitReader,
     _download_url,  # pyright: ignore[reportPrivateUsage]
 )
@@ -1517,6 +1519,141 @@ async def test_unavailable_junit_preserves_independent_pass_annotations(
     assert "junit_evidence" not in observed.records[0].details
     assert observed.records[0].details["junit_state"] == "unavailable"
     assert len(blob.downloads) == 1
+
+
+class RecoveryCheck:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.previous: GitHubResource | None = None
+        self.annotations = [{"annotation_level": "warning"}]
+        self.count = 1
+        self.annotation_reads = 0
+        self.missing_metadata: str | None = None
+        self.lookup = AsyncMock(side_effect=JUnitFinal("unreadable fixture report"))
+        monkeypatch.setattr(JUnitReader, "evidence", self.lookup)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path == f"/commits/{MAIN_SHA}/check-runs":
+            row = check(105, "test", "success", MAIN_SHA, self.count)
+            row["app"]["slug"] = "github-actions"
+            if self.missing_metadata is not None:
+                del row[self.missing_metadata]
+            return httpx.Response(200, json={"check_runs": [row], "total_count": 1})
+        assert path == "/check-runs/105/annotations"
+        self.annotation_reads += 1
+        return httpx.Response(200, json=self.annotations)
+
+    async def poll(self, *, defer: bool = False) -> dict[str, Any]:
+        budget = JUnitBudget(seconds_left=0) if defer else JUnitBudget()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(self.handle)) as client:
+            self.previous = await fetch_checks(
+                GitHubReadClient(API, REPO),
+                client,
+                "fixture",
+                MAIN_SHA,
+                self.previous,
+                recovery_check_ids=(105,),
+                junit_budget=budget,
+            )
+        return self.previous.records[0].details
+
+
+@pytest.mark.parametrize("scenario", ["unchanged", "incomplete_read", "new_pass_notice"])
+async def test_final_recovery_junit_reuses_only_complete_unchanged_annotations(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    fixture = RecoveryCheck(monkeypatch)
+    first = await fixture.poll()
+    cause = first["junit_final"]
+    assert cause.startswith("JUnitFinal, unreadable fixture report")
+    assert "passed_tests" not in first
+
+    if scenario == "incomplete_read":
+        fixture.count = 2  # the check advertises two rows, but only one arrives
+        incomplete = await fixture.poll()
+        assert "annotation_count" not in incomplete
+        assert "passed_tests" not in incomplete
+        assert incomplete["junit_final"] == incomplete["junit_failure"] == cause
+        fixture.annotations.append({"annotation_level": "warning"})
+
+    unchanged = await fixture.poll()
+    assert "passed_tests" not in unchanged
+    assert unchanged["junit_final"] == unchanged["junit_failure"] == cause
+
+    if scenario == "new_pass_notice":
+        fixture.count = 2
+        fixture.annotations.append(passed_test("tests/test_example.py", "test_recovered"))
+
+    latest = await fixture.poll()
+    assert (
+        fixture.annotation_reads
+        == {"unchanged": 1, "incomplete_read": 3, "new_pass_notice": 2}[scenario]
+    )
+    assert fixture.lookup.await_count == 1
+    assert latest["junit_state"] == "unreadable"
+    assert latest["junit_final"] == latest["junit_failure"] == cause
+    if scenario == "new_pass_notice":
+        assert latest["passed_tests"] == [
+            {"path": "tests/test_example.py", "test_id": "test_recovered"}
+        ]
+    else:
+        assert "passed_tests" not in latest
+
+
+@pytest.mark.parametrize("missing", ["completed_at", "head_sha"])
+async def test_recovery_annotation_reuse_requires_complete_check_metadata(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    fixture = RecoveryCheck(monkeypatch)
+    await fixture.poll()
+    fixture.missing_metadata = missing
+    partial = await fixture.poll()
+    assert partial["junit_state"] == "unreadable"
+    assert "passed_tests" not in partial
+
+    if missing == "head_sha":
+        fixture.missing_metadata = None
+    fixture.annotations = [passed_test("tests/test_example.py", "test_recovered")]
+    latest = await fixture.poll()
+    assert fixture.annotation_reads == 3
+    assert latest["passed_tests"] == [
+        {"path": "tests/test_example.py", "test_id": "test_recovered"}
+    ]
+
+
+@pytest.mark.parametrize("state", ["unavailable", "deferred", "retry_deferred"])
+async def test_temporary_recovery_junit_reuses_annotations_and_retries_when_eligible(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    fixture = RecoveryCheck(monkeypatch)
+    fixture.lookup.side_effect = GitHubUnavailable("fixture report temporarily unavailable")
+    attempted = state != "deferred"
+    if attempted:
+        first = await fixture.poll()
+        assert first["junit_state"] == "unavailable"
+        assert "passed_tests" not in first
+        for remaining in reversed(range(JUNIT_UNAVAILABLE_REFRESHES)):
+            cooled = await fixture.poll()
+            assert cooled["junit_state"] == "unavailable"
+            assert cooled["junit_unavailable_remaining"] == remaining
+            assert cooled["junit_failure"] == first["junit_failure"]
+            assert "passed_tests" not in cooled
+
+    if state != "unavailable":
+        for _ in range(2):
+            deferred = await fixture.poll(defer=True)
+            assert deferred["junit_state"] == state
+            assert "passed_tests" not in deferred
+    assert fixture.lookup.await_count == int(attempted)
+
+    confirmed = [{"path": "tests/test_example.py", "test_id": "test_recovered"}]
+    fixture.lookup.side_effect = None
+    fixture.lookup.return_value = confirmed
+    latest = await fixture.poll()
+    assert fixture.annotation_reads == 1
+    assert fixture.lookup.await_count == int(attempted) + 1
+    assert latest["junit_evidence"] is True
+    assert latest["passed_tests"] == confirmed
 
 
 @pytest.mark.parametrize("partial_metadata", [False, True])

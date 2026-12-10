@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "438"
+remote: "https://github.com/mgd43b/plotroom/issues/438"
+tracker_status: backlog
 ---
 
 # Passed recovery checks with unread JUnit re-read annotations
