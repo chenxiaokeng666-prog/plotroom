@@ -36,7 +36,8 @@ The installed-script test reproduced the missing-subcommand error before the ver
 ## Review Triage Log
 
 - Quick review reported no findings.
+- Patched after PR review. The source checkout entry point can run without distribution metadata. Preserve parser behavior in that case and report `plotroom unknown` for the version flag. Both missing-metadata cases reproduced the error before the patch.
 
 ## Verification
 
-- `uv run pytest tests/test_cli_version.py` verifies the installed entry point and exit status.
+- `uv run pytest tests/test_cli_version.py` verifies the installed entry point, exit status, and parser behavior without installed metadata.

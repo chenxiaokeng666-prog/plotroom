@@ -11,7 +11,7 @@ import os
 import sys
 from collections.abc import Sequence
 from functools import partial
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,7 +44,11 @@ def _positive_seconds(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="plotroom")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {version('plotroom')}")
+    try:
+        installed_version = version("plotroom")
+    except PackageNotFoundError:
+        installed_version = "unknown"
+    parser.add_argument("--version", action="version", version=f"%(prog)s {installed_version}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     serve = commands.add_parser("serve", help="own a data directory and serve the tools over HTTP")
