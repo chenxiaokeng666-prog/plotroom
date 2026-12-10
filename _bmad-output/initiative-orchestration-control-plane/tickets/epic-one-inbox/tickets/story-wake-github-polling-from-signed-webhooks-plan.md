@@ -82,7 +82,7 @@ Approval: the coordinator's lane brief (2026-12-10) assigns this scope as one `f
 - A delivery that would push the queue past 64 pending targets is dropped whole and its ID is not recorded, so a redelivery can still get in. A batch taken while the project cools down is dropped; the interval covers it.
 - A forced repository-wide pass skips the merge-SHA backfill, kept job logs, held merged PRs, the unread-head sweep, refusal forgetting and the JUnit rotation. On a busy repository it usually reaches the 30-request cap before the PR details; the interval covers the rest.
 - `ReadInterrupted` (core) lets a stop during head-merge confirmation abort the commit instead of recording an unconfirmed move.
-- Verification: full suite green twice after the review patches (3,309 passed); one earlier run had a single failure in `tests/test_serve_http.py::test_sigterm_closes_the_open_project_file`, a daemon with no GitHub project that this change cannot reach, which passed five times alone. Reported to the coordinator as a flake. Local replay against the built wheel: signed repository- and App-format `pull_request` deliveries returned 202 and projected the fixture's heads with `last_webhook_poll_at` within 5.5 s of a 3,600 s interval; `ping` 200; forged 401 with no GitHub request and no poll; the secret and signatures appear in no log or data file.
+- Verification: full suite green twice after the review patches (3,309 passed); one earlier run had a single failure in `tests/test_serve_http.py::test_sigterm_closes_the_open_project_file`, a daemon with no GitHub project that this change cannot reach, which passed five times alone. Recorded for the coordinator as a suspected flake. Local replay against the built wheel: signed repository- and App-format `pull_request` deliveries returned 202 and projected the fixture's heads with `last_webhook_poll_at` within 5.5 s of a 3,600 s interval; `ping` 200; forged 401 with no GitHub request and no poll; the secret and signatures appear in no log or data file.
 
 ## Review Triage Log
 
@@ -113,7 +113,6 @@ The ticket (`story-wake-github-polling-from-signed-webhooks.md`, beside this pla
 - **Health:** `Ledger.set_github_webhook_poll(at)` keeps the process-scoped time; `_aged` copies it into `GitHubSummary.last_webhook_poll_at`, and `render_snapshot` adds it to the `github` summary when set. `/readyz` is unchanged.
 - **Counters** (per receiver, logged on each delivery with the outcome): received, verified, rejected, forced polls started, absorbed. A log line carries the event name only when it is in the table or `ping` (else `other`), the delivery ID only when it is a UUID, and the outcome.
 
-- **This machine:** a live trial runs a Plotroom daemon here. Never stop, restart or reconfigure a daemon you did not start, never read or write `~/.config/plotroom`, and make every test or replay that starts `plotroom serve` use an explicit config, a temporary data directory and port 0, and stop it. Do not commit or push; the lane does that after review.
 
 ## Verification
 
