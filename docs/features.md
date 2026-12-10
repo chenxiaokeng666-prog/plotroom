@@ -129,7 +129,8 @@ The daemon refuses to start when a project has two sources, or when two project 
 environment variable name and it is set. The secret is read in the background, never while a
 delivery waits. Until it resolves (an unreadable file or reference, or an empty value), that
 project's deliveries get 401 and the read is retried, after 30 seconds and then up to every 5
-minutes; interval polling goes on. Several projects may share one secret, as one GitHub App
+minutes; interval polling goes on. Once resolved, the secret is kept for the life of the process,
+so restart the daemon after you rotate it. Several projects may share one secret, as one GitHub App
 webhook would, or each have its own. A delivery goes only to the projects whose secret verified
 its signature and whose `repository` matches its `repository.full_name`, ignoring case.
 
