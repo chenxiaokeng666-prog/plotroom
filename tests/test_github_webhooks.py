@@ -476,6 +476,19 @@ def test_a_repository_wide_hint_arriving_during_a_cycle_is_not_dropped_by_it() -
     assert queue.take() == frozenset({REPOSITORY_WIDE})
 
 
+def test_a_repository_wide_hint_absorbed_during_a_cycle_keeps_the_pending_target() -> None:
+    clock = Clock()
+    queue = WakeQueue(now=clock)
+    queue.offer("d1", [REPOSITORY_WIDE])
+    queue.cycle_started()  # pending when the cycle began
+    # Asked again mid-cycle: absorbed into the pending target, and the cycle may have read past it.
+    assert queue.offer("d2", [REPOSITORY_WIDE]) == ABSORBED
+    queue.cycle_covered()
+    clock.t += 2
+    assert queue.take() == frozenset({REPOSITORY_WIDE})
+    assert queue.offer("d2", [REPOSITORY_WIDE]) == DUPLICATE
+
+
 async def test_a_failed_cycle_leaves_a_pending_repository_wide_hint_for_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

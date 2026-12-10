@@ -98,7 +98,10 @@ class WakeQueue:
         self._starts: deque[float] = deque()
         self._requests: deque[float] = deque()
         self.changed = asyncio.Event()
-        self._repository_at_cycle = False  # a repository-wide target was pending at cycle start
+        # Deliveries that asked for the repository-wide cycle, counted so a cycle clears only the
+        # ones that came before it started; None when none was pending at the cycle's start.
+        self._repository_offers = 0
+        self._repository_at_cycle: int | None = None
         # The default branch the projection records, refreshed by the poller after each pass, so
         # a push can be classified without a store read.
         self.default_branch: str | None = None
@@ -123,6 +126,8 @@ class WakeQueue:
         while len(self._seen) > MAX_DELIVERY_IDS:
             self._seen.popitem(last=False)
         self.counters.absorbed += len(wanted) - len(fresh)
+        if REPOSITORY_WIDE in wanted:
+            self._repository_offers += 1
         if not fresh:
             return ABSORBED
         if self._closes_at is None:
@@ -133,15 +138,16 @@ class WakeQueue:
 
     def cycle_started(self) -> None:
         """A scheduled cycle is starting: note whether a repository-wide target is pending."""
-        self._repository_at_cycle = REPOSITORY_WIDE in self._open or REPOSITORY_WIDE in self._ready
+        pending = REPOSITORY_WIDE in self._open or REPOSITORY_WIDE in self._ready
+        self._repository_at_cycle = self._repository_offers if pending else None
 
     def cycle_covered(self) -> None:
         """The cycle committed and ran its detail pass: it covers the repository-wide target that
-        was pending when it started. One that arrived during the cycle is the same target, so it
-        was absorbed then; nothing newer is dropped."""
-        if not self._repository_at_cycle:
+        was pending when it started, unless another delivery asked for it during the cycle, which
+        may have read past that change: then the target stays for a woken poll."""
+        seen, self._repository_at_cycle = self._repository_at_cycle, None
+        if seen is None or seen != self._repository_offers:
             return
-        self._repository_at_cycle = False
         absorbed = False
         for pending in (self._open, self._ready):
             if pending.pop(REPOSITORY_WIDE, False) is None:
