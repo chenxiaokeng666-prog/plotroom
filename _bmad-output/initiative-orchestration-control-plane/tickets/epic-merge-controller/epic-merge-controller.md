@@ -66,3 +66,43 @@ Merging follows fixed, logged rules on every event instead of a scratchpad sweep
 - Decision: 2026-11-22, build order: the gate chain 1, 11, 6, 2, 3 (the least certain), 12, 4, 13, then 5, 7 and 8, with a refactor sweep (9) and an end-to-end suite against safemerge.sh (10) closing the epic.
 - Decision: 2026-11-23, the coordinator released the fixture-backed completions for #70, #71, #73, and #74 after [#155](https://github.com/mgd43b/plotroom/pull/155) and kept #67 open for its [scoped permissions and live branch-update check](https://github.com/mgd43b/plotroom/issues/67#issuecomment-7106227955). Separate prior owner authorization for those four fixture closures was not located. #67 retains the live re-check for the four outcomes. Live GitHub writes still require owner authorization and the dedicated test repository.
 - Native acceptance dependency: #67 supplies the outstanding live Rule 4 branch-update evidence required by R3 on the authorized test repository.
+
+### Live merge gate on a private repository (2026-12-10)
+
+A trial on a private consumer repository ran the published 0.7.0 daemon with a classic token. The figures cover the period from the switch to that setup through 2026-12-10.
+
+The daemon recorded 33 MERGE verdicts on 23 PRs. The consumer's own tooling merged 19 of those PRs at the exact head named in the verdict. The gate is advisory on this repository.
+
+The daemon recorded 850 refusals. The gate stops at the first failing rule, so each refusal has one reason. A refusal shows that the recorded rule failed after the earlier rules passed. Isolating that rule would require holding the later rules healthy as well.
+
+| Refusal reason | Count |
+| --- | ---: |
+| `checks_pending` | 343 |
+| `overlap_unreadable` | 191 |
+| `checks_unreadable` | 134 |
+| `main_tip_unfinished` | 46 |
+| `checks_failing` | 29 |
+| `pr_unavailable` | 19 |
+| `main_red` | 17 |
+| `pr_stale` | 15 |
+| `checks_stale` | 15 |
+| `review_threads_incomplete` | 14 |
+| `stale_ci` | 13 |
+| `review_threads_unresolved` | 7 |
+| `pull_text_unreadable` | 3 |
+| `commit_statuses_unreadable` | 2 |
+| `main_no_verdict` | 1 |
+| `checks_below_minimum` | 1 |
+
+The `overlap_unreadable` refusals came from comparisons past GitHub's 300-file limit. The refusal text tells the lane to update the branch.
+
+For most of these reasons, the same PR later received a MERGE verdict at a new head. The exceptions were `stale_ci`, `pull_text_unreadable`, `commit_statuses_unreadable`, and `checks_below_minimum`.
+
+Refusal reasons absent from the trial:
+
+- `deploy_window`, `draft_pr`, `draft_unreadable`, `closing_keywords`
+- `skip_label`, `skip_label_unreadable`, `head_moved`, `main_moved`
+- `kodus_review_unverified`, `commit_statuses_stale`, `pr_incomplete`, `pr_not_open`
+- `minimum_checks_unconfigured`, `detail_capacity_exceeded`, `ambiguous_merge_lane`, `duplicate_lane_pr`
+
+The trial showed that the PR, its text, labels, and draft flag were readable. The rules use inputs the gate reads from GitHub and local state such as the deploy window. Tests cover these refusal paths.
