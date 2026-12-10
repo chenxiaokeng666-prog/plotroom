@@ -70,6 +70,14 @@ PR_FIELDS = (
 )
 
 
+class ReadInterrupted(Exception):
+    """A provider read was stopped before its request (a woken poll reached its limit).
+
+    It is not a failed read: whatever was being read or confirmed records nothing, and the stop
+    reaches the work that started it.
+    """
+
+
 @dataclass(frozen=True)
 class ObservedPull:
     number: int
@@ -175,6 +183,8 @@ class GitHubSummary:
     age_seconds: int | None = None  # how old ``as_of`` is when the board is read
     holding_until: str | None = None  # the poller is held under its rate-limit floor until then
     failing: tuple[dict[str, Any], ...] = ()  # reads of the default branch that keep failing
+    # When this process last started a poll woken by a signed webhook delivery.
+    last_webhook_poll_at: str | None = None
 
 
 def valid_git_sha(value: object) -> bool:
@@ -261,11 +271,18 @@ async def apply_pull_poll(
     as_of: str,
     *,
     merges: frozenset[HeadMove] = frozenset(),
+    keep_generation: bool = False,
 ) -> bool:
+    """Project an incremental list poll and move the list cursor.
+
+    ``keep_generation`` keeps the cursor's generation, which counts scheduled cycles toward the
+    next full walk, so polls woken between cycles do not bring walks forward.
+    """
     watermark = max((pull.updated_at for pull in pulls), default="")
     if baseline is not None:
         watermark = max(baseline.watermark, watermark)
-    cursor = FetchCursor(watermark, as_of, 1 if baseline is None else baseline.generation + 1)
+    generation = 1 if baseline is None else baseline.generation + (0 if keep_generation else 1)
+    cursor = FetchCursor(watermark, as_of, generation)
     return await apply_pull_page(
         uow,
         repository,

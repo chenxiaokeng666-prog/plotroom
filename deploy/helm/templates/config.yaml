@@ -49,6 +49,9 @@ data:
     {{- with .github }}
     [projects.{{ $project | quote }}.github]
     repository = {{ .repository | mustToJson }}
+    {{- if .webhookSecret }}
+    webhook_secret_file = {{ printf "%s/github-webhook-secret" $directory | mustToJson }}
+    {{- end }}
     {{- if .pat }}
     token_file = {{ printf "%s/github-token" $directory | mustToJson }}
     {{- else }}

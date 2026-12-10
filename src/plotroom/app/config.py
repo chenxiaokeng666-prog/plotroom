@@ -24,6 +24,7 @@ from plotroom.adapters.github import (
 )
 from plotroom.adapters.github.budget import RateFloor
 from plotroom.adapters.github.ticket_tree import validate_tree_path
+from plotroom.adapters.github.webhook import webhook_secret_name
 from plotroom.adapters.openrouter import OpenRouterRun
 from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
@@ -116,6 +117,9 @@ class GitHubConfig:
     app: GitHubAppConfig | None = None
     token_ref: str | None = None  # a secret-manager reference the daemon resolves
     rate_floor: RateFloor = field(default_factory=RateFloor)
+    # The webhook signing secret's source, when it is not the environment binding.
+    webhook_secret_file: Path | None = None
+    webhook_secret_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +257,7 @@ def load_config(
         env.get("PLOTROOM_LOG_BACKUPS", raw.get("log_backups", DEFAULT_LOG_BACKUPS)),
         minimum=0,
     )
-    github = _github_projects(projects, raw.get("projects"), base)
+    github = _github_projects(projects, raw.get("projects"), base, env)
     github_trees, github_issues = _github_work_items(projects, raw.get("projects"), base, github)
     return Config(
         data_dir=data_dir,
@@ -677,10 +681,13 @@ def _openrouter_runs(
     return configured
 
 
-def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[str, GitHubConfig]:
+def _github_projects(
+    projects: tuple[str, ...], table: Any, base: Path, env: Mapping[str, str]
+) -> dict[str, GitHubConfig]:
     entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
     configured: dict[str, GitHubConfig] = {}
     names: set[str] = set()
+    webhook_names: set[str] = set()
     for project_id in projects:
         project = entries.get(project_id, {})
         if "github" not in project:
@@ -715,6 +722,18 @@ def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[
         poll_seconds = _integer(
             f"{label}.poll_seconds", settings.get("poll_seconds", 60), minimum=1
         )
+        webhook_file, webhook_ref = _webhook_secret(settings, label, base)
+        webhook_name = webhook_secret_name(project_id)
+        if env.get(webhook_name, "").strip():
+            # Only the name is looked at here; the daemon reads the secret.
+            if webhook_file is not None or webhook_ref is not None:
+                raise ConfigError(
+                    f"{label} has a webhook secret in {webhook_name} and in its settings; "
+                    "use one source"
+                )
+            if webhook_name in webhook_names:
+                raise ConfigError(f"{label} webhook secret environment variable must be unique")
+            webhook_names.add(webhook_name)
         configured[project_id] = GitHubConfig(
             repository,
             token_file,
@@ -725,8 +744,30 @@ def _github_projects(projects: tuple[str, ...], table: Any, base: Path) -> dict[
             app,
             token_ref,
             _rate_floor(f"{label}.rate_floor", settings.get("rate_floor")),
+            webhook_file,
+            webhook_ref,
         )
     return configured
+
+
+def _webhook_secret(
+    settings: dict[str, Any], label: str, base: Path
+) -> tuple[Path | None, str | None]:
+    """The signing secret's mounted file or secret-manager reference; at most one."""
+    if "webhook_secret_file" in settings and "webhook_secret_ref" in settings:
+        raise ConfigError(f"{label}.webhook_secret_file and webhook_secret_ref cannot be combined")
+    if "webhook_secret_file" in settings:
+        name = f"{label}.webhook_secret_file"
+        return base / Path(_string(name, settings["webhook_secret_file"])).expanduser(), None
+    if "webhook_secret_ref" in settings:
+        reference = _string(f"{label}.webhook_secret_ref", settings["webhook_secret_ref"])
+        if reference_scheme(reference) not in SECRET_REFERENCE_SCHEMES:
+            known = ", ".join(f"{name}://" for name in sorted(SECRET_REFERENCE_SCHEMES))
+            raise ConfigError(
+                f"{label}.webhook_secret_ref must be a secret-manager reference ({known})"
+            )
+        return None, reference
+    return None, None
 
 
 def _rate_floor(name: str, value: Any) -> RateFloor:

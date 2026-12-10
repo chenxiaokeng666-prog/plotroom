@@ -3,14 +3,14 @@ title: "Wake GitHub polling from signed webhooks"
 type: feature
 ticket: '26'
 created: '2026-12-10'
-status: in-progress
+status: built
 baseline_revision: '9ca4cb49b1a95540dc68acf2a11198ca523967f3'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - '{project-root}/_bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/tickets/story-wake-github-polling-from-signed-webhooks.md'
@@ -70,13 +70,34 @@ Approval: the coordinator's lane brief (2026-12-10) assigns this scope as one `f
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] config, wake queue, receiver, budget guard, poller loop, scoped reads, health, middleware, wiring
-- [ ] `tests/test_github_webhooks.py` -- matrix rows, routing, coalescing, caps, dedup, logs, targets, health
-- [ ] chart, chart tests, docs and docs check
+- [x] config, wake queue, receiver, budget guard, poller loop, scoped reads, health, middleware, wiring
+- [x] `tests/test_github_webhooks.py` -- matrix rows, routing, coalescing, caps, dedup, logs, targets, health
+- [x] chart, chart tests, docs and docs check
 
 **Acceptance Criteria:** the ticket's criteria 1–8; criterion 9 runs after release.
 
 ## Implementation Notes
+
+- Forced list polls keep the cursor's generation, so hints never bring a full walk forward.
+- A delivery that would push the queue past 64 pending targets is dropped whole and its ID is not recorded, so a redelivery can still get in. A batch taken while the project cools down is dropped; the interval covers it.
+- A forced repository-wide pass skips the merge-SHA backfill, kept job logs, held merged PRs, the unread-head sweep, refusal forgetting and the JUnit rotation. On a busy repository it usually reaches the 30-request cap before the PR details; the interval covers the rest.
+- `ReadInterrupted` (core) lets a stop during head-merge confirmation abort the commit instead of recording an unconfirmed move.
+- Verification: full suite green twice after the review patches (3,309 passed); one earlier run had a single failure in `tests/test_serve_http.py::test_sigterm_closes_the_open_project_file`, a daemon with no GitHub project that this change cannot reach, which passed five times alone. Reported to the coordinator as a flake. Local replay against the built wheel: signed repository- and App-format `pull_request` deliveries returned 202 and projected the fixture's heads with `last_webhook_poll_at` within 5.5 s of a 3,600 s interval; `ping` 200; forged 401 with no GitHub request and no poll; the secret and signatures appear in no log or data file.
+
+## Review Triage Log
+
+Pass 1, quick lens: 8 findings. medium 5, low 2, false 0, maybe-false 0, rejected 1 (low).
+
+| # | Finding | Verdict | Route | Evidence |
+|---|---|---|---|---|
+| 1 | Targeted Kodus and deployment reads ignore the optional-read deferral | medium | patch | `poll()` sets `live` under twice the floor and skips deployments; `_forced_pull` and `_forced_reads` read both unconditionally. |
+| 2 | A forced stop during head-merge confirmation is swallowed and the PR still commits | medium | patch | `Ledger._confirmed_head_merges` wraps `read` in `suppress(Exception)`; the gathered tasks inherit the admission context, so a cap stop becomes an unconfirmed move. |
+| 3 | A scheduled cycle that commits nothing still absorbs a pending repository-wide hint | medium | patch | `cycle_started()` runs before `poll()`; `after_pull` runs only when the poll committed. |
+| 4 | The cooldown is not re-checked before each forced request | medium | patch | `ForcedAllowance.admit` checks deadline, floor and cap only; another task can record a cooldown mid-batch. |
+| 5 | With no `RateBudget`, forced work has no allowance | low | reject | Production always passes a budget (`serve.py`); unreachable outside tests, and the fix adds a branch. |
+| 6 | One batch reads a head's checks twice | low | patch | `_forced_main` reads main's head checks and the `CHECKS` loop reads the same SHA again; a direct skip set fixes it. |
+| 7 | Daemon tests wait with fixed timeouts and sleeps | medium | patch | CONTRIBUTING.md requires the `tests/patience.py` helpers; fixed waits flake on a loaded machine. |
+| 8 | No regression for criterion 2's restart case or criterion 5's blocked read | medium | patch | No test restarts with pending hints lost or blocks a GitHub read during a forced poll. |
 
 ## Design Notes
 

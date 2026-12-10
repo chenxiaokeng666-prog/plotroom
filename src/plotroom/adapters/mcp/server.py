@@ -46,6 +46,7 @@ from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.work_items import WorkItemSource
 
 _NEXT_PAGE_SIZE = 64
+WEBHOOK_PATH = "/webhooks/github"
 _OBSERVER_TOOLS = frozenset(
     {
         "asks",
@@ -140,12 +141,14 @@ class _AccessMiddleware:
         ledgers: Mapping[str, Ledger],
         allowed_hosts: Sequence[str],
         authenticate: Authenticate,
+        webhook: ASGIApp | None = None,
     ) -> None:
         self._app = app
         self._projects = projects
         self._ledgers = ledgers
         self._allowed_hosts = allowed_hosts
         self._authenticate = authenticate
+        self._webhook = webhook
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -155,6 +158,14 @@ class _AccessMiddleware:
                 await Response(status_code=421)(scope, receive, send)
                 return
             path = scope["path"]
+            if path == WEBHOOK_PATH:
+                # The delivery's own signature is its only credential; it never reaches the tool
+                # surface or the backup route, and no bearer is asked for. Disabled: 404.
+                if self._webhook is None:
+                    await Response(status_code=404)(scope, receive, send)
+                else:
+                    await self._webhook(scope, receive, send)
+                return
             if scope["method"] in ("GET", "HEAD") and (
                 path in ("/healthz", "/readyz")
                 or (path.startswith("/readyz/") and "/" not in path[len("/readyz/") :])
@@ -249,11 +260,13 @@ def build_app(
     snapshot_budget: int = DEFAULT_SNAPSHOT_BUDGET,
     next_budget: int = DEFAULT_SNAPSHOT_BUDGET,
     search_budget: int = DEFAULT_SNAPSHOT_BUDGET,
+    webhook: ASGIApp | None = None,
 ) -> Starlette:
     """The ASGI app serving the tool set at ``/mcp``.
 
     ``unavailable`` is set when the server is up but cannot honor calls (SQLite below the floor);
-    every tool then answers ``unavailable``.
+    every tool then answers ``unavailable``. ``webhook`` serves ``POST /webhooks/github`` after
+    the host check; without it that path answers 404.
     """
     server = _ToolServer("plotroom")
 
@@ -1170,5 +1183,6 @@ def build_app(
         ledgers=ledgers,
         allowed_hosts=allowed_hosts,
         authenticate=authenticate,
+        webhook=webhook,
     )
     return app

@@ -6,7 +6,8 @@ import asyncio
 import logging
 import math
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -24,6 +25,7 @@ from plotroom.adapters.github.budget import (
     hold_until,
     merge_verdict_live,
 )
+from plotroom.adapters.github.wake import ForcedAllowance, WakeQueue, WakeTarget
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
@@ -34,7 +36,7 @@ from plotroom.core.github import (
     PullBackfill,
     valid_git_sha,
 )
-from plotroom.core.github_projection import GitHubResource
+from plotroom.core.github_projection import MAIN, GitHubResource
 from plotroom.core.ledger import Ledger
 from plotroom.core.log_retention import sweep_job_logs
 from plotroom.core.merge_gate import (
@@ -47,6 +49,20 @@ from plotroom.core.merge_gate import (
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.clock import Clock
 
+
+class ForcedPoll(Protocol):
+    """Read a batch of webhook targets (``GitHubDetailPoller.forced_poll``)."""
+
+    async def __call__(
+        self,
+        client: httpx.AsyncClient,
+        targets: Collection[WakeTarget],
+        *,
+        list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None = None,
+        on_start: Callable[[], None] | None = None,
+    ) -> bool: ...
+
+
 log = logging.getLogger("plotroom.github")
 POLL_OVERLAP = timedelta(minutes=5)
 PERIODS_KEPT = 5  # recent cycles the measured period is the longest of
@@ -58,6 +74,13 @@ GITHUB_API = "https://api.github.com"
 
 async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
+
+
+async def _wait(event: asyncio.Event, seconds: float) -> None:
+    """Wait until ``event`` is set or ``seconds`` pass (the rest between cycles with a queue)."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(seconds):
+            await event.wait()
 
 
 class GitHubUnavailable(Exception):
@@ -299,6 +322,8 @@ class PullRequestFetcher:
         query = {"state": "all", "sort": "updated", "direction": "desc", "per_page": "100"}
         page = 1
         while True:
+            if self._budget is not None:
+                self._budget.admit()
             response = await client.get(
                 self._endpoint,
                 params={**query, "page": str(page)},
@@ -381,8 +406,10 @@ class GitHubPoller:
         fetcher: PullRequestFetcher,
         seconds: int,
         budget: RateBudget | None = None,
+        wake: WakeQueue | None = None,
     ) -> None:
         self._budget = budget
+        self._wake = wake  # webhook hints, read between scheduled cycles
         self._optional_deferred = False  # whether the log said optional reads are being deferred
         self._ledger = ledger
         self._clock = clock
@@ -504,6 +531,8 @@ class GitHubPoller:
         baseline: FetchCursor | None,
         floor: str | None,
         retry: FetchRetry | None,
+        *,
+        keep_generation: bool = False,
     ) -> bool:
         try:
             token = await self._credential.token()
@@ -512,7 +541,9 @@ class GitHubPoller:
             await self._fail(exc, retry)
             return False
         as_of = format_time(self._clock.now())
-        committed = await self._ledger.commit_github_pull_poll(self._repo, baseline, pulls, as_of)
+        committed = await self._ledger.commit_github_pull_poll(
+            self._repo, baseline, pulls, as_of, keep_generation=keep_generation
+        )
         if committed:
             self._retry_at = None
         return committed
@@ -591,21 +622,31 @@ class GitHubPoller:
             await self._ledger.run(
                 "system", lambda uow: uow.save_fetch_retry(self._repo, PULL_REQUESTS, deadline)
             )
+            if self._budget is not None:
+                self._budget.note_cooldown(self._retry_at)
         reason = str(exc) if isinstance(exc, GitHubUnavailable) else "GitHub request failed"
         if self._ledger.github_error != reason:
             log.warning(reason, extra={"project": self._ledger.project_id})
         await self._ledger.set_github_error(reason)
 
     async def run(
-        self, after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None
+        self,
+        after_pull: Callable[[httpx.AsyncClient], Awaitable[None]] | None = None,
+        *,
+        forced: ForcedPoll | None = None,
     ) -> None:
         async with repository_client(self._credential) as client:
             while True:
                 began = self._clock.now()
+                if self._wake is not None:
+                    self._wake.cycle_started()
                 await self._note_cycle_began(began)
                 committed = await self.poll(client)
                 if committed and after_pull is not None:
                     await after_pull(client)
+                    if self._wake is not None:
+                        self._wake.cycle_covered()
+                await self._refresh_default_branch()
                 # The log sweep costs no request, so every cycle runs it, whatever the poll did.
                 # It follows the detail pass, which has then raised a red main's item.
                 await self._ledger.run("system", lambda uow: sweep_job_logs(uow, self._repo))
@@ -628,7 +669,69 @@ class GitHubPoller:
                     delay = max(self._seconds, (self._retry_at - self._clock.now()).total_seconds())
                 if not (committed and self._retry_at is None):
                     await self._note_cycle_ended()  # no measure: the cycle is not in progress
-                await _sleep(delay)
+                if self._wake is None or forced is None:
+                    await _sleep(delay)
+                else:
+                    await self._rest(client, delay, forced)
+
+    async def _rest(self, client: httpx.AsyncClient, delay: float, forced: ForcedPoll) -> None:
+        """Wait out the interval, running batches of webhook hints until its fixed deadline.
+
+        The deadline is fixed before any forced work, so the next scheduled cycle starts on time
+        however much forced work runs: a forced poll stops at its next request once it is due.
+        Forced work waits until this process has finished its first full walk.
+        """
+        wake = self._wake
+        assert wake is not None
+        deadline = wake.now() + delay
+        while (now := wake.now()) < deadline:
+            wake.changed.clear()
+            batch = wake.take() if self._reconciled else None
+            if batch is not None:
+                allowance = ForcedAllowance(wake, self._budget, deadline)
+                if self._budget is None:
+                    await forced(
+                        client, batch, list_poll=self._forced_list_poll, on_start=wake.record_start
+                    )
+                else:
+                    with self._budget.calling("webhook"), self._budget.admitting(allowance):
+                        await forced(
+                            client,
+                            batch,
+                            list_poll=self._forced_list_poll,
+                            on_start=wake.record_start,
+                        )
+                await self._refresh_default_branch()
+                continue
+            until = deadline
+            if self._reconciled and (due := wake.next_time()) is not None:
+                until = min(until, due)
+            await _wait(wake.changed, max(0.0, until - now))
+
+    async def _forced_list_poll(self, client: httpx.AsyncClient) -> None:
+        """The incremental list poll of a repository-wide hint; nothing when a walk is due.
+
+        It keeps the cursor's generation, so hints never bring the next full walk forward.
+        """
+        baseline = await self._ledger.fetch_cursor(self._repo, PULL_REQUESTS)
+        if not (
+            baseline
+            and baseline.watermark
+            and baseline.generation % RECONCILE_EVERY
+            and self._reconciled
+        ):
+            return  # a full walk is due: it is the scheduled cycle's
+        mark = format_time(datetime.fromisoformat(baseline.watermark) - POLL_OVERLAP)
+        retry = await self._ledger.fetch_retry(self._repo, PULL_REQUESTS)
+        await self._poll_incremental(client, baseline, mark, retry, keep_generation=True)
+
+    async def _refresh_default_branch(self) -> None:
+        """Give the hint queue the default branch the projection records, for push deliveries."""
+        if self._wake is None:
+            return
+        main = await self._ledger.github_resource(self._repo, MAIN)
+        branch = main.attributes.get("branch") if main is not None else None
+        self._wake.default_branch = branch if isinstance(branch, str) and branch else None
 
     def _walk_finished(self) -> None:
         now = self._clock.now()

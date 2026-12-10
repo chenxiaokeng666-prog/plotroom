@@ -37,6 +37,14 @@ from plotroom.adapters.github.details import GitHubDetailPoller
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
 from plotroom.adapters.github.ticket_tree import GitHubTicketTree
+from plotroom.adapters.github.wake import WakeCounters, WakeQueue
+from plotroom.adapters.github.webhook import (
+    GitHubWebhookReceiver,
+    WebhookKeys,
+    WebhookKeySource,
+    WebhookProject,
+    webhook_secret_name,
+)
 from plotroom.adapters.mcp import build_app
 from plotroom.adapters.onepassword import OnePasswordResolver
 from plotroom.adapters.openrouter import OpenRouterUsageMeter
@@ -254,6 +262,39 @@ class Daemon:
         self._server: _Server | None = None
         self._received_sigterm = False
         self._stop_requested = False
+        self._webhook_counters = WakeCounters()
+        self._webhook_keys = WebhookKeys(self._webhook_sources(), os.environ)
+        self._wake_queues: dict[str, WakeQueue] = {}
+
+    def _webhook_sources(self) -> dict[str, WebhookKeySource]:
+        """Each GitHub project's signing-secret source; a project without one gets no webhook."""
+        sources: dict[str, WebhookKeySource] = {}
+        for project_id, github in self._config.github.items():
+            if github.webhook_secret_file is not None:
+                sources[project_id] = WebhookKeySource(file=github.webhook_secret_file)
+            elif github.webhook_secret_ref is not None:
+                resolver = self._secret_resolvers[reference_scheme(github.webhook_secret_ref) or ""]
+                sources[project_id] = WebhookKeySource(
+                    reference=github.webhook_secret_ref, resolver=resolver
+                )
+            elif os.environ.get(name := webhook_secret_name(project_id), "").strip():
+                sources[project_id] = WebhookKeySource(env=name)
+        return sources
+
+    def _webhook_receiver(self) -> GitHubWebhookReceiver | None:
+        """The receiver for the projects that opened with a signing source; None when disabled."""
+        if not self._webhook_keys.enabled:
+            return None
+        opened = self.ledgers
+        return GitHubWebhookReceiver(
+            self._webhook_keys,
+            {
+                project_id: WebhookProject(self._config.github[project_id].repository, queue)
+                for project_id, queue in self._wake_queues.items()
+                if project_id in opened
+            },
+            self._webhook_counters,
+        )
 
     async def wait_started(self) -> int:
         """The port the server is listening on, once it is."""
@@ -351,6 +392,7 @@ class Daemon:
                 snapshot_budget=config.snapshot_budget,
                 next_budget=config.next_budget,
                 search_budget=config.search_budget,
+                webhook=self._webhook_receiver(),
             )
             uvicorn_config = uvicorn.Config(
                 app,
@@ -438,6 +480,7 @@ class Daemon:
                 log.error("project not ready", extra={"project": project_id, "reason": reason})
                 await self._close_project_resources([project])
                 del self._projects[project_id]
+                self._wake_queues.pop(project_id, None)
 
     async def _open_project(
         self, project_id: str, project: _Project, tokens: TokenRegistry
@@ -589,6 +632,12 @@ class Daemon:
                 )
             budget = RateBudget(self._clock, github.rate_floor)
             api = GitHubReadClient(github.api_url, github.repository, budget)
+            wake = None
+            if project_id in self._webhook_keys.sources:
+                wake = WakeQueue(self._webhook_counters)
+                self._wake_queues[project_id] = wake
+                # Resolved in the background, never by a request; owned by the runtime.
+                inputs.append(partial(self._webhook_keys.resolve, project_id))
             poller = GitHubPoller(
                 project.ledger,
                 self._clock,
@@ -597,6 +646,7 @@ class Daemon:
                 PullRequestFetcher(github.api_url, github.repository, budget),
                 github.poll_seconds,
                 budget,
+                wake,
             )
             issue_source = self._config.github_issue_sources.get(project_id)
             details = GitHubDetailPoller(
@@ -612,7 +662,10 @@ class Daemon:
             project.ledger.read_open_pull = details.read_open_pull
             project.ledger.read_pull = details.read_pull
             project.ledger.read_head_merge = details.read_head_merge
-            inputs.append(partial(poller.run, details.poll))
+            if wake is None:
+                inputs.append(partial(poller.run, details.poll))
+            else:
+                inputs.append(partial(poller.run, details.poll, forced=details.forced_poll))
             if remote_tree is not None:
                 tree, installation = remote_tree
                 work_items = GitHubTicketTree(

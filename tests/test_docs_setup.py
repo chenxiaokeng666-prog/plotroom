@@ -109,7 +109,24 @@ def test_connect_help_lists_existing_local(capsys: pytest.CaptureFixture[str]) -
         "pr_unchanged_test",
         ".github/",
         "open at exactly",
+        "PLOTROOM_MYAPP_GITHUB_WEBHOOK_SECRET",
+        "webhook_secret_file",
+        "webhook_secret_ref",
+        "application/json",
+        "Permissions & events",
+        "last_webhook_poll_at",
+        "webhookSecret",
+        "webhookIngress",
+        "allowed_hosts",
+        "/webhooks/github",
     ],
 )
 def test_each_trial_finding_is_in_the_documentation(phrase: str) -> None:
     assert phrase in DOCS
+
+
+def test_each_setup_document_covers_webhook_delivery_and_continued_polling() -> None:
+    for name in ("README.md", "docs/running.md", "docs/features.md"):
+        text = (ROOT / name).read_text()
+        assert "/webhooks/github" in text, name
+        assert "interval polling" in text.lower(), name

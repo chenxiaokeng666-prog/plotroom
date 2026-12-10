@@ -14,6 +14,17 @@
           "embedder": {"$ref": "#/definitions/embedder"}
         }
       }
+    },
+    "webhookIngress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "host": {"type": "string", "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"},
+        "className": {"type": "string"},
+        "tlsSecretName": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/secretName"}]},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
     }
   },
   "definitions": {
@@ -59,6 +70,15 @@
           "properties": {
             "clientId": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
             "installationId": {"$ref": "#/definitions/positiveInteger"},
+            "secretName": {"$ref": "#/definitions/secretName"},
+            "key": {"$ref": "#/definitions/secretKey"}
+          }
+        },
+        "webhookSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secretName", "key"],
+          "properties": {
             "secretName": {"$ref": "#/definitions/secretName"},
             "key": {"$ref": "#/definitions/secretKey"}
           }

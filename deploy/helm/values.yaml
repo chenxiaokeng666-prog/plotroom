@@ -8,6 +8,16 @@ projects:
 projectSecrets: {}
 # Add exact HTTP Host authorities for this release. Built-in local authorities stay enabled.
 allowedHosts: []
+# Optional ingress that exposes only POST /webhooks/github, for signed GitHub deliveries. Its host
+# must also be listed in allowedHosts, so the server's host check still applies; TLS terminates at
+# this ingress (tlsSecretName) or at a tunnel or proxy in front of it. Each project opts in with
+# projectSecrets.<project>.github.webhookSecret; without one, the path answers 404.
+webhookIngress:
+  enabled: false
+  host: ""
+  className: ""
+  tlsSecretName: ""
+  annotations: {}
 bridge:
   projects: {}
 storage:

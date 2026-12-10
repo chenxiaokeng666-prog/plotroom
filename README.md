@@ -257,6 +257,14 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
   The latest Helm chart is 0.1.1, and it pins the 0.1.1 image.
 
+- **Woken by GitHub webhooks**, optionally: give a project a signing secret
+  (`PLOTROOM_MYAPP_GITHUB_WEBHOOK_SECRET`, `webhook_secret_file` or `webhook_secret_ref`) and point
+  a repository webhook or a GitHub App's webhook, sending `application/json`, at
+  `https://your-host/webhooks/github` through a tunnel or an ingress that terminates TLS, with that
+  host in `allowed_hosts`. A signed delivery wakes the poller to read the change from GitHub before
+  the next interval; interval polling goes on regardless. Events, App permissions and limits are in
+  [Features](docs/features.md#wake-polling-from-github-webhooks), and exposing the path in
+  [Running Plotroom](docs/running.md#receive-github-webhooks).
 - **Over a Switchboard relay**, for workers that talk through one: `plotroom bridge`. See
   [Running Plotroom](docs/running.md#verify-the-switchboard-bridge-locally).
 - **`plotroom watch --existing-local --token-id TOKEN_ID`** waits for the next board change you can
