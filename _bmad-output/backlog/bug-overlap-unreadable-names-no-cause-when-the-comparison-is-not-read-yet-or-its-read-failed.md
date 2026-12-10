@@ -4,7 +4,7 @@ type: bug
 title: "overlap_unreadable names no cause when the comparison is not read yet or its read failed"
 parent: none
 covers: []
-after: []
+after: [51]
 assignee: ""
 refined: false
 hitl: false
@@ -77,9 +77,9 @@ The paraphrased trial data cannot split the 102 between these. Each verdict's `i
    **When** `merge_gate` is read
    **Then** the reason names which input is missing or out of date. No overlap refusal is left with the bare text.
 4. **Recorded causes are unchanged**
-   **Given** a comparison with a recorded 300-file cap, "not ahead" or "moved" cause for this head and tip
+   **Given** a comparison with a recorded "not ahead" or "moved" cause, or a 300-file cap on the default branch's side, for this head and tip
    **When** `merge_gate` is read
-   **Then** the reason is the same as today.
+   **Then** the reason is the same as today. A cap on the PR's own side is backlog 54's.
 5. **Tests cover the condition found and fixed**
    **Given** the test suite
    **When** it runs
@@ -100,9 +100,11 @@ The paraphrased trial data cannot split the 102 between these. Each verdict's `i
 - Release — [Plotroom 0.7.0](https://github.com/mgd43b/plotroom/releases/tag/v0.7.0)
 - Comparison causes — docs/features.md, GitHub section ("A compare that cannot be read for the overlap check records why")
 - Failing reads — docs/running.md, "When a GitHub read keeps failing"
-- Related — backlog 51 (the same "not read yet" pattern for checks); epic-merge-controller ticket 21, "Overlap stays unreadable when main is far past a PR's merge base" (introduced the recorded causes)
+- Related — _bmad-output/backlog/bug-a-new-heads-merge-verdict-says-the-checks-could-not-be-read-before-they-are-read.md (backlog 51, the same "not read yet" pattern for checks)
+- Related — _bmad-output/initiative-orchestration-control-plane/tickets/epic-merge-controller/tickets/bug-overlap-stays-unreadable-when-main-is-far-past-a-pr-s-merge.md (introduced the recorded causes)
 
 ## Notes
 
+- Built after backlog 51, so both "not read yet" codes follow one decision.
 - Assumption: as in backlog 51, the "not read yet" state gets a code of its own (for example `overlap_not_compared`), and `overlap_unreadable` is kept for a read that failed or cannot reach a verdict. Ticket 21 decided to keep the code and add the cause to the detail; that still holds for the recorded causes.
 - Code locations, for the builder: `_rule_overlap` in `src/plotroom/core/merge_gate.py`; `pinned_overlap` in `src/plotroom/core/merge_overlap.py`; `fetch_pull_comparison` in `src/plotroom/adapters/github/pull_comparison.py`; the comparison read in `_poll_pull_details` in `src/plotroom/adapters/github/details.py`.

@@ -84,7 +84,7 @@ Each poll cycle runs the PR list poll and then the detail poll. The list poll re
 - Merge gate reasons — docs/features.md, GitHub section (`checks_unreadable` for a fine-grained token)
 - Failing reads — docs/running.md, "When a GitHub read keeps failing"
 - Verdict inputs — docs/tools.md, `merge_gate`
-- Related — backlog 13, "A main-branch read that keeps failing silently blocks every merge" (the failing-streak wording this ticket reuses)
+- Related — _bmad-output/backlog/bug-a-main-branch-read-that-keeps-failing-silently-blocks-every-merge.md (the failing-streak wording this ticket reuses)
 
 ## Notes
 

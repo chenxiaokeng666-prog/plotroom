@@ -4,7 +4,7 @@ type: bug
 title: "A PR with 300 or more changed files never passes the overlap rule, and its reason says to update the branch"
 parent: none
 covers: []
-after: []
+after: [52]
 assignee: ""
 refined: false
 hitl: false
@@ -28,7 +28,13 @@ With a mock GitHub, on main:
 2. Let the poller read the PR's comparison.
 3. Read `merge_gate` for the PR.
 
-Actual: the comparison is stored as unreadable with the 300-file cap cause. `merge_gate` refuses with `overlap_unreadable`: GitHub's compare lists at most 300 changed files and the PR's merge base is that far behind the default branch; update the branch so the merge base moves. After the branch is updated, the refusal is the same.
+Actual: the comparison is stored as unreadable with the 300-file cap cause. `merge_gate` refuses with `overlap_unreadable`, detail:
+
+```text
+could not compare the PR with the default branch: GitHub's compare lists at most 300 changed files and the PR's merge base is that far behind the default branch; update the branch so the merge base moves
+```
+
+After the branch is updated, the refusal is the same.
 
 Expected: the PR reaches an overlap verdict, or a refusal that names the PR's own size, not its distance from the default branch.
 
@@ -36,18 +42,18 @@ A scratch probe of the comparison read on main gave the first half of this resul
 
 ## Cause Hypothesis
 
-The comparison reads two compares from the merge base, one to the PR's head and one to the default branch's tip, and stops at the cap on either. There is one cap cause and one message, written for the default-branch side. GitHub's pull request files endpoint pages its list, 100 files a page, and the poller already reads it for other uses, but the overlap rule does not use it.
+The comparison reads two compares from the merge base, one to the PR's head and one to the default branch's tip, and stops at the cap on either. There is one cap cause and one message, written for the default-branch side. GitHub's pull request files endpoint lists up to 3,000 files, 100 a page, and the poller already reads it for other uses, but the overlap rule does not use it.
 
 `src/` on main is identical to v0.7.0.
 
 ## Acceptance Criteria
 
 1. **A large PR that is up to date reaches a verdict**
-   **Given** an open PR with 300 or more changed files, within what GitHub lists for a pull request, whose merge base has fewer than 300 changed files on the default branch's side
+   **Given** an open PR with 300 to 3,000 changed files, whose merge base has fewer than 300 changed files on the default branch's side
    **When** the poller reads its comparison and `merge_gate` is read
    **Then** the overlap rule reaches a verdict: no overlap passes, and overlapping files refuse with the stale-CI reason that lists them.
 2. **A PR past what GitHub can list says so**
-   **Given** an open PR with more changed files than GitHub can list for a pull request
+   **Given** an open PR with more than 3,000 changed files
    **When** `merge_gate` is read
    **Then** the refusal names the PR's own size as the cause, and does not tell the author to update the branch.
 3. **The default-branch side is unchanged**
@@ -73,11 +79,12 @@ The comparison reads two compares from the merge base, one to the PR's head and 
 
 - Comparison causes — docs/features.md, GitHub section ("the file list reached GitHub's 300-file compare limit")
 - GitHub REST — [Compare two commits](https://docs.github.com/en/rest/commits/commits#compare-two-commits) (at most 300 changed files for the whole comparison, on the first page only)
-- GitHub REST — [List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) (paged, 100 files a page, with a documented maximum)
-- Related — epic-merge-controller ticket 21, "Overlap stays unreadable when main is far past a PR's merge base" (chose to name the cap and the branch update)
+- GitHub REST — [List pull requests files](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) ("Responses include a maximum of 3000 files", 100 a page)
+- Related — _bmad-output/initiative-orchestration-control-plane/tickets/epic-merge-controller/tickets/bug-overlap-stays-unreadable-when-main-is-far-past-a-pr-s-merge.md (chose to name the cap and the branch update)
+- Related — _bmad-output/backlog/bug-overlap-unreadable-names-no-cause-when-the-comparison-is-not-read-yet-or-its-read-failed.md (backlog 52, the same rule; built first)
 
 ## Notes
 
 - Risk is medium: a large PR, such as a generated or vendored change, is blocked at the gate with advice that does not help. The workaround is a merge outside the gate.
-- Open question: which source should list a PR's own files past 300? Options are the pull request files endpoint, at one call per 100 files, or another source the builder finds. Whichever it is must cover the same net change as the compare from the merge base.
+- Open question: which source should list a PR's own files past 300? The pull request files endpoint, at one call per 100 files, is the obvious one; if another is chosen, criteria 1 and 2 take its documented limit in place of 3,000. Whichever it is must cover the same net change as the compare from the merge base.
 - Code locations, for the builder: `_file_pair` and `_net_paths` in `src/plotroom/adapters/github/pull_comparison.py`; the cause text in `COMPARISON_CAUSES` in `src/plotroom/core/github_projection.py`.
