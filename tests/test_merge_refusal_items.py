@@ -12,6 +12,7 @@ from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.core.events import format_time
 from plotroom.core.github_projection import (
     CHECKS,
+    FAILING,
     MAIN,
     MAIN_CI,
     REFUSED,
@@ -367,3 +368,27 @@ async def test_a_new_head_whose_checks_are_not_read_opens_no_item(fixture: Fixtu
     assert (await ledger.merge_gate("clerk", 7)).reasons[0].code == "checks_not_read"
     assert await refusal_rows(store, "orchestrator") == []
     assert await kinds(ledger, REPORTED) == []
+
+
+async def test_a_checks_read_that_keeps_failing_is_reported_once(fixture: Fixture) -> None:
+    store, ledger = fixture
+    await observe(ledger, overlap=False)
+    await lose_checks(ledger)  # one failed read: the plain reason opens the item
+    rows = await refusal_rows(store, "orchestrator")
+    assert reasons(rows) == ["open:checks_unreadable"]
+    assert rows[0]["context"]["reason"]["detail"] == "could not read the checks"
+
+    async def keep_failing(uow: UnitOfWork) -> None:
+        now = format_time(uow.now())
+        streak = {"since": "2026-11-22T11:00:00Z", "last_seen": now, "error": "ConnectError"}
+        resource = GitHubResource((), complete=False, attributes={FAILING: streak}, as_of=now)
+        await uow.save_github_resource(REPO, CHECKS, HEAD, resource)
+
+    await ledger.run("system", keep_failing)
+    rows = await refusal_rows(store, "orchestrator")
+    # The item shows when the read began failing, and the streak is still one report.
+    assert rows[-1]["context"]["reason"]["detail"] == (
+        "could not read the checks: the check runs read has failed since 2026-11-22T11:00:00Z"
+    )
+    assert len({row["id"] for row in rows}) == 1
+    assert await kinds(ledger, REPORTED) == ["a:checks_unreadable"]

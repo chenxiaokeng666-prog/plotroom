@@ -295,6 +295,18 @@ def _was_gap(reason: dict[str, Any]) -> bool:
     )
 
 
+def _reported_detail(reason: dict[str, Any]) -> str:
+    """The part of a reason that keys its report.
+
+    A checks read that keeps failing adds when it began failing to the same gap: the item shows
+    it, but the streak is one report, not a second one once the read has failed twice.
+    """
+    detail = reason["detail"]
+    if reason["code"] == "checks_unreadable" and detail.startswith(_UNREAD_PREFIX):
+        return detail.partition(": ")[0]
+    return detail
+
+
 async def _refusal_item(
     uow: UnitOfWork, pull: PullRequest, snapshot: GateSnapshot, verdict: GateVerdict
 ) -> None:
@@ -327,7 +339,7 @@ async def _refusal_item(
         if current.role != role:
             # The item is addressed to a role; a new owner gets a new item.
             await uow.clear_item(MERGE_REFUSAL, subject)
-    fingerprint = sha256(shown["detail"].encode()).hexdigest()
+    fingerprint = sha256(_reported_detail(shown).encode()).hexdigest()
     key = f"{pull.repository}#{pull.number}@{pull.head_sha}:{shown['code']}:{fingerprint}"
     reported = await uow.append(
         NewEvent(
