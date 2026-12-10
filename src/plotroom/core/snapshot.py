@@ -164,6 +164,8 @@ def render_snapshot(
                 "until": github.holding_until,
                 "reason": "GitHub rate-limit floor; this is the last state read",
             }
+        if github.last_webhook_poll_at is not None:
+            summary["last_webhook_poll_at"] = github.last_webhook_poll_at
         if github_error is not None:
             summary["error"] = github_error
         board["github"] = summary

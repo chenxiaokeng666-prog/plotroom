@@ -101,6 +101,88 @@ The Issues source layers that file over the trusted installation's BMad GitHub
 starter. Without a milestone filter it includes open milestones and standalone
 tickets. The daemon preserves the last mirror when a source refresh fails.
 
+### Wake polling from GitHub webhooks
+
+Polling is how Plotroom learns GitHub facts, with or without webhooks. A project that has a
+webhook signing secret also accepts GitHub's signed deliveries at `POST /webhooks/github`, and a
+delivery wakes that project's poller between intervals. The delivery only says what to read: the
+poller reads it from the GitHub API, through the same reads and the same writer as a scheduled
+cycle, so a projection never holds anything a delivery's body claimed. Without a secret the path
+answers 404 and polling runs as before.
+
+Give each project one signing secret source:
+
+- the `PLOTROOM_<PROJECT>_GITHUB_WEBHOOK_SECRET` environment variable, named as the token is, so
+  `myapp` reads `PLOTROOM_MYAPP_GITHUB_WEBHOOK_SECRET`;
+- `webhook_secret_file`, a mounted file, relative to the config file; or
+- `webhook_secret_ref`, a [secret-manager reference](secret-manager-reference.md).
+
+```toml
+[projects.myapp.github]
+repository = "owner/repository"
+poll_seconds = 300
+webhook_secret_file = "secrets/github-webhook-secret"
+# or: webhook_secret_ref = "op://Vault/Plotroom webhook/credential"
+```
+
+The daemon refuses to start when a project has two sources, or when two project IDs give the same
+environment variable name and it is set. The secret is read in the background, never while a
+delivery waits. Until it resolves (an unreadable file or reference, or an empty value), that
+project's deliveries get 401 and the read is retried, after 30 seconds and then up to every 5
+minutes; interval polling goes on. Once resolved, the secret is kept for the life of the process,
+so restart the daemon after you rotate it. Several projects may share one secret, as one GitHub App
+webhook would, or each have its own. A delivery goes only to the projects whose secret verified
+its signature and whose `repository` matches its `repository.full_name`, ignoring case.
+
+**Set up a repository webhook** in the repository's Settings, under Webhooks. Set the payload URL
+to your public address followed by `/webhooks/github`, the content type to `application/json`, and
+the secret to the project's secret. Keep SSL verification on. Choose "Let me select individual
+events" and pick the events below. A form-encoded delivery is not JSON and gets 400.
+
+**For a GitHub App**, turn on its webhook in the App's settings, with the same URL and secret, and
+subscribe to the events under "Permissions & events". The read permissions listed under
+[GitHub App credentials](#github-app-credentials) are the ones these events need. Several projects
+on one App installation can share its webhook and secret.
+
+| Event | What the poller reads |
+| --- | --- |
+| `pull_request` | That pull request by number, then its checks and detail reads (the list cursor stays) |
+| `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | That pull request's review threads |
+| `check_run`, `check_suite`, `status` | The head's checks, with its commit statuses where the gate reads them |
+| `workflow_run` | The default branch's runs and CI when the run is on it, and the head's checks |
+| `push` | The default branch's head, runs, CI and checks; a tag or other branch is ignored |
+| `issues`, `issue_comment` | The issue step: issues, comments, ask histories and the issue tree |
+| `label` | The whole repository's cycle |
+| `deployment`, `deployment_status` | That deployment, read from GitHub, and its statuses |
+
+A comment on a pull request's conversation, and a delivery whose target cannot be told (a missing
+number or SHA, or a head no pull request or the default branch has), run the whole repository's
+cycle. The `ping` GitHub sends when a webhook is created gets 200. Other verified events get 202
+and start nothing.
+
+The answers are empty. 202 means verified, and is the same whether the delivery was scheduled,
+absorbed by work already waiting, a duplicate, or for a repository no project here watches. 401
+means the signature header is missing, malformed or repeated (the body is not read), or matches no
+secret. 413 means the body is over 2 MiB. 400 means a supported event's body is not a JSON object.
+404 means no project has a secret, and 405 a method other than POST.
+
+Woken polls are bounded per project. Deliveries for the same target within one second of the first
+make one poll. A project starts at most 6 woken polls and spends at most 30 GitHub requests on them
+in any minute, keeps at most 64 targets waiting, and remembers up to 4,096 delivery IDs for 24
+hours, so a redelivery does not poll again. Every woken request stays above the
+[rate floor](running.md#keep-githubs-rate-limit-for-your-other-tools) and honors a cooldown; the
+reserve that keeps a merge verdict fresh is the scheduled poll's alone. The scheduled poll keeps its
+own deadline: a woken poll stops at its next request once the interval is up, and what it was
+reading is left for that poll. Woken polls start after the process's first full pass. Hints are
+kept in memory only, so after a restart, or when a hint is dropped, the next interval covers it.
+
+Each delivery logs one line with the event (or `other` for one Plotroom does not handle), the
+delivery ID when it is a UUID, the outcome, and running counts of deliveries received, signatures
+verified, requests rejected, woken polls started, and hints absorbed by work already waiting. The
+body, signature and secret are never logged. `snapshot().github.last_webhook_poll_at` is when this
+process last started a woken poll; it is absent until the first. `/readyz` does not change. How to
+expose the path is under [receive GitHub webhooks](running.md#receive-github-webhooks).
+
 ## Local merge readiness
 
 The orchestrator and clerk can call `merge_gate(pr)` for an advisory verdict

@@ -179,6 +179,8 @@ class GitHubReadClient:
         }
         if etag is not None:
             headers["If-None-Match"] = etag
+        if self.budget is not None:
+            self.budget.admit()
         async with client.stream(
             "GET" if query is None else "POST",
             url,

@@ -23,6 +23,7 @@ from plotroom.adapters.github import (
     GitHubUnavailable,
     parse_pull,
     repository_client,
+    wake,
 )
 from plotroom.adapters.github.budget import hold_until, merge_verdict_live
 from plotroom.adapters.github.ci import (
@@ -34,7 +35,7 @@ from plotroom.adapters.github.ci import (
     fetch_main_ci,
 )
 from plotroom.adapters.github.commit_statuses import fetch_commit_statuses
-from plotroom.adapters.github.deployments import poll_deployments
+from plotroom.adapters.github.deployments import poll_deployment, poll_deployments
 from plotroom.adapters.github.head_merge import only_merges_default_branch
 from plotroom.adapters.github.issue_details import (
     IssueRelationshipReadError,
@@ -61,6 +62,7 @@ from plotroom.adapters.github.read import (
     obj,
     string,
 )
+from plotroom.adapters.github.wake import ForcedReadStopped, WakeTarget
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
@@ -445,6 +447,22 @@ async def _pull_revision_current(uow: UnitOfWork, pull: PullRequest) -> bool:
     ) == (pull.head_sha, pull.version, pull.updated_at, pull.state, pull.complete)
 
 
+def _main_history(
+    main: GitHubResource | None, main_ci: GitHubResource | None
+) -> tuple[GitHubRecord, ...]:
+    """The default branch's runs from both reads, newest first, each attempt once."""
+    return tuple(
+        sorted(
+            {
+                run.key: run
+                for run in (*main_runs(main), *main_runs(main_ci, limit=MAIN_CI_WINDOW))
+            }.values(),
+            key=lambda run: (run.details["created_at"], run.fields["id"], run.fields["attempt"]),
+            reverse=True,
+        )
+    )
+
+
 class GitHubDetailPoller:
     def __init__(
         self,
@@ -483,6 +501,8 @@ class GitHubDetailPoller:
         self._open_pull_reads: dict[
             tuple[int, str, bool], tuple[float, asyncio.Task[ObservedPull | None]]
         ] = {}
+        # The heads a woken batch has read, and whether with their statuses: read each once.
+        self._batch_heads: dict[str, bool] | None = None
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -722,10 +742,15 @@ class GitHubDetailPoller:
         await self.ledger.run(
             "system", lambda uow: uow.save_fetch_retry(repository, DETAILS, next_retry)
         )
+        if self.api.budget is not None:
+            self.api.budget.note_cooldown(datetime.fromisoformat(next_retry.until))
 
-    async def poll(self, client: httpx.AsyncClient) -> None:
+    async def poll(self, client: httpx.AsyncClient, *, forced: bool = False) -> None:
+        """One pass over every resource. A ``forced`` pass (woken by a webhook) leaves the
+        scheduled pass's rotations alone: the JUnit offset, the held merged PRs, the sweep of
+        unread heads and the forgetting of refusals."""
         repository = self.api.repository
-        if await self.cooling_down(essential=True):
+        if await self.cooling_down(essential=not forced):
             return
         budget = self.api.budget
         held = await hold_until(self.ledger, repository, self.clock.now(), budget) is not None or (
@@ -744,22 +769,36 @@ class GitHubDetailPoller:
         try:
             token = await self.credential.token()
             self._refused_this_pass = set()
+            # ``forced`` is passed only when set, so the scheduled call keeps its plain shape.
             if live is None and not held:
-                await self._poll_resources(client, token)
-                # Forget a refusal only once a whole pass finishes without it.
-                self._refused &= self._refused_this_pass
+                if forced:
+                    await self._poll_resources(client, token, forced=True)
+                else:
+                    await self._poll_resources(client, token)
+                if not forced:
+                    # Forget a refusal only once a whole scheduled pass finishes without it.
+                    self._refused &= self._refused_this_pass
             else:
                 # A reduced pass skips reads, and the refusals they would have repeated stay known.
-                await self._poll_resources(client, token, live=live, gate_only=held)
+                if forced:
+                    await self._poll_resources(
+                        client, token, live=live, gate_only=held, forced=True
+                    )
+                else:
+                    await self._poll_resources(client, token, live=live, gate_only=held)
             # The pass moved the count: the optional phases go by the balance it left.
             optional = optional and (budget is None or budget.optional_ok())
-            if optional:
+            # A forced pass leaves the optional history reads (merge records, kept job logs) to the
+            # scheduled one: a stop there would spend a read attempt and read nothing.
+            if optional and not forced:
                 await self._backfill_merge_shas(client, token)
             if not held:
                 # Both log passes share a fraction of the evidence window.
                 deadline = monotonic() + self.ledger.merge_gate_policy.max_age.total_seconds() / 4
-                await self._report_red_main(client, token, deadline, read_logs=optional)
-                if optional:
+                await self._report_red_main(
+                    client, token, deadline, read_logs=optional and not forced
+                )
+                if optional and not forced:
                     await self._keep_owned_pull_logs(client, token, deadline)
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
@@ -931,9 +970,11 @@ class GitHubDetailPoller:
         *,
         live: frozenset[str] | None = None,
         gate_only: bool = False,
+        forced: bool = False,
     ) -> None:
         """Refresh the resources. ``live`` limits Kodus reads (and, with ``gate_only``, every
-        pull request read) to the pull requests with an open merge verdict."""
+        pull request read) to the pull requests with an open merge verdict. A ``forced`` pass
+        keeps the JUnit offset and skips the held and unread-head passes."""
         api = self.api
         wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
         tip_clock = self.clock if wait_for_tip else None
@@ -987,24 +1028,7 @@ class GitHubDetailPoller:
             await self._poll_comments(client, token, numbers)
             await self._poll_ask_histories(client, token, issues)
         targets: dict[str, list[PullRequest]] = {}
-        history = (
-            ()
-            if gate_only
-            else tuple(
-                sorted(
-                    {
-                        run.key: run
-                        for run in (*main_runs(main), *main_runs(main_ci, limit=MAIN_CI_WINDOW))
-                    }.values(),
-                    key=lambda run: (
-                        run.details["created_at"],
-                        run.fields["id"],
-                        run.fields["attempt"],
-                    ),
-                    reverse=True,
-                )
-            )
-        )
+        history = () if gate_only else _main_history(main, main_ci)
         if main is not None:
             targets[main.attributes["head_sha"]] = []
             verdict = main_verdict(main)
@@ -1023,19 +1047,7 @@ class GitHubDetailPoller:
         for pull in pulls:
             targets.setdefault(pull.head_sha, []).append(pull)
         checks: dict[str, GitHubResource] = {}
-        minimum_checks = self.ledger.merge_gate_policy.min_checks
-        status_heads = (
-            {pull.head_sha for pull in pulls if pull.state == "open"}
-            if minimum_checks is not None and minimum_checks > 0
-            else set[str]()
-        )
-        policy = self.ledger.merge_gate_policy
-        if (minimum_checks is not None and minimum_checks > 0) or policy.required_checks:
-            # A merge waiting to be judged is judged by its commit statuses too.
-            waiting = pending_numbers(
-                await self.ledger.fetch_cursor(api.repository, PENDING_REVIEWS)
-            )
-            status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
+        status_heads = await self._status_heads(pulls)
         recoveries = main_recovery_check_ids(history)
         # The heads this poll read for an open PR, or failed to: a read with a lookup turn for it.
         read: dict[str, GitHubResource | None] = {}
@@ -1082,7 +1094,11 @@ class GitHubDetailPoller:
             recorded.update(pull.number for pull in candidates)
             if result is not None:
                 checks[sha] = result
-            if junit_budget.exhausted and junit_budget.attempts_left != attempts_before:
+            if (
+                not forced
+                and junit_budget.exhausted
+                and junit_budget.attempts_left != attempts_before
+            ):
                 self._junit_offset = index + 1
             # Finish this head's selected pulls before a later head can stop the pass.
             for pull in candidates:
@@ -1106,7 +1122,7 @@ class GitHubDetailPoller:
             )
         if stopped:
             return
-        if not junit_budget.exhausted:
+        if not junit_budget.exhausted and not forced:
             self._junit_offset = 0
         if not gate_only:
             await self._poll_main_flakes(client, token, history, checks)
@@ -1131,7 +1147,7 @@ class GitHubDetailPoller:
             if live is not None:
                 pulls = tuple(pull for pull in pulls if str(pull.number) in live)
             await self._poll_kodus_reviews(client, token, pulls)
-        if live is None:
+        if live is None and not forced:
             # Last, as the work no verdict waits for: merged PRs held for an open JUnit read, then
             # heads no PR reads again.
             await self._drain_held_merges(client, token, read, recorded, recoveries)
@@ -1148,6 +1164,23 @@ class GitHubDetailPoller:
                     if run.fields["status"] != "completed"
                 }
                 await self._sweep_unread_heads(client, token, pending | targets.keys())
+
+    async def _status_heads(self, pulls: Collection[PullRequest]) -> set[str]:
+        """The heads among ``pulls`` whose commit statuses are read with their checks."""
+        policy = self.ledger.merge_gate_policy
+        minimum_checks = policy.min_checks
+        status_heads = (
+            {pull.head_sha for pull in pulls if pull.state == "open"}
+            if minimum_checks is not None and minimum_checks > 0
+            else set[str]()
+        )
+        if (minimum_checks is not None and minimum_checks > 0) or policy.required_checks:
+            # A merge waiting to be judged is judged by its commit statuses too.
+            waiting = pending_numbers(
+                await self.ledger.fetch_cursor(self.api.repository, PENDING_REVIEWS)
+            )
+            status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
+        return status_heads
 
     async def _drain_held_merges(
         self,
@@ -1913,6 +1946,273 @@ class GitHubDetailPoller:
         elif statuses is not None:
             self._failing_logged.pop((COMMIT_STATUSES, scope), None)
         return result
+
+    # --- reads woken by a webhook delivery ----------------------------------------------------
+
+    async def forced_poll(
+        self,
+        client: httpx.AsyncClient,
+        targets: Collection[WakeTarget],
+        *,
+        list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None = None,
+        on_start: Callable[[], None] | None = None,
+    ) -> bool:
+        """Read what a batch of webhook hints names, through the ordinary fetchers and writer.
+
+        Nothing comes from a delivery: each target only selects which GitHub reads run. The
+        caller runs this inside a ``ForcedAllowance``, which stops it before any request once it
+        reaches its cap, the rate floor or the interval poll's deadline; a read cut off that way
+        writes nothing for its resource. Returns whether the poll started (not cooling down).
+        """
+        if await self.cooling_down():  # never the reserve: that is for the merge gate
+            return False
+        self.ledger.set_github_webhook_poll(format_time(self.clock.now()))
+        if on_start is not None:
+            on_start()
+        try:
+            token = await self.credential.token()
+            await self._forced_reads(client, token, targets, list_poll)
+        except ForcedReadStopped as stop:
+            log.info(
+                "GitHub webhook poll stopped early: %s; the interval poll covers the rest",
+                stop,
+                extra={"project": self.ledger.project_id},
+            )
+        except GitHubRateLimited as exc:
+            await self.record_rate_limit(exc)
+        except GitHubUnavailable:
+            pass  # the PR poller exposes credential availability in the project snapshot
+        return True
+
+    async def _forced_reads(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        targets: Collection[WakeTarget],
+        list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None,
+    ) -> None:
+        self._batch_heads = {}
+        try:
+            await self._forced_batch(client, token, targets, list_poll)
+        finally:
+            self._batch_heads = None
+
+    def _optional_reads(self) -> bool:
+        """Whether reads nothing needs right now may run (above twice the floor)."""
+        budget = self.api.budget
+        return budget is None or budget.optional_ok()
+
+    async def _forced_batch(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        targets: Collection[WakeTarget],
+        list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None,
+    ) -> None:
+        by_kind: dict[str, list[str]] = {}
+        for target in sorted(targets):
+            by_kind.setdefault(target.kind, []).append(target.key)
+        repository_wide = wake.REPOSITORY in by_kind
+        if repository_wide:
+            await self._forced_repository(client, list_poll)
+        elif wake.MAIN in by_kind:
+            await self._forced_main(client, token)
+        for key in by_kind.get(wake.PULL, ()):
+            await self._forced_pull(client, token, int(key))
+        for key in by_kind.get(wake.REVIEWS, ()):
+            if str(key) not in by_kind.get(wake.PULL, ()):
+                await self._forced_threads(client, token, int(key))
+        unknown_head = False
+        for sha in sorted({*by_kind.get(wake.CHECKS, ()), *by_kind.get(wake.STATUS, ())}):
+            if not await self._forced_checks(client, token, sha):
+                unknown_head = True
+        if wake.ISSUES in by_kind and not repository_wide:
+            await self._forced_issues(client, token)
+        for key in by_kind.get(wake.DEPLOYMENT, ()) if self._optional_reads() else ():
+            await poll_deployment(
+                self.ledger, self.api, client, token, int(key), format_time(self.clock.now())
+            )
+        if unknown_head and not repository_wide:
+            # A SHA that is neither a projected PR head nor main's: the ordinary cycle decides.
+            await self._forced_repository(client, list_poll)
+
+    async def _forced_repository(
+        self,
+        client: httpx.AsyncClient,
+        list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None,
+    ) -> None:
+        if list_poll is not None:
+            await list_poll(client)
+        await self.poll(client, forced=True)
+
+    async def _forced_main(self, client: httpx.AsyncClient, token: str) -> None:
+        """The default branch's head and runs, its CI workflow, and the head's checks."""
+        api = self.api
+        wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
+        tip_clock = self.clock if wait_for_tip else None
+        previous_ci = (
+            await self.ledger.github_resource(api.repository, MAIN_CI) if wait_for_tip else None
+        )
+        main = await self._refresh(
+            MAIN,
+            "",
+            lambda previous: fetch_main(
+                api,
+                client,
+                token,
+                self.image_jobs,
+                previous,
+                tip_clock=tip_clock,
+                previous_ci=previous_ci,
+            ),
+        )
+        if (workflow := self.ci_workflow) is not None:
+            ci_branch = main
+            if ci_branch is None and wait_for_tip:
+                ci_branch = await self.ledger.github_resource(api.repository, MAIN)
+            await self._refresh(
+                MAIN_CI,
+                "",
+                lambda previous: fetch_main_ci(
+                    api, client, token, workflow, previous, ci_branch, tip_clock=tip_clock
+                ),
+            )
+        if main is not None:
+            await self._forced_checks(client, token, main.attributes["head_sha"])
+
+    async def _forced_pull(self, client: httpx.AsyncClient, token: str, number: int) -> None:
+        """Read one PR by number and project it without moving the list cursor, then read its
+        head's checks and its detail resources as a scheduled pass would."""
+        api = self.api
+        try:
+            observed = parse_pull(await api.get(client, token, f"/pulls/{number}"))
+        except GitHubRateLimited:
+            raise
+        except _READ_ERRORS as exc:
+            cause = _cause(exc)
+            log.warning(
+                "GitHub pull request read failed: %s",
+                _described(cause),
+                extra={"project": self.ledger.project_id, "pr": number, **cause},
+            )
+            return
+        if observed.number != number or not valid_git_sha(observed.head_sha):
+            return
+        await self.ledger.commit_github_pull_read(
+            api.repository, observed, format_time(self.clock.now())
+        )
+        pull = await self.ledger.pull_request(api.repository, number)
+        if pull is None:
+            return
+        status_heads = await self._status_heads((pull,))
+        needs_statuses = pull.state == "open" and pull.head_sha in status_heads
+        checks = await self._read_head_checks(
+            client, token, pull.head_sha, (pull,), statuses=needs_statuses
+        )
+        main = await self.ledger.github_resource(api.repository, MAIN)
+        await self._poll_pull_details(
+            client, token, pull, main, checks, needs_statuses=needs_statuses
+        )
+        if self.ledger.merge_gate_policy.kodus_review is not None and (
+            self._optional_reads() or str(number) in await merge_verdict_live(self.ledger)
+        ):
+            await self._poll_kodus_reviews(client, token, (pull,))
+
+    async def _forced_threads(self, client: httpx.AsyncClient, token: str, number: int) -> None:
+        """A projected PR's review threads, against its recorded head; else read the PR."""
+        api = self.api
+        pull = await self.ledger.pull_request(api.repository, number)
+        if pull is None:
+            await self._forced_pull(client, token, number)
+            return
+        await self._refresh(
+            THREADS,
+            str(number),
+            lambda _: fetch_threads(api, client, token, pull),
+            pulls=(number,),
+            pull=pull,
+        )
+
+    async def _forced_checks(self, client: httpx.AsyncClient, token: str, sha: str) -> bool:
+        """A projected head's checks, with its commit statuses where the scheduled pass reads
+        them. False when the SHA heads no projected PR and is not main's head."""
+        repository = self.api.repository
+        pulls = await self.ledger.run("system", lambda uow: uow.pulls_at_heads(repository, (sha,)))
+        main = await self.ledger.github_resource(repository, MAIN)
+        if not pulls and (main is None or main.attributes.get("head_sha") != sha):
+            return False
+        await self._read_head_checks(
+            client, token, sha, pulls, statuses=sha in await self._status_heads(pulls)
+        )
+        return True
+
+    async def _read_head_checks(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        sha: str,
+        pulls: Collection[PullRequest],
+        *,
+        statuses: bool,
+    ) -> GitHubResource | None:
+        api = self.api
+        repository = api.repository
+        heads = self._batch_heads
+        if heads is not None and sha in heads and (heads[sha] or not statuses):
+            return await self.ledger.github_resource(repository, CHECKS, sha)  # read this batch
+        if heads is not None:
+            heads[sha] = heads.get(sha, False) or statuses
+        main = await self.ledger.github_resource(repository, MAIN)
+        main_ci = (
+            await self.ledger.github_resource(repository, MAIN_CI)
+            if self.ci_workflow is not None
+            else None
+        )
+        recoveries = main_recovery_check_ids(_main_history(main, main_ci))
+        return await self._refresh(
+            CHECKS,
+            sha,
+            lambda previous: fetch_checks(
+                api,
+                client,
+                token,
+                sha,
+                previous,
+                recovery_check_ids=recoveries.get(sha, ()),
+                junit_budget=JUnitBudget(),
+                kodus_review=self.ledger.merge_gate_policy.kodus_review,
+                junit_cache=self._junit_cache,
+                now=self.clock.now(),
+            ),
+            pulls=tuple(pull.number for pull in pulls),
+            read_statuses=partial(fetch_commit_statuses, api, client, token, sha)
+            if statuses
+            else None,
+        )
+
+    async def _forced_issues(self, client: httpx.AsyncClient, token: str) -> None:
+        """The issue step: issues, their comments, ask histories and the issue tree."""
+        api = self.api
+        issues = await self._refresh(
+            ISSUES, "", lambda previous: fetch_issues(api, client, token, previous)
+        )
+        if issues is not None:
+            numbers = frozenset(
+                row.fields["number"]
+                for row in issues.records
+                if row.kind in ("issue_opened", "issue_closed")
+            )
+            await self._poll_comments(client, token, numbers)
+            await self._poll_ask_histories(client, token, issues)
+        if self.include_issue_tree or await self.ledger.goals_use_blockers():
+            if issues is not None:
+                await self._refresh(
+                    ISSUE_TREE,
+                    "",
+                    lambda previous: fetch_issue_tree(api, client, token, issues, previous),
+                )
+            else:
+                await self._mark_incomplete(ISSUE_TREE, "")
 
     async def issue_tree(self) -> tuple[dict[str, Any], ...]:
         snapshot = await self.ledger.github_resource(self.api.repository, ISSUE_TREE)

@@ -39,6 +39,7 @@ from plotroom.core.github import (
     ObservedPull,
     PullBackfill,
     PullRequest,
+    ReadInterrupted,
     apply_pull_page,
     apply_pull_poll,
     apply_pull_read,
@@ -173,6 +174,7 @@ class Ledger:
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self._github_error_revision = 0
         self._github_hold_until: str | None = None
+        self._github_webhook_poll_at: str | None = None
         # True from a first walk's first deferred page until the pull request list cursor exists
         # (the final page saved it). A provider error, a rate limit or a cancel leaves it set: the
         # board is still half projected, so no transaction reconciles it until a walk ends.
@@ -346,15 +348,35 @@ class Ledger:
         baseline: FetchCursor | None,
         pulls: tuple[ObservedPull, ...],
         as_of: str,
+        *,
+        keep_generation: bool = False,
     ) -> bool:
+        async def apply(uow: UnitOfWork, merges: frozenset[HeadMove]) -> bool:
+            if keep_generation:
+                return await apply_pull_poll(
+                    uow, repository, baseline, pulls, as_of, merges=merges, keep_generation=True
+                )
+            return await apply_pull_poll(uow, repository, baseline, pulls, as_of, merges=merges)
+
         return await self._commit_pull_observation(
-            lambda uow, merges: apply_pull_poll(
-                uow, repository, baseline, pulls, as_of, merges=merges
-            ),
+            apply,
             repository,
             pulls,
             as_of,
             saves_cursor=True,
+        )
+
+    async def commit_github_pull_read(
+        self, repository: str, pull: ObservedPull, as_of: str
+    ) -> bool:
+        """Project one pull request read by number, leaving the list walk's cursors alone."""
+
+        async def apply(uow: UnitOfWork, merges: frozenset[HeadMove]) -> bool:
+            await apply_pull_read(uow, repository, pull, as_of, merges=merges)
+            return True
+
+        return await self._commit_pull_observation(
+            apply, repository, (pull,), as_of, saves_cursor=False
         )
 
     async def commit_github_pull_page(
@@ -438,9 +460,13 @@ class Ledger:
             return await moved_checklist_heads(uow, repository, pulls, superseded=superseded)
 
         async def confirm(move: HeadMove) -> HeadMove | None:
-            with suppress(Exception):  # unreadable, so it counts as any other change
+            try:
                 if await read(move.before, move.after):
                     return move
+            except ReadInterrupted:
+                raise  # a stopped read commits nothing: the stop reaches its caller
+            except Exception:  # unreadable, so it counts as any other change
+                return None
             return None
 
         moves = await self._writer.enqueue(find, notify=False)
@@ -1035,8 +1061,13 @@ class Ledger:
         """Say the poller is held under its rate-limit floor until ``until``, or no longer."""
         self._github_hold_until = until
 
+    def set_github_webhook_poll(self, at: str) -> None:
+        """Say a poll woken by a webhook delivery started at ``at`` (kept for this process)."""
+        self._github_webhook_poll_at = at
+
     def _aged(self, github: GitHubSummary | None) -> GitHubSummary | None:
-        """Mark the summary with how old its reading is, and with a rate-limit hold."""
+        """Mark the summary with how old its reading is, a rate-limit hold and the last
+        webhook-woken poll."""
         if github is None:
             return github
         age = None
@@ -1047,7 +1078,12 @@ class Ledger:
         holding = self._github_hold_until
         if holding is not None and holding <= format_time(self._clock.now()):
             holding = None
-        return replace(github, age_seconds=age, holding_until=holding)
+        return replace(
+            github,
+            age_seconds=age,
+            holding_until=holding,
+            last_webhook_poll_at=self._github_webhook_poll_at,
+        )
 
     def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:
         """Keep only refusals the poller re-observed recently; each entry's as_of is dropped."""

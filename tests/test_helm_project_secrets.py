@@ -195,3 +195,97 @@ def test_malformed_or_unscoped_credentials_fail_render(
     assert result.returncode != 0
     assert RAW not in result.stdout
     assert RAW not in result.stderr
+
+
+WEBHOOK_REF = {"secretName": "fixture-webhook", "key": "mounted-webhook"}
+
+
+def test_the_webhook_receiver_is_off_by_default(tmp_path: Path) -> None:
+    rendered = resources(render(tmp_path, {}))
+    assert "Ingress" not in rendered
+    assert "webhook_secret_file" not in rendered["ConfigMap"]["data"]["plotroom.toml"]
+
+
+def test_an_opted_in_project_mounts_its_webhook_secret_from_an_existing_secret(
+    tmp_path: Path,
+) -> None:
+    rendered = resources(
+        render(
+            tmp_path,
+            secrets(
+                {
+                    "pat": {
+                        "github": {
+                            "repository": "owner/pat",
+                            "pat": PAT_REF,
+                            "webhookSecret": WEBHOOK_REF,
+                        }
+                    }
+                }
+            ),
+        )
+    )
+    base = "/var/run/plotroom-secrets/pat"
+    assert config(rendered["ConfigMap"])["projects"]["pat"]["github"] == {
+        "repository": "owner/pat",
+        "webhook_secret_file": f"{base}/github-webhook-secret",
+        "token_file": f"{base}/github-token",
+    }
+    for value in WEBHOOK_REF.values():
+        assert value not in rendered["ConfigMap"]["data"]["plotroom.toml"]
+    server = pod(rendered["Deployment"])
+    projected = next(v["projected"] for v in server["volumes"] if "projected" in v)
+    assert {
+        "secret": {
+            "name": WEBHOOK_REF["secretName"],
+            "optional": False,
+            "items": [{"key": WEBHOOK_REF["key"], "path": "github-webhook-secret"}],
+        }
+    } in projected["sources"]
+    assert "Ingress" not in rendered  # the secret alone exposes nothing outside the cluster
+
+
+def test_the_optional_ingress_exposes_only_the_exact_webhook_path(tmp_path: Path) -> None:
+    values = {
+        "allowedHosts": ["hooks.example.org"],
+        "webhookIngress": {
+            "enabled": True,
+            "host": "hooks.example.org",
+            "className": "fixture-class",
+            "tlsSecretName": "hooks-tls",
+        },
+    }
+    rendered = resources(render(tmp_path, values))
+    ingress = rendered["Ingress"]
+    assert ingress["spec"]["ingressClassName"] == "fixture-class"
+    assert ingress["spec"]["tls"] == [{"hosts": ["hooks.example.org"], "secretName": "hooks-tls"}]
+    assert ingress["spec"]["rules"] == [
+        {
+            "host": "hooks.example.org",
+            "http": {
+                "paths": [
+                    {
+                        "path": "/webhooks/github",
+                        "pathType": "Exact",
+                        "backend": {"service": {"name": "fixture", "port": {"name": "http"}}},
+                    }
+                ]
+            },
+        }
+    ]
+    assert "hooks.example.org" in config(rendered["ConfigMap"])["allowed_hosts"]
+
+
+@pytest.mark.parametrize(
+    "ingress",
+    [
+        {"enabled": True},
+        {"enabled": True, "host": "hooks.example.org"},  # not in allowedHosts
+        {"enabled": True, "host": "hooks.example.org", "path": "/"},
+    ],
+    ids=["no-host", "host-not-allowed", "unknown-setting"],
+)
+def test_a_webhook_ingress_that_would_skip_the_host_check_fails_render(
+    tmp_path: Path, ingress: dict[str, Any]
+) -> None:
+    assert render(tmp_path, {"webhookIngress": ingress}).returncode != 0

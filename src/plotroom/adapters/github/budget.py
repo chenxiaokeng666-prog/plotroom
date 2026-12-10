@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 import httpx
 
@@ -29,6 +30,15 @@ OPTIONAL_MARGIN = 2  # optional reads stop at this many floors; whole cycles sto
 CYCLE = "cycle"  # the scheduled poll; anything else is a caller asking for a read
 _caller: ContextVar[str] = ContextVar("github_rate_caller", default=CYCLE)
 RESERVE_DIVISOR = 4  # a hold's gate-only passes stop at this fraction of the floor
+
+
+class Admission(Protocol):
+    """What forced (webhook-woken) work may still spend; raises to stop it before a request."""
+
+    def admit(self) -> None: ...
+
+
+_admission: ContextVar[Admission | None] = ContextVar("github_forced_admission", default=None)
 
 
 @dataclass(frozen=True)
@@ -57,6 +67,7 @@ class RateBudget:
         self.remaining: int | None = None
         self.reset: datetime | None = None
         self.by_caller: dict[str, int] = {}  # requests since the last ``take_spend``
+        self.cooling_until: datetime | None = None  # the latest cooldown a reader recorded
 
     def observe(self, response: httpx.Response) -> None:
         """Count one request and note the core bucket's headers (GraphQL has its own bucket)."""
@@ -85,6 +96,29 @@ class RateBudget:
             yield
         finally:
             _caller.reset(token)
+
+    @contextmanager
+    def admitting(self, admission: Admission) -> Generator[None]:
+        """Make every request inside ask ``admission`` first (``admit``)."""
+        token = _admission.set(admission)
+        try:
+            yield
+        finally:
+            _admission.reset(token)
+
+    def admit(self) -> None:
+        """Called before every request: forced work stops here, before it spends anything."""
+        admission = _admission.get()
+        if admission is not None:
+            admission.admit()
+
+    def note_cooldown(self, until: datetime) -> None:
+        """A reader recorded a cooldown until ``until``: forced work stops while it runs."""
+        if self.cooling_until is None or until > self.cooling_until:
+            self.cooling_until = until
+
+    def cooling(self) -> bool:
+        return self.cooling_until is not None and self._clock.now() < self.cooling_until
 
     def take_spend(self) -> dict[str, int]:
         spent, self.by_caller = self.by_caller, {}

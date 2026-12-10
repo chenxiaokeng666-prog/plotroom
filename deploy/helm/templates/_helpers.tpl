@@ -76,6 +76,9 @@ capabilities:
       {{- with .app }}
       {{- include "plotroom.secretProjection" (dict "reference" . "file" "github-app.pem") | nindent 6 }}
       {{- end }}
+      {{- with .webhookSecret }}
+      {{- include "plotroom.secretProjection" (dict "reference" . "file" "github-webhook-secret") | nindent 6 }}
+      {{- end }}
       {{- end }}
       {{- with $settings.embedder }}
       {{- include "plotroom.secretProjection" (dict "reference" . "file" "embedder-key") | nindent 6 }}

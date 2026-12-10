@@ -371,6 +371,35 @@ depends on it until a read succeeds.
   it and is reported as a [refusal](features.md#local-github-reads). A rate limit leaves it as it
   was.
 
+## Receive GitHub webhooks
+
+A signed GitHub delivery can wake a project's poller between intervals; the setup and what each
+event reads are under [wake polling from GitHub webhooks](features.md#wake-polling-from-github-webhooks).
+Interval polling keeps running either way, so keep `poll_seconds` at a value you can live with if
+deliveries stop: GitHub retries nothing on its own, and a delivery that never arrives is covered
+only by the next interval.
+
+GitHub has to reach `POST /webhooks/github` over HTTPS. Plotroom serves plain HTTP and checks the
+`Host` header of every request, the webhook path included, so put one of these in front of it:
+
+- **A tunnel** to the daemon's local port, such as Cloudflare Tunnel or ngrok. It terminates TLS.
+  Route only the path `/webhooks/github` to Plotroom if the tunnel can; the tool surface and
+  `/backup` need a bearer, and a delivery's signature does not authenticate them.
+- **An ingress or reverse proxy** that terminates TLS and forwards the exact path to the daemon.
+  The Helm chart can render one (below).
+
+Either way, add the public host name to `allowed_hosts`, exactly as the proxy forwards it in
+`Host` (with no port for HTTPS on 443), or every delivery gets 421. Keep the built-in local entries:
+
+```toml
+allowed_hosts = ["localhost:*", "127.0.0.1:*", "[::1]:*", "hooks.example.org"]
+```
+
+The variable `PLOTROOM_ALLOWED_HOSTS` sets the same list. To check the route, create the webhook
+and watch for its `ping` in the log (`GitHub webhook delivery ping`); GitHub's Recent Deliveries
+page can redeliver any delivery. A redelivery within 24 hours of the first is answered 202 and
+starts no second poll.
+
 ## Run locally with Docker Compose
 
 From the checkout, choose a Compose project name for this instance. Compose
@@ -502,6 +531,39 @@ The daemon validates endpoint details such as the port when it reads the TOML.
 Use an HTTPS embedding endpoint for a mounted bearer key. The server reads the
 selected file for each embedding request. Keep private values in the Secrets
 and use public settings in the chart values and endpoint URL.
+
+#### Receive GitHub webhooks
+
+The chart leaves the webhook receiver off. To turn it on for a project, add a `webhookSecret`
+binding to its GitHub settings, naming an existing Secret and key, as for the token. The chart
+mounts it as `github-webhook-secret` and sets `webhook_secret_file`. To let GitHub reach it,
+enable the optional ingress, which routes only the exact path `/webhooks/github` to the server.
+Its host must also be in `allowedHosts`, or the render fails, so the server's host check still
+accepts it. TLS terminates at the ingress (`tlsSecretName`, or your ingress controller's
+default), or at a tunnel or proxy in front of it.
+
+```yaml
+projects: [pat-project]
+allowedHosts: [hooks.example.org]
+projectSecrets:
+  pat-project:
+    github:
+      repository: owner/another-repository
+      pat:
+        secretName: pat-credentials
+        key: token
+      webhookSecret:
+        secretName: webhook-credentials
+        key: secret
+webhookIngress:
+  enabled: true
+  host: hooks.example.org
+  className: nginx
+  tlsSecretName: hooks-example-tls
+```
+
+Interval polling goes on as before. Leave `webhookIngress` off to reach the Service another way,
+such as a tunnel running in the cluster.
 
 ### Verify scheduled backups locally
 

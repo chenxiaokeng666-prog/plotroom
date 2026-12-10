@@ -1,0 +1,45 @@
+{{- with .Values.webhookIngress }}
+{{- if .enabled }}
+{{- $host := required "webhookIngress.host is required when the webhook ingress is enabled" .host }}
+{{- $listed := false }}
+{{- range $.Values.allowedHosts }}
+  {{- if eq (toString .) $host }}{{ $listed = true }}{{ end }}
+{{- end }}
+{{- if not $listed }}
+  {{- fail "webhookIngress.host must also be listed in allowedHosts, so the server's host check accepts it" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}-webhook
+  labels:
+    {{- include "plotroom.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: webhook
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ . | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          # Only the exact webhook path; the tool surface and backups stay off this ingress.
+          - path: /webhooks/github
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $.Release.Name }}
+                port:
+                  name: http
+{{- end }}
+{{- end }}

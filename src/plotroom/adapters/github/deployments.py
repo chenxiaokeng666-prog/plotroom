@@ -146,6 +146,41 @@ async def poll_deployments(
         )
 
 
+async def poll_deployment(
+    ledger: Ledger,
+    api: GitHubReadClient,
+    client: httpx.AsyncClient,
+    token: str,
+    identifier: int,
+    as_of: str,
+) -> None:
+    """Refresh one deployment named by a webhook: read it from GitHub, then its statuses.
+
+    The deployment row comes from ``/deployments/{id}``, never from the delivery. The poll's
+    sweep keeps its own progress; this read leaves it alone.
+    """
+    extra = {"project": ledger.project_id}
+    rejects = _Rejects()
+    try:
+        row = obj(await api.get(client, token, f"/deployments/{number(identifier)}"))
+        if number(row["id"]) != identifier:
+            raise ValueError("GitHub returned a different deployment")
+        validate_report_sha(string(row["sha"]))
+    except GitHubRateLimited:
+        raise
+    except _READ_ERRORS:
+        log.warning("GitHub deployment refresh failed", extra=extra)
+        return
+    try:
+        await _poll_statuses(ledger, api, client, token, row, identifier, as_of, rejects)
+    except GitHubRateLimited:
+        raise
+    except _READ_ERRORS:
+        log.warning("GitHub deployment status refresh failed", extra=extra)
+    finally:
+        rejects.report(extra)
+
+
 async def _poll_statuses(
     ledger: Ledger,
     api: GitHubReadClient,
