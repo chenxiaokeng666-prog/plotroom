@@ -54,7 +54,7 @@ The `ValueError` sites in the check-run read are:
 
 Which of these the trial's 7 were cannot be told from the log. The page race needs a head with more than 100 check runs (`filter=all` counts re-runs), and nothing shows that the trial had one. It is the one site with a reproduced trigger, not the proven cause. Invalid JSON is reported as GitHub unavailable, not `ValueError`.
 
-`src/` on main is identical to v0.7.0.
+Checked on main at cc20f84, whose `src/` was identical to v0.7.0. A later change on main (#441) touches only how the check-run read reuses annotations, which this ticket does not depend on.
 
 ## Acceptance Criteria
 

@@ -60,7 +60,7 @@ These other cases also fall through to the bare text:
 
 The paraphrased trial data cannot split the 102 between these. Each verdict's `inputs` can. A `comparison` observation older than the `pull_request` or `main` observation means "not read yet". A `comparison` observation as new as the poll, on a PR with no `moved` or `files_cap` cause, means a failed or refused read.
 
-`src/` on main is identical to v0.7.0.
+Checked on main at cc20f84, whose `src/` was identical to v0.7.0. A later change on main (#441) touches only how the check-run read reuses annotations, which this ticket does not depend on.
 
 ## Acceptance Criteria
 

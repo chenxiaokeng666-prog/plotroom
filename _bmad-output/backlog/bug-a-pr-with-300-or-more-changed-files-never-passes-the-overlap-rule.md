@@ -44,7 +44,7 @@ A scratch probe of the comparison read on main gave the first half of this resul
 
 The comparison reads two compares from the merge base, one to the PR's head and one to the default branch's tip, and stops at the cap on either. There is one cap cause and one message, written for the default-branch side. GitHub's pull request files endpoint lists up to 3,000 files, 100 a page, and the poller already reads it for other uses, but the overlap rule does not use it.
 
-`src/` on main is identical to v0.7.0.
+Checked on main at cc20f84, whose `src/` was identical to v0.7.0. A later change on main (#441) touches only how the check-run read reuses annotations, which this ticket does not depend on.
 
 ## Acceptance Criteria
 

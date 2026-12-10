@@ -43,7 +43,7 @@ Saving a pull request with a new head queues it for the merge controller at once
 
 Each poll cycle runs the PR list poll and then the detail poll. The list poll records the new head, and the gate judges it then. The detail poll reads only 17 open PRs a cycle, least recently read first, and a new head gets no priority. A PR outside this cycle's 17 waits one or more cycles, and the verdict says the checks could not be read for that whole time. This is a hypothesis: the trial's poll interval and open-PR count were not in the data. It fits a median wait of about one cycle, and a held rate budget would fit the long tail. If the head were read in the same cycle, the next verdict would come seconds later, not minutes.
 
-`src/` on main is identical to v0.7.0, so main has the same behavior.
+Checked on main at cc20f84, whose `src/` was identical to v0.7.0. A later change on main (#441) touches only how the check-run read reuses annotations, which this ticket does not depend on.
 
 ## Acceptance Criteria
 

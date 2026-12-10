@@ -3,7 +3,7 @@
 Status: AWAITING APPROVAL from mgd43b.
 
 Found while investigating the merge-gate reasons that a trial of the published 0.7.0 on a private consumer
-repository recorded from 2026-12-06 to 2026-12-10, and checked against main (whose `src/` is identical to v0.7.0).
+repository recorded from 2026-12-06 to 2026-12-10, and checked against main at cc20f84 (whose `src/` was identical to v0.7.0).
 
 | Entry | Type | Title | Parent | Blocked by | Labels |
 |---|---|---|---|---|---|
