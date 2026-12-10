@@ -4,7 +4,7 @@ remote: https://github.com/mgd43b/plotroom/issues/2
 type: epic
 title: "One inbox"
 parent: initiative-orchestration-control-plane
-covers: [R7, R9, R24, R26]
+covers: [R7, R9, R24, R26, R29]
 sources: []
 companions:
   - _bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md
@@ -37,11 +37,12 @@ Every signal the orchestrator used to collect from four channels arrives in one 
 - R10 (parent R7, R3, R8): An unhandled message from a worker, or a Claude turn report, raises a next item that `ack` closes and that wakes `plotroom watch`.
 - R11 (parent R7; spine AD-16): Each inbound event names its lane when one can be inferred: from a PR's branch, or from a switchboard sender's configured channel address.
 - R12 (parent R7; decision 2026-11-30): The GitHub credential can be named by a secret-manager reference that the daemon resolves, so the token sits in neither the environment nor a plain file.
+- R13 (parent R29; spine AD-19): A signed repository or GitHub App delivery wakes a targeted poll for its configured repository. Local replay shows the resulting API observation in the same project GitHub projection ahead of the next interval poll.
 
 ## Constraints
 
-- From the initiative: C2 (credentials stay outside records), C5 (cursors, keyed actions, at-least-once delivery), C7 (event text is data), C9 (polling, no public webhook), C12 (the switchboard is adapted, not changed).
-- From the spine: AD-2, AD-10, AD-12, AD-14, AD-16 and AD-17 bind this epic's stories.
+- From the initiative: C2 (credentials stay outside records), C5 (cursors, keyed actions, at-least-once delivery), C7 (event text is data), C9 (interval polling is sufficient), C12 (the switchboard is adapted, not changed).
+- From the spine: AD-2, AD-10, AD-12, AD-14, AD-16, AD-17 and AD-19 bind this epic's stories.
 
 ## Done when
 
@@ -54,21 +55,24 @@ Every signal the orchestrator used to collect from four channels arrives in one 
 - A GitHub deployment and a lane's deploy report each appear once as deploy events.
 - An inbound message from a worker raises an item that wakes `plotroom watch`.
 - A PR event and a switchboard message sent with no lane each land on the lane inferred from the PR's branch and the sender's channel address.
+- Local replay of signed GitHub deliveries against the published package advances a poll and projects the API result before the interval elapses. Replay with an invalid signature returns 401 and starts no poll.
 
 ## Boundaries
 
 - Out: reacting to events (triggers in epic 3, the gate in epic 4).
 - Owns the GitHub projection (PRs, checks on main including image builds, review threads, issues and comments), the switchboard reader and `plotroom bridge` (both directions), upstream acknowledgment, the roles allowed to call `ingest`, the `SessionReader` port and its spike, the default-branch tree reader, the GitHub Issues work-item reader, lane inference for inbound events, and the deploy status reader.
+- Owns signed GitHub wake-ups and the chart and operator documentation needed to enable them.
 - Out: provider usage (epic 8).
 - Hands on: the projection to epics 3, 4, 5 and 7; switchboard delivery to epic 3.
 
 ## References
 
-- parent — _bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md, Requirements R7, R9, R24, R26
+- parent — _bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md, Requirements R7, R9, R24, R26, R29
 - architecture — _bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md
 
 ## Notes
 
+- Decision: On 2026-12-10 in the coordinator chat, mgd43b approved the work with “i want to design/build it” and delegated the design with “or you design it / we need to fold it in to bmad anyways”. One inbox owns R29 because its poller already owns GitHub intake. Entry 26 extends the built poller and secret resolution without revisiting the earlier stories.
 - Waits on epic-server-and-ledger story by story, through each entry's `1.<id>` prerequisites, not as a whole.
 - Decision: 2026-11-22, refined with the owner: a fine-grained PAT locally and a GitHub App when hosted ("we use PAT for local, for hosted we can use a GH app"); the switchboard reached as an MCP client; deploy status from GitHub Deployments and lane reports; one repository per project.
 - Decision: 2026-11-22, the owner chose story-level prerequisites over a whole-epic gate on epic 1 ("Story-level only"), added work items from GitHub Issues ("Add a story", entry 16) and kept the epic whole at 18 entries ("Keep one epic").

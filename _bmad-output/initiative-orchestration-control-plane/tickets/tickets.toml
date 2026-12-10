@@ -12,7 +12,7 @@ id = 2
 slug = "epic-one-inbox"
 title = "One inbox"
 description = "GitHub (PRs, checks on main including image builds, review threads, issues and comments), the Codex switchboard (directly or through plotroom bridge), Claude session reports and deploy status arrive as typed, deduplicated events in one inbox, GitHub state is kept in one projection, the ticket tree is mirrored from the default branch, and the switchboard is acknowledged upstream once each event commits."
-covers = ["R7", "R9", "R24", "R26"]
+covers = ["R7", "R9", "R24", "R26", "R29"]
 after = [{ epic = 1, needs = "the event log, unit of work and MCP tool surface" }]
 
 [[epic]]
