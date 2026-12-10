@@ -11,7 +11,7 @@ hitl: false
 risk: low
 tracker_id: "424"
 remote: "https://github.com/mgd43b/plotroom/issues/424"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Acknowledging a kind names the items it closed, and search finds acknowledged items

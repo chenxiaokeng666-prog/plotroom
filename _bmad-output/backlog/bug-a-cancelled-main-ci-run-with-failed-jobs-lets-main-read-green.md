@@ -12,7 +12,7 @@ risk: high
 severity: P2
 tracker_id: "366"
 remote: "https://github.com/mgd43b/plotroom/issues/366"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A cancelled main CI run with failed jobs lets main read green

@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "388"
 remote: "https://github.com/mgd43b/plotroom/issues/388"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A Codex desktop thread working in a lane worktree binds to no lane

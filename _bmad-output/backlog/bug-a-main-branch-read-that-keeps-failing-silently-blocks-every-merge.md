@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "365"
 remote: "https://github.com/mgd43b/plotroom/issues/365"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A main-branch read that keeps failing silently blocks every merge

@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "423"
 remote: "https://github.com/mgd43b/plotroom/issues/423"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A merged lane's open post-merge steps remind their owner and can move to another lane

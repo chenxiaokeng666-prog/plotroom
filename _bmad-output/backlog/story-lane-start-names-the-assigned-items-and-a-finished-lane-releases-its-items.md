@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "412"
 remote: "https://github.com/mgd43b/plotroom/issues/412"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # lane_start names the assigned items, and a finished lane releases its items

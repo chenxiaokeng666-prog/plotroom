@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "411"
 remote: "https://github.com/mgd43b/plotroom/issues/411"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # lane_ready accepts a pull request on a branch that matches the lane's pattern

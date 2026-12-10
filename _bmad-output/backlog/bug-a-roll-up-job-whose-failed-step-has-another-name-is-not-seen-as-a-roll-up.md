@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "407"
 remote: "https://github.com/mgd43b/plotroom/issues/407"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A roll-up job whose failed step has another name is not seen as a roll-up

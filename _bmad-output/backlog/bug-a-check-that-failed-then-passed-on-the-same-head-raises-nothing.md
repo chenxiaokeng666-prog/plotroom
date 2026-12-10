@@ -12,7 +12,7 @@ risk: medium
 severity: P2
 tracker_id: "381"
 remote: "https://github.com/mgd43b/plotroom/issues/381"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A check that failed and then passed on the same head raises nothing

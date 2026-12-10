@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "396"
 remote: "https://github.com/mgd43b/plotroom/issues/396"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # One flaky job opens three flake candidates

@@ -12,7 +12,7 @@ risk: low
 severity: P3
 tracker_id: "425"
 remote: "https://github.com/mgd43b/plotroom/issues/425"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # A lane's waiting note survives its PR's merge
