@@ -8,7 +8,7 @@ scope: 'The plotroom server: core, ports, adapters, storage, transport, identity
 status: final
 created: '2026-11-22'
 updated: '2026-12-10'
-binds: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28]
+binds: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29]
 sources:
   - _bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md
 ---
@@ -168,7 +168,7 @@ flowchart LR
 
 - **Binds:** R29, R27, C9, AD-2, AD-8, AD-12, AD-14, AD-16
 - **Prevents:** parallel GitHub state, deliveries crossing project boundaries, and bursts exhausting the GitHub read budget.
-- **Rule:** With a webhook secret configured, the HTTP server exposes one `POST /webhooks/github` route with the normal host check and GitHub signature authentication. Without a configured secret the path returns 404. Require one well-formed `X-Hub-Signature-256` header, bound the raw body, and verify HMAC-SHA256 with constant-time comparisons against the configured keys before decoding JSON. Use project-scoped `PLOTROOM_<PROJECT>_GITHUB_WEBHOOK_SECRET` bindings or their configured mounted-file or secret-manager references. Match `repository.full_name` case-insensitively against configured repositories and schedule only projects whose signing binding verified. Verified work and ignores, including unmatched repositories, share an empty 202. A verified `ping` returns an empty 200. A missing, malformed, repeated or mismatched signature returns 401. If the stream exceeds the cap before a well-formed signature can be verified, return 413. Log bounded event and delivery identifiers and the outcome.
+- **Rule:** With a webhook secret configured, the HTTP server exposes one `POST /webhooks/github` route with the normal host check and GitHub signature authentication. Without a configured secret the path returns 404. Require one well-formed `X-Hub-Signature-256` header, bound the raw body, and verify HMAC-SHA256 with constant-time comparisons against the configured keys before decoding JSON. Use project-scoped `PLOTROOM_<PROJECT>_GITHUB_WEBHOOK_SECRET` bindings or their configured mounted-file or secret-manager references. Match `repository.full_name` case-insensitively against configured repositories and schedule only projects whose signing binding verified. Verified work and ignores, including unmatched repositories, share an empty 202. A verified `ping` returns an empty 200. A verified supported delivery with malformed JSON returns an empty 400 without entering the queue or the delivery cache. A missing, malformed, repeated or mismatched signature returns 401. If the stream exceeds the cap before a well-formed signature can be verified, return 413. Log bounded event and delivery identifiers and the outcome.
 
   A delivery supplies only a refresh target. GitHub API observations are the inputs to AD-2 and AD-14 and update the AD-16 projection through its existing single writer. Limit and coalesce background work per project and keep a bounded recent-delivery cache in memory. Serialize forced reads with scheduled reads for that project. Give a due interval poll priority and keep its deadline independent of forced work. Apply the existing budget floor and cooldown to each forced provider read, including repository-wide fallback, without using the gate reserve. Acknowledge after verification and bounded scheduling. Interval polling recovers from absent, dropped or missed hints.
 
