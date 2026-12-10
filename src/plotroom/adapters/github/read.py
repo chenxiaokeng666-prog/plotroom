@@ -25,15 +25,38 @@ MAX_PAGES = 30
 MAX_RESPONSE = 8 * 1024 * 1024
 
 
+class GitHubShapeError(ValueError):
+    """A reply that is not the shape Plotroom reads.
+
+    Raised only with a fixed message of Plotroom's own, never with reply text, so a failed read
+    may log it.
+    """
+
+
+class GitHubReplyError(GitHubUnavailable):
+    """A reply GitHub served that cannot be read as a whole, such as a broken page sequence.
+
+    Raised only with a fixed message of Plotroom's own, never with reply text, so a failed read
+    may log it.
+    """
+
+
+class GitHubPagesShifted(GitHubReplyError):
+    """A page read earlier changed before the listing finished: items moved between pages."""
+
+    def __init__(self) -> None:
+        super().__init__("GitHub pages shifted during the read")
+
+
 def obj(value: Any) -> Row:
     if not isinstance(value, dict):
-        raise ValueError("expected an object")
+        raise GitHubShapeError("expected an object")
     return cast("Row", value)
 
 
 def _array(value: Any) -> list[Any]:
     if not isinstance(value, list):
-        raise ValueError("expected a list")
+        raise GitHubShapeError("expected a list")
     return cast("list[Any]", value)
 
 
@@ -43,13 +66,13 @@ def rows(value: Any) -> list[Row]:
 
 def string(value: Any) -> str:
     if not isinstance(value, str):
-        raise ValueError("expected a string")
+        raise GitHubShapeError("expected a string")
     return value
 
 
 def number(value: Any) -> int:
     if type(value) is not int or not 0 < value <= 2**63 - 1:
-        raise ValueError("expected a positive integer")
+        raise GitHubShapeError("expected a positive integer")
     return value
 
 
@@ -92,7 +115,7 @@ def _merge_oid(value: Any) -> str | None:
         return None
     oid = string(value)
     if not valid_git_sha(oid):
-        raise ValueError("invalid merge OID")
+        raise GitHubShapeError("invalid merge OID")
     return oid
 
 
@@ -175,7 +198,7 @@ class GitHubReadClient:
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE:
-                    raise GitHubUnavailable("GitHub response exceeded the byte limit")
+                    raise GitHubReplyError("GitHub response exceeded the byte limit")
             if response.status_code == 429 or (
                 response.status_code == 403
                 and (
@@ -197,7 +220,7 @@ class GitHubReadClient:
             try:
                 return json.loads(body), response
             except ValueError:
-                raise GitHubUnavailable("GitHub returned invalid JSON") from None
+                raise GitHubReplyError("GitHub returned invalid JSON") from None
 
     async def get(
         self,
@@ -309,7 +332,7 @@ class GitHubReadClient:
         current_etag = response.headers.get("ETag")
         records = _array(obj(value)[key] if key is not None else value)
         if len(records) > 100:
-            raise GitHubUnavailable("GitHub returned an oversized page")
+            raise GitHubReplyError("GitHub returned an oversized page")
         link = response.links.get("next")
         if verify_total:
             total = obj(value).get("total_count")
@@ -317,17 +340,17 @@ class GitHubReadClient:
             if type(total) is not int or not (
                 total == covered if link is None else len(records) == 100 and total > covered
             ):
-                raise GitHubUnavailable("GitHub returned an incomplete result count")
+                raise GitHubReplyError("GitHub returned an incomplete result count")
         last = response.links.get("last") if verify_terminal else None
         last_page = None
         if last is not None:
             try:
                 last_page = int(httpx.URL(last["url"]).params["page"])
             except KeyError, ValueError, httpx.InvalidURL:
-                raise GitHubUnavailable("GitHub returned invalid pagination") from None
+                raise GitHubReplyError("GitHub returned invalid pagination") from None
             valid_last = last_page == page if link is None else last_page > page
             if not valid_last:
-                raise GitHubUnavailable("GitHub returned incomplete pagination")
+                raise GitHubReplyError("GitHub returned incomplete pagination")
         if link is None:
             # Array endpoints cannot give a total. A full page might be the
             # last one, so probe by number instead of trusting an absent Link.
@@ -337,9 +360,9 @@ class GitHubReadClient:
         try:
             next_page = int(httpx.URL(link["url"]).params["page"])
         except KeyError, ValueError, httpx.InvalidURL:
-            raise GitHubUnavailable("GitHub returned invalid pagination") from None
+            raise GitHubReplyError("GitHub returned invalid pagination") from None
         if next_page != page + 1:
-            raise GitHubUnavailable("GitHub returned invalid pagination")
+            raise GitHubReplyError("GitHub returned invalid pagination")
         return _ObservedPage(records, True, current_etag, last_page, True)
 
     async def pages(
@@ -381,15 +404,15 @@ class GitHubReadClient:
                 break
             if require_full_pages:
                 if expected_nonempty and not records:
-                    raise GitHubUnavailable("GitHub returned an empty advertised page")
+                    raise GitHubReplyError("GitHub returned an empty advertised page")
                 expected_nonempty = observed.has_next
                 if more and len(records) != 100:
-                    raise GitHubUnavailable("GitHub returned a short nonterminal page")
+                    raise GitHubReplyError("GitHub returned a short nonterminal page")
                 if observed.last_page is not None:
                     if observed.last_page > max_pages:
-                        raise GitHubUnavailable("GitHub read exceeded the page limit")
+                        raise GitHubReplyError("GitHub read exceeded the page limit")
                     if advertised_last not in (None, observed.last_page):
-                        raise GitHubUnavailable("GitHub returned conflicting last pages")
+                        raise GitHubReplyError("GitHub returned conflicting last pages")
                     advertised_last = observed.last_page
                 if advertised_last is not None and (
                     (page < advertised_last and not more)
@@ -399,7 +422,7 @@ class GitHubReadClient:
                     )
                     or (page > advertised_last and (records or more))
                 ):
-                    raise GitHubUnavailable("GitHub returned incomplete pagination")
+                    raise GitHubReplyError("GitHub returned incomplete pagination")
             if verify_boundaries and prior is not None:
                 confirmed = await read(page - 1, prior.etag)
                 if confirmed is not None and (
@@ -410,13 +433,13 @@ class GitHubReadClient:
                         != (prior.last_page, prior.has_next)
                     )
                 ):
-                    raise GitHubUnavailable("GitHub pages shifted during the read")
+                    raise GitHubPagesShifted
             for row in rows(records):
                 yield row
             if recent or not more:
                 return
             prior = observed if verify_boundaries else None
-        raise GitHubUnavailable("GitHub read exceeded the page limit")
+        raise GitHubReplyError("GitHub read exceeded the page limit")
 
     async def pull_merge_record(
         self, client: httpx.AsyncClient, token: str, pull: PullRequest
@@ -511,7 +534,7 @@ class GitHubReadClient:
                 errors = rows(document["errors"])
                 if any(error.get("type") == "RATE_LIMITED" for error in errors):
                     raise GitHubRateLimited(response.headers)
-                raise GitHubUnavailable("GitHub review thread query failed")
+                raise GitHubReplyError("GitHub review thread query failed")
             repository = obj(obj(document["data"])["repository"])
             current = obj(repository["pullRequest"])
             if cadence is not None and (
@@ -520,21 +543,21 @@ class GitHubReadClient:
                 or current["id"] != cadence.node_id
                 or string(obj(current["author"])["login"]).lower() != cadence.author_login
             ):
-                raise GitHubUnavailable("GitHub returned threads for a different pull request")
+                raise GitHubReplyError("GitHub returned threads for a different pull request")
             if string(current["headRefOid"]) != head_sha:
-                raise GitHubUnavailable("PR head moved during review thread poll")
+                raise GitHubReplyError("PR head moved during review thread poll")
             connection = obj(current["reviewThreads"])
             total = connection["totalCount"]
             if type(total) is not int or total < 0 or (expected is not None and total != expected):
-                raise GitHubUnavailable("GitHub returned an inconsistent review thread count")
+                raise GitHubReplyError("GitHub returned an inconsistent review thread count")
             expected = total
             nodes = rows(connection["nodes"])
             if len(nodes) > 100:
-                raise GitHubUnavailable("GitHub returned an oversized review thread page")
+                raise GitHubReplyError("GitHub returned an oversized review thread page")
             for row in nodes:
                 identifier = string(row["id"])
                 if not identifier or identifier in identifiers:
-                    raise GitHubUnavailable("GitHub returned an invalid review thread ID")
+                    raise GitHubReplyError("GitHub returned an invalid review thread ID")
                 identifiers.add(identifier)
                 yield row
             page = obj(connection["pageInfo"])
@@ -542,12 +565,12 @@ class GitHubReadClient:
             if more is False and len(identifiers) == expected:
                 return
             if more is not True or not nodes or len(identifiers) >= expected:
-                raise GitHubUnavailable("GitHub returned an incomplete review thread list")
+                raise GitHubReplyError("GitHub returned an incomplete review thread list")
             cursor = string(page["endCursor"])
             if not cursor or cursor in cursors:
-                raise GitHubUnavailable("GitHub returned invalid review thread pagination")
+                raise GitHubReplyError("GitHub returned invalid review thread pagination")
             cursors.add(cursor)
-        raise GitHubUnavailable("GitHub review threads exceeded the page limit")
+        raise GitHubReplyError("GitHub review threads exceeded the page limit")
 
 
 PULL_MERGE_SHA_QUERY = """

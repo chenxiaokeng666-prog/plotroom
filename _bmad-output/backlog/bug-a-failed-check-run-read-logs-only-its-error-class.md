@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "446"
+remote: "https://github.com/mgd43b/plotroom/issues/446"
+tracker_status: backlog
 ---
 
 # A failed check-run read logs only its error class, so a ValueError cannot be traced

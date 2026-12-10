@@ -30,6 +30,7 @@ from plotroom.core.github_projection import (
     GitHubResource,
     checks_for_head,
     main_failure_reason,
+    read_failure_reason,
     recorded_refusal,
     recorded_unreadable,
     refusal_reason,
@@ -340,17 +341,36 @@ def commit_status_buckets(statuses: GitHubResource) -> list[tuple[str, str]] | N
     return list(latest.values())
 
 
-def _unreadable_message(resource: str, evidence: GitHubResource | None, plain: str) -> str:
+def _unreadable_message(
+    resource: str, evidence: GitHubResource | None, plain: str, label: str | None = None
+) -> str:
+    """A recorded refusal, else the failed read with when it began failing when ``label`` names it.
+
+    One failed read is not yet a standing failure: it reads plainly, as a failing default-branch
+    read does on its first cycle.
+    """
     refused = recorded_refusal(evidence)
     if refused is not None:
         return refusal_reason(resource, refused["status"])
+    if label is not None and (since := standing_failure_since(evidence)) is not None:
+        return f"could not read {plain}: {read_failure_reason(label, since)}"
     return f"could not read {plain}"
+
+
+# A head whose checks no poll has read yet. Not a failed read: the controller opens no item for it.
+CHECKS_NOT_READ = "checks_not_read"
 
 
 def _rule_checks(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) -> GateReason | None:
     pull, checks = snapshot.pull, snapshot.checks
+    if pull is not None and checks is None:
+        return GateReason(
+            CHECKS_NOT_READ, f"the checks of head {pull.head_sha[:8]} have not been read yet"
+        )
     if pull is None or checks is None or not checks.complete:
-        return GateReason("checks_unreadable", _unreadable_message(CHECKS, checks, "the checks"))
+        return GateReason(
+            "checks_unreadable", _unreadable_message(CHECKS, checks, "the checks", "check runs")
+        )
     if not fresh(checks.as_of, now, policy.max_age):
         return GateReason("checks_stale", "check evidence is stale")
     buckets = _check_buckets(checks, pull.head_sha)
@@ -745,6 +765,69 @@ def _rule_main_tip(snapshot: GateSnapshot, policy: GatePolicy, now: datetime) ->
 STALE_CI = "stale_ci"
 
 
+# A comparison not read yet for the PR's current head and the default branch's tip. Not a failed
+# read: the controller opens no item for it.
+OVERLAP_NOT_COMPARED = "overlap_not_compared"
+_UNCOMPARED = "could not compare the PR with the default branch"
+
+
+def _overlap_unreadable(cause: str) -> GateReason:
+    return GateReason("overlap_unreadable", f"{_UNCOMPARED}: {cause}")
+
+
+def _short(value: object) -> str:
+    return value[:8] if isinstance(value, str) and value else "unknown"
+
+
+def _uncompared_reason(
+    pull: PullRequest, comparison: GitHubResource | None, branch: str, tip: str
+) -> GateReason:
+    """Why the comparison gives no verdict for this head and tip: not read yet, or why not.
+
+    A refusal or a failing streak comes first: a failed read merges into the row, which keeps the
+    head and tip of the last good read, so a read that keeps failing is never "not read yet".
+    """
+    gone = _overlap_unreadable("the PR's head repository is gone")
+
+    def not_compared(why: str) -> GateReason:
+        detail = f"head {pull.head_sha[:8]} has not been compared with {branch}'s tip {tip[:8]} yet"
+        return GateReason(OVERLAP_NOT_COMPARED, f"{detail}: {why}")
+
+    if comparison is None:
+        return gone if pull.head_repository is None else not_compared("no comparison is stored")
+    attributes = comparison.attributes
+    pinned = attributes.get("head_sha") == pull.head_sha and attributes.get("main_tip") == tip
+    if not comparison.complete:
+        if (refused := recorded_refusal(comparison)) is not None:
+            return _overlap_unreadable(refusal_reason(PULL_COMPARISON, refused["status"]))
+        if (since := standing_failure_since(comparison)) is not None:
+            return _overlap_unreadable(read_failure_reason("comparison", since))
+        cause = recorded_unreadable(comparison)
+        if cause is not None and pinned:
+            return _overlap_unreadable(COMPARISON_CAUSES[cause])
+        if pull.head_repository is None:
+            return gone
+        if cause is None:
+            return _overlap_unreadable("the last comparison read did not complete")
+    if attributes.get("head_sha") != pull.head_sha:
+        return not_compared(
+            f"the stored comparison is for head {_short(attributes.get('head_sha'))}"
+        )
+    if attributes.get("main_tip") != tip:
+        return not_compared(
+            f"the stored comparison is for tip {_short(attributes.get('main_tip'))}"
+        )
+    if (stored := attributes.get("branch")) != branch:
+        named = stored if isinstance(stored, str) and stored else "unknown"
+        return not_compared(f"the stored comparison is for branch {named}")
+    if (
+        attributes.get("pull_version") != pull.version
+        or attributes.get("pull_updated_at") != pull.updated_at
+    ):
+        return not_compared("the PR changed after its comparison was read")
+    return _overlap_unreadable("the stored comparison cannot be read")
+
+
 def _rule_overlap(
     snapshot: GateSnapshot, policy: GatePolicy, now: datetime, *, use_projected_tip: bool = False
 ) -> GateReason | None:
@@ -754,42 +837,42 @@ def _rule_overlap(
     else:
         verdict = determine_main_verdict(snapshot, policy, now)
         branch, tip = verdict.branch, verdict.head_sha
-    unreadable = GateReason(
-        "overlap_unreadable", "could not compare the PR with the default branch"
-    )
     if (since := standing_failure_since(main)) is not None:
+        return _overlap_unreadable(main_failure_reason(MAIN, since))
+    if pull is None:
+        return _overlap_unreadable("the pull request is unknown")
+    if not isinstance(branch, str) or not branch or not isinstance(tip, str) or not tip:
+        return _overlap_unreadable("the default branch's tip is unknown")
+    if main is None:
+        return GateReason(OVERLAP_NOT_COMPARED, f"{branch}'s run list has not been read yet")
+    if not main.complete:
+        return _overlap_unreadable(f"the read of {branch}'s run list did not complete")
+    if not fresh(main.as_of, now, policy.max_age):
         return GateReason(
-            "overlap_unreadable", f"{unreadable.detail}: {main_failure_reason(MAIN, since)}"
+            OVERLAP_NOT_COMPARED,
+            f"{branch}'s run list was last read at {main.as_of}, outside the evidence window",
         )
+    listed = main.attributes.get("head_sha")
+    if main.attributes.get("branch") != branch or listed != tip:
+        return GateReason(
+            OVERLAP_NOT_COMPARED,
+            f"{branch}'s run list shows tip {_short(listed)} and its CI runs show tip {tip[:8]}; "
+            "the two reads have not caught up with each other",
+        )
+    # Only a complete comparison waits on its age: a refused or failing read names its cause.
     if (
-        pull is None
-        or not isinstance(branch, str)
-        or not branch
-        or not isinstance(tip, str)
-        or not tip
-        or main is None
-        or not main.complete
-        or not fresh(main.as_of, now, policy.max_age)
-        or main.attributes.get("branch") != branch
-        or main.attributes.get("head_sha") != tip
-        or comparison is None
-        or not fresh(comparison.as_of, now, policy.max_age)
+        comparison is not None
+        and comparison.complete
+        and not fresh(comparison.as_of, now, policy.max_age)
     ):
-        return unreadable
+        return GateReason(
+            OVERLAP_NOT_COMPARED,
+            f"head {pull.head_sha[:8]} has not been compared with {branch}'s tip {tip[:8]} "
+            f"since {comparison.as_of}, outside the evidence window",
+        )
     overlap = pinned_overlap(comparison, pull, branch, tip)
     if overlap is None:
-        # Name the cause only when the comparison itself is the reason and the recorded cause
-        # belongs to this head and this tip.
-        cause = recorded_unreadable(comparison)
-        if (
-            cause is not None
-            and comparison.attributes.get("head_sha") == pull.head_sha
-            and comparison.attributes.get("main_tip") == tip
-        ):
-            return GateReason(
-                "overlap_unreadable", f"{unreadable.detail}: {COMPARISON_CAUSES[cause]}"
-            )
-        return unreadable
+        return _uncompared_reason(pull, comparison, branch, tip)
     merge_base, paths = overlap
     if not paths:
         return None

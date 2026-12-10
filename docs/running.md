@@ -350,9 +350,15 @@ depends on it until a read succeeds.
 - **The log says why.** `GitHub projection refresh failed: resource main_runs, scope -, error
   GitHubServerError, HTTP 503, endpoint /repos/owner/repository/actions/runs, failing since T`. It
   names the error class, and for an HTTP error the status and URL path (a timeout or connection
-  error has the path only, a reply that cannot be parsed neither). It never quotes the reply or the
-  query string. The first failure is logged, then one line every 10 minutes while it lasts.
-- **The stored state keeps the streak:** when it began and when the read last failed.
+  error has the path, a reply that cannot be parsed has none). Any error that is not an HTTP error
+  also names the file and line in Plotroom where it was raised, and a message of Plotroom's own when
+  it has one: `error GitHubPagesShifted (GitHub pages shifted during the read), raised at ci.py:N`
+  when a check run was created while a head's runs were being paged. It never quotes the
+  reply, the text of a parse error, or the query string. The first failure is logged, then one
+  line every 10 minutes while it lasts.
+- **The stored state keeps the streak:** when it began, when the read last failed, and the cause the
+  log names. From the second failing cycle, `merge_gate` names a failing read of the head's check
+  runs (`checks_unreadable`) or of the PR's comparison (`overlap_unreadable`) and when it began.
 - **A failing read of the default branch is on the board.** `main_runs` (the branch's workflow runs
   and tip) and `main_ci` (the runs of `ci_workflow`) are judged apart. From the second failing
   cycle, `snapshot().github.failing` lists the read with `since` and a reason (ahead of lanes and

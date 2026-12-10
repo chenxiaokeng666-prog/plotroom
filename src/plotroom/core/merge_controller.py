@@ -15,8 +15,10 @@ from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import recorded_refusal
 from plotroom.core.lane_merge_notice import notify_lane_merged
 from plotroom.core.merge_gate import (
+    CHECKS_NOT_READ,
     MAIN_CI_READ_EXPIRED,
     MAIN_TIP_UNFINISHED,
+    OVERLAP_NOT_COMPARED,
     GatePolicy,
     GateSnapshot,
     GateVerdict,
@@ -96,6 +98,8 @@ MERGE_ITEMS = (
 )
 _QUIET_REFUSALS = {"checks_pending", "checks_below_minimum", MAIN_TIP_UNFINISHED}
 _EVIDENCE_GAPS = {"checks_unreadable", "pr_unavailable"}
+# Evidence no poll has read yet for this head (or tip): a wait, never a reason to open an item.
+_NOT_READ = {CHECKS_NOT_READ, OVERLAP_NOT_COMPARED}
 _UNREAD_PREFIX = "could not read"  # The gate's wording when no provider refusal is recorded.
 
 
@@ -275,16 +279,32 @@ async def _merge_item(
 
 def _transient_gap(code: str, snapshot: GateSnapshot) -> bool:
     """A momentary evidence gap; a recorded provider refusal is an ordinary, lasting reason."""
-    return code == "pr_unavailable" or (
-        code == "checks_unreadable" and recorded_refusal(snapshot.checks) is None
+    return (
+        code in _NOT_READ
+        or code == "pr_unavailable"
+        or (code == "checks_unreadable" and recorded_refusal(snapshot.checks) is None)
     )
 
 
 def _was_gap(reason: dict[str, Any]) -> bool:
     """Whether an item's stored reason was itself a transient gap (see ``_transient_gap``)."""
-    return reason["code"] == "pr_unavailable" or (
-        reason["code"] == "checks_unreadable" and reason["detail"].startswith(_UNREAD_PREFIX)
+    return (
+        reason["code"] in _NOT_READ
+        or reason["code"] == "pr_unavailable"
+        or (reason["code"] == "checks_unreadable" and reason["detail"].startswith(_UNREAD_PREFIX))
     )
+
+
+def _reported_detail(reason: dict[str, Any]) -> str:
+    """The part of a reason that keys its report.
+
+    A checks read that keeps failing adds when it began failing to the same gap: the item shows
+    it, but the streak is one report, not a second one once the read has failed twice.
+    """
+    detail = reason["detail"]
+    if reason["code"] == "checks_unreadable" and detail.startswith(_UNREAD_PREFIX):
+        return detail.partition(": ")[0]
+    return detail
 
 
 async def _refusal_item(
@@ -307,7 +327,7 @@ async def _refusal_item(
         if current.role == role:
             return
         shown = current.context["reason"]
-    elif reason.code in _QUIET_REFUSALS or (
+    elif reason.code in _QUIET_REFUSALS | _NOT_READ or (
         snapshot.checks is None and reason.code in _EVIDENCE_GAPS
     ):
         await uow.clear_item(MERGE_REFUSAL, subject)
@@ -319,7 +339,7 @@ async def _refusal_item(
         if current.role != role:
             # The item is addressed to a role; a new owner gets a new item.
             await uow.clear_item(MERGE_REFUSAL, subject)
-    fingerprint = sha256(shown["detail"].encode()).hexdigest()
+    fingerprint = sha256(_reported_detail(shown).encode()).hexdigest()
     key = f"{pull.repository}#{pull.number}@{pull.head_sha}:{shown['code']}:{fingerprint}"
     reported = await uow.append(
         NewEvent(

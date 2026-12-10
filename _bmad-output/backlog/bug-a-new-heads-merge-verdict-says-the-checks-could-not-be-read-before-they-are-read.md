@@ -10,6 +10,9 @@ refined: false
 hitl: false
 risk: low
 severity: P3
+tracker_id: "444"
+remote: "https://github.com/mgd43b/plotroom/issues/444"
+tracker_status: backlog
 ---
 
 # A new head's merge verdict says the checks could not be read before they are read

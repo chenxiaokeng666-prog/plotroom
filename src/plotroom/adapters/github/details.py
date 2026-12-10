@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
@@ -52,7 +54,13 @@ from plotroom.adapters.github.pr_details import (
     fetch_threads,
 )
 from plotroom.adapters.github.pull_comparison import fetch_pull_comparison
-from plotroom.adapters.github.read import GitHubReadClient, obj, string
+from plotroom.adapters.github.read import (
+    GitHubReadClient,
+    GitHubReplyError,
+    GitHubShapeError,
+    obj,
+    string,
+)
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
@@ -154,26 +162,67 @@ _READ_ERRORS = (
 )
 
 
+_PACKAGE = Path(__file__).resolve().parents[2]  # the plotroom package
+
+
+def _raised_at(exc: BaseException) -> str | None:
+    """Where in Plotroom the error was raised, as ``file:line``; never what it said.
+
+    The innermost Plotroom frame, so a library or built-in parse names the line that called it.
+    A shared reply helper also names the line that called it, since many reads share it.
+    """
+    frames = [
+        frame
+        for frame in traceback.extract_tb(exc.__traceback__)
+        if Path(frame.filename).resolve().is_relative_to(_PACKAGE)
+    ]
+    if not frames:
+        return None
+    raised = frames[-1]
+    place = f"{Path(raised.filename).name}:{raised.lineno}"
+    if Path(raised.filename).name == "read.py":
+        callers = [frame for frame in frames[:-1] if frame.filename != raised.filename]
+        if callers:
+            place += f" from {Path(callers[-1].filename).name}:{callers[-1].lineno}"
+    return place
+
+
 def _cause(exc: Exception) -> dict[str, Any]:
     """What may be said of a failed read: its class and, for an HTTP read, status and URL path.
 
-    Never the exception's text, which for a transport or parse error can quote provider data.
+    Any other error also says where in Plotroom it was raised and, when it carries a fixed message
+    of Plotroom's own, that message. Never other exception text, which for a transport or parse
+    error can quote provider data.
     """
-    status = endpoint = None
+    status = endpoint = raised_at = said = None
     if isinstance(exc, GitHubHTTPError):
         status, endpoint = exc.status, exc.endpoint
-    elif isinstance(exc, httpx.RequestError):
-        with suppress(RuntimeError):  # an error raised without its request
-            endpoint = exc.request.url.path
-    return {"error": type(exc).__name__, "status": status, "endpoint": endpoint}
+    else:
+        raised_at = _raised_at(exc)
+        if isinstance(exc, httpx.RequestError):
+            with suppress(RuntimeError):  # an error raised without its request
+                endpoint = exc.request.url.path
+        elif isinstance(exc, GitHubShapeError | GitHubReplyError):
+            said = str(exc)
+    return {
+        "error": type(exc).__name__,
+        "status": status,
+        "endpoint": endpoint,
+        "raised_at": raised_at,
+        "said": said,
+    }
 
 
 def _described(cause: dict[str, Any]) -> str:
     parts = [f"error {cause['error']}"]
+    if cause.get("said") is not None:
+        parts[0] += f" ({cause['said']})"
     if cause["status"] is not None:
         parts.append(f"HTTP {cause['status']}")
     if cause["endpoint"] is not None:
         parts.append(f"endpoint {cause['endpoint']}")
+    if cause.get("raised_at") is not None:
+        parts.append(f"raised at {cause['raised_at']}")
     return ", ".join(parts)
 
 

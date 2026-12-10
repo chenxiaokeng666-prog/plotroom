@@ -52,8 +52,16 @@ COMPARISON_CAUSES = {
     ),
     "not_ahead": "GitHub did not report the compared commit as ahead of the merge base",
     "moved": "the PR or the default branch moved while the comparison was read",
+    "pull_files_cap": (
+        "the PR changes more files than GitHub's pull request file list shows (3,000), so its "
+        "own changes cannot be listed; updating the branch does not change that"
+    ),
 }
-_RESOURCE_LABELS = {CHECKS: "check runs", COMMIT_STATUSES: "commit statuses"}
+_RESOURCE_LABELS = {
+    CHECKS: "check runs",
+    COMMIT_STATUSES: "commit statuses",
+    "pull_comparison": "comparison with the default branch",
+}
 
 REPOSITORY = FieldSpec("repository", "str")
 NUMBER = FieldSpec("number", "int")
@@ -186,6 +194,14 @@ def standing_failure_since(resource: GitHubResource | None) -> str | None:
     if failing is None or failing["since"] == failing["last_seen"]:
         return None
     return failing["since"]
+
+
+def read_failure_reason(label: str, since: str) -> str:
+    """Say which read of a pull request's evidence keeps failing, and since when.
+
+    As with ``main_failure_reason``, nothing that changes from one failing cycle to the next.
+    """
+    return f"the {label} read has failed since {since}"
 
 
 # What each read of the default branch is. They fail and are reported apart.

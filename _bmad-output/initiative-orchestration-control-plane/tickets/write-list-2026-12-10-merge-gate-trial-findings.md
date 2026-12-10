@@ -1,6 +1,8 @@
 # Tracker write-list for four merge-gate trial findings
 
-Status: AWAITING APPROVAL from mgd43b.
+Status: PUBLISHED.
+
+Decision: On 2026-12-10, mgd43b approved filing and building the four drafts in the coordinator chat: "Yes, file and build".
 
 Found while investigating the merge-gate reasons that a trial of the published 0.7.0 on a private consumer
 repository recorded from 2026-12-06 to 2026-12-10, and checked against main at cc20f84 (whose `src/` was identical to v0.7.0).
@@ -20,3 +22,8 @@ without the compare endpoint's file list. Updating the branch clears it, and the
 
 On approval, create these four GitHub issues from the linked drafts and mirror their tracker IDs, URLs, and backlog status
 into the tree.
+
+Published backlog 51 as [#444](https://github.com/mgd43b/plotroom/issues/444), backlog 52 as
+[#445](https://github.com/mgd43b/plotroom/issues/445), backlog 53 as [#446](https://github.com/mgd43b/plotroom/issues/446) and
+backlog 54 as [#447](https://github.com/mgd43b/plotroom/issues/447). #445 is blocked by #444 and #447 by #445 on GitHub. Each draft
+records its issue number, URL, and backlog status.
