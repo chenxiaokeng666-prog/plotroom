@@ -470,9 +470,24 @@ async def fetch_checks(
                     and cached.details.get("annotation_count") == count
                     and not cached.details.get("junit_evidence")
                     and not prior_junit_identity
-                    and evidence in cached.details
+                    and (
+                        evidence in cached.details
+                        or (
+                            passed
+                            and has_junit_metadata
+                            and completion is not None
+                            and cached.fields == fields
+                            and "junit_prior_identity" not in cached.details
+                            and all(
+                                cached.details.get(key) == details[key] for key in JUNIT_IDENTITY
+                            )
+                            and cached.details.get("junit_state")
+                            in (*JUNIT_OPEN_STATES, "unreadable")
+                        )
+                    )
                 ):
-                    details[evidence] = cached.details[evidence]
+                    # The count proves the read completed even if JUnit hid an empty pass set.
+                    details[evidence] = cached.details.get(evidence, [])
                 else:
                     try:
                         details[evidence] = await _annotations(
