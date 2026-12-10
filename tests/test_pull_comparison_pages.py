@@ -26,7 +26,7 @@ from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy, evaluate_gate
 from plotroom.core.merge_overlap import PULL_COMPARISON
 from test_github_details import API, FIRST, MAIN_SHA, NOW, REPO, SECOND, Fixture, status
-from test_merge_gate_main import POLICY
+from test_merge_gate_main import BRANCH, POLICY
 from test_merge_gate_rule2 import CHECKED_AT
 from test_merge_gate_rule5 import SNAPSHOT
 
@@ -48,6 +48,9 @@ class Server:
         self.head = HEAD
         self.tip = TIP
         self.requests: list[str] = []
+        self.pull_commits = 1
+        # What the pull request file list serves, when it differs from the compare's change.
+        self.listed: list[str] | None = None
 
     def pages(self, left: str, right: str) -> list[int]:
         return [
@@ -62,7 +65,11 @@ class Server:
         if left == self.head and right == self.tip:
             body: dict[str, Any] = {"status": "diverged", "files": []}
         elif left == BASE and right == self.head:
-            body = {"status": "ahead", "files": [file(name) for name in self.pull_names]}
+            body = {
+                "status": "ahead",
+                "files": [file(name) for name in self.pull_names[:300]],
+                "total_commits": self.pull_commits,
+            }
         else:
             assert (left, right) == (BASE, self.tip), path
             body = {
@@ -85,6 +92,8 @@ class Server:
         )
         if path.startswith("/compare/"):
             return self.compare(request, path)
+        if path == "/pulls/7/files":
+            return self.pull_files(request)
         if path == "/pulls/7":
             return httpx.Response(
                 200,
@@ -97,10 +106,30 @@ class Server:
                         "ref": "work",
                     },
                     "base": {"ref": "main", "repo": {"full_name": REPO}},
+                    "changed_files": len(self.pull_names),
+                    "commits": self.pull_commits,
                 },
             )
         assert path == "/branches/main", path
         return httpx.Response(200, json={"commit": {"sha": self.tip}})
+
+    def pull_files(self, request: httpx.Request) -> httpx.Response:
+        """GitHub's pull request file list: 100 a page, and nothing past 3,000 files."""
+        page = int(request.url.params["page"])
+        names = (self.pull_names if self.listed is None else self.listed)[:3000]
+        served = names[(page - 1) * 100 : page * 100]
+        headers: dict[str, str] = {}
+        if page * 100 < len(names):
+            following = request.url.copy_set_param("page", page + 1)
+            headers["Link"] = f'<{following}>; rel="next"'
+        return httpx.Response(200, json=[file(name) for name in served], headers=headers)
+
+    def file_pages(self) -> list[int]:
+        return [
+            int(request.split("page=")[1])
+            for request in self.requests
+            if request.startswith("/pulls/7/files?")
+        ]
 
     def compares(self) -> int:
         return sum(request.startswith("/compare/") for request in self.requests)
@@ -206,6 +235,81 @@ async def test_a_complete_result_for_the_same_head_and_tip_is_not_reread() -> No
     assert server.requests == ["/pulls/7", "/branches/main"]
 
 
+def large_pull(count: int, main_files: int = 2) -> Server:
+    """A PR that changes ``count`` files of its own, ``main_files`` behind the main tip."""
+    server = Server(main_files=main_files)
+    server.pull_names = ["both.py", *(f"pull/{i:04d}.py" for i in range(count - 1))]
+    return server
+
+
+async def test_a_300_file_pr_two_files_behind_main_reaches_its_paths() -> None:
+    server = large_pull(300)
+    result = await read(server)
+    assert result.complete
+    assert result.attributes["pull_paths"] == sorted(server.pull_names)
+    assert result.attributes["main_paths"] == sorted(server.names)
+    assert server.file_pages() == [1, 2, 1, 3, 2]  # each later page confirms the one before
+
+
+async def test_a_3000_file_pr_is_listed_to_the_last_page() -> None:
+    server = large_pull(3000)
+    result = await read(server)
+    assert result.complete
+    assert len(result.attributes["pull_paths"]) == 3000
+    assert max(server.file_pages()) == 30
+
+
+async def test_a_pr_past_the_pull_request_file_list_is_named_and_standing() -> None:
+    server = large_pull(3001)
+    result = await read(server)
+    assert not result.complete
+    assert result.attributes["unreadable"] == "pull_files_cap"
+    assert server.file_pages() == []
+
+    server.requests.clear()
+    again = await read(server, result)
+    assert again.attributes["unreadable"] == "pull_files_cap"
+    assert server.requests == []
+
+
+async def test_a_capped_main_side_stays_files_cap_without_reading_the_pr_files() -> None:
+    server = large_pull(400, main_files=302)
+    result = await read(server)
+    assert result.attributes["unreadable"] == "files_cap"
+    assert server.file_pages() == []
+    assert server.pages(BASE, HEAD) == []
+
+
+async def test_a_pr_file_list_for_another_merge_base_is_read_again() -> None:
+    server = large_pull(400)
+    server.pull_commits = 3
+    server.listed = server.pull_names
+    original = server.compare
+
+    def fewer_commits(request: httpx.Request, path: str) -> httpx.Response:
+        response = original(request, path)
+        if path.endswith(f"{BASE}...{HEAD}"):
+            return httpx.Response(200, json={**response.json(), "total_commits": 2})
+        return response
+
+    server.compare = fewer_commits  # type: ignore[method-assign]
+    assert (await read(server)).attributes["unreadable"] == "moved"
+    assert server.file_pages() == []
+
+
+async def test_a_pr_file_list_missing_a_compared_path_is_read_again() -> None:
+    server = large_pull(400)
+    server.listed = [*server.pull_names[1:], "elsewhere.py"]
+    assert (await read(server)).attributes["unreadable"] == "moved"
+
+
+async def test_a_short_pr_file_list_is_a_failed_read() -> None:
+    server = large_pull(400)
+    server.listed = server.pull_names[:-1]
+    with pytest.raises(ValueError, match="incomplete PR file list"):
+        await read(server)
+
+
 @dataclass
 class Rig:
     server: Server
@@ -263,6 +367,8 @@ async def rig(tmp_path: Path, server: Server) -> AsyncGenerator[Rig]:
             if server.moved_head:
                 pull["head"] = {**pull["head"], "sha": NEXT}
             pull.update(body="", commits=1)
+            if len(server.pull_names) >= 300:
+                pull["changed_files"] = len(server.pull_names)
             return httpx.Response(200, json=pull)
         if path == "/pulls/4/commits":
             commits = [{"sha": FIRST, "commit": {"message": "Refs"}}]
@@ -289,6 +395,8 @@ async def rig(tmp_path: Path, server: Server) -> AsyncGenerator[Rig]:
             )
         if path.startswith("/compare/"):
             return server.handle(request)
+        if path == "/pulls/4/files" and len(server.pull_names) >= 300:
+            return server.pull_files(request)
         if path == "/branches/trunk":
             if server.broken_main:
                 return httpx.Response(200, json={})
@@ -541,9 +649,9 @@ def unreadable_snapshot(**changes: Any) -> Any:
     return replace(SNAPSHOT, comparison=comparison, **changes)
 
 
-def overlap_detail(snapshot: Any) -> str:
+def overlap_detail(snapshot: Any, code: str = "overlap_unreadable") -> str:
     verdict = evaluate_gate(snapshot, POLICY, CHECKED_AT)
-    [reason] = [r for r in verdict.reasons if r.code == "overlap_unreadable"]
+    [reason] = [r for r in verdict.reasons if r.code == code]
     return reason.detail
 
 
@@ -551,14 +659,49 @@ def test_the_gate_names_the_cause_recorded_for_this_head_and_tip() -> None:
     assert CAP_MESSAGE in overlap_detail(unreadable_snapshot())
 
 
-@pytest.mark.parametrize("pins", [{"head_sha": SECOND}, {"main_tip": "9" * 40}])
-def test_the_gate_ignores_a_cause_recorded_for_another_head_or_tip(pins: dict[str, str]) -> None:
-    detail = overlap_detail(unreadable_snapshot(pins=pins))
-    assert detail == "could not compare the PR with the default branch"
+def test_a_pr_past_the_file_list_names_its_own_size_not_the_branch_update() -> None:
+    detail = overlap_detail(unreadable_snapshot(pins={"unreadable": "pull_files_cap"}))
+    assert "3,000" in detail
+    assert CAP_MESSAGE not in detail
+    assert "updating the branch does not change that" in detail
+    assert "; update the branch" not in detail
+
+
+@pytest.mark.parametrize(
+    ("pins", "stored"),
+    [({"head_sha": SECOND}, "head 22222222"), ({"main_tip": "9" * 40}, "tip 99999999")],
+)
+def test_a_cause_recorded_for_another_head_or_tip_reads_as_not_compared_yet(
+    pins: dict[str, str], stored: str
+) -> None:
+    detail = overlap_detail(unreadable_snapshot(pins=pins), "overlap_not_compared")
+    assert detail == (
+        f"head {FIRST[:8]} has not been compared with {BRANCH}'s tip {MAIN_SHA[:8]} yet: "
+        f"the stored comparison is for {stored}"
+    )
 
 
 def test_the_gate_does_not_name_the_cause_when_main_is_the_reason() -> None:
     assert SNAPSHOT.main is not None
     stale = replace(SNAPSHOT.main, as_of=format_time(CHECKED_AT - timedelta(days=1)))
-    detail = overlap_detail(unreadable_snapshot(main=stale))
-    assert detail == "could not compare the PR with the default branch"
+    detail = overlap_detail(unreadable_snapshot(main=stale), "overlap_not_compared")
+    assert CAP_MESSAGE not in detail
+    assert detail.startswith(f"{BRANCH}'s run list was last read at ")
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+async def test_gate_judges_the_overlap_of_a_300_file_pr_two_files_behind(
+    tmp_path: Path, overlap: bool
+) -> None:
+    async with rig(tmp_path, Server(main_files=2)) as r:
+        own = [f"pull/{i:04d}.py" for i in range(299)]
+        r.server.pull_names = ["old.py", *own] if overlap else ["new.py", *own]
+        await r.poll()
+        assert (await r.comparison()).complete
+        reasons = await r.reasons()
+        assert "overlap_unreadable" not in reasons
+        assert "overlap_not_compared" not in reasons
+        if overlap:
+            assert reasons["stale_ci"].endswith("\n  old.py")
+        else:
+            assert "stale_ci" not in reasons

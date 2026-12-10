@@ -471,9 +471,11 @@ async def record(
         "pr_unavailable",
         "pr_incomplete",
         "pr_stale",
+        "checks_not_read",
         "checks_unreadable",
         "checks_stale",
         "review_threads_incomplete",
+        "overlap_not_compared",
     }
     note(
         "gate",

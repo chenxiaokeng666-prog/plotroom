@@ -50,9 +50,13 @@ once, `snapshot().github.unreadable` lists the resource with its status (refusal
 fifteen minutes after the last refused read), and `merge_gate` says the credential cannot read it.
 A read that fails some other way is covered under
 [a read that keeps failing](running.md#when-a-github-read-keeps-failing).
-A compare that cannot be read for the overlap check records why (the file list reached GitHub's
-300-file compare limit, the PR was not ahead, or head or main moved during the read); the cause appears in
-the log and in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. How failed checks
+A compare that cannot be read for the overlap check records why (the default branch's side reached
+GitHub's 300-file compare limit, the PR changes more than the 3,000 files its pull request file list
+shows, the PR was not ahead, or head or main moved during the read); the cause appears in the log and
+in `merge_gate`'s `overlap_unreadable` reason, not in `snapshot()`. A PR that itself changes 300 or
+more files is compared through that file list (two requests per 100 files, since each page after
+the first is checked against the one before it), and counts only when it
+matches the compare: the same head, the same number of commits, and every path the compare listed. How failed checks
 become flake candidates, and what `ignore_checks` does to them, is under
 [flake candidates](#flake-candidates-and-ci-policy-jobs).
 
@@ -120,6 +124,20 @@ authorized_label_logins = ["maintainer"]
 # wait_for_main_tip = true
 # main_tip_grace_seconds = 90
 ```
+
+Evidence that no poll has read yet for the PR's current head, or for the default branch's current
+tip, is a wait, not a failure, and has a code of its own:
+
+- `checks_not_read`: the head's checks have not been read yet, as right after a push, until the
+  details pass reaches the PR.
+- `overlap_not_compared`: the PR has not been compared with the default branch's tip yet: the stored
+  comparison is for an earlier head or tip, the PR changed after it was read, it is older than the
+  evidence window, or the two reads of the default branch name different tips.
+
+Neither opens a `merge_refusal` item, and an open item keeps its reason through them.
+`checks_unreadable` and `overlap_unreadable` mean a read failed, was refused, or cannot reach a
+verdict, and each names why: a refusal names the credential and the HTTP status, and a read that has
+failed on two or more polls names when it began failing.
 
 `min_checks` has no default. An ignored check still holds the gate while
 pending. Rule 1 reads both Check Runs and legacy Commit Status contexts for the
