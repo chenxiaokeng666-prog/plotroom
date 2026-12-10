@@ -26,7 +26,7 @@ jobs:
       UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
           enable-cache: true
@@ -82,7 +82,7 @@ jobs:
             exit 1
           fi
           echo "Native image verified: runner=$runner docker=$daemon image=$image_platform runtime=$image_machine"
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
       - name: Verify Epic 1 Compose acceptance and bridge delivery
@@ -100,7 +100,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
       - uses: azure/setup-helm@v5
