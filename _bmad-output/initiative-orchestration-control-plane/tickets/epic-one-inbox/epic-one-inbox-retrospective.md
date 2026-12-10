@@ -93,6 +93,8 @@ The evidence includes the November protected runs and the December 6 and 10 publ
 
 On December 10, mgd43b ruled in the Plotroom coordinator chat: "Yes, use kind". A local kind cluster running the published chart and image counts as the hosted instance for R2, R5 and Done-when rows 2 and 5. Earlier, they had approved closing the epic: "Yes, close #2". That approval takes effect only once every declared criterion is met.
 
+The same day, [#440](https://github.com/mgd43b/plotroom/pull/440) added R13 and a tenth Done-when line to the epic: signed GitHub deliveries wake a targeted poll, shown by local replay against the published package. Story 2.26, [#439](https://github.com/mgd43b/plotroom/issues/439), carries them. Both are counted below.
+
 - **Row 7 deployment witness (R9).** Met live on the published 0.7.0 package against `mgd43b/plotroom-test`. One GitHub deployment and one owned lane deploy report each appeared once, and neither duplicated after an extra poll and a daemon restart. The deployment, branch, environment and tokens were then removed. [Comment on #2][c2deploy]
 - **Real Codex through the switchboard (R3, R4, R5, R10, R11; rows 2 and 8).** Met on the published package. The participants were the `plotroom==0.7.0` wheel from PyPI, Codex CLI 0.172.0 and Switchboard Relay 0.2.12, with one disposable relay store per run. The daemon ran from the wheel via `uvx`. The bridge and `watch` ran from the same wheel via `uv run --with`, and `watch` ran through a small wrapper around the CLI entry point that reports when its wait is armed. The hosted instance was the published chart 0.1.1 on a fresh kind cluster. Its templates are identical to main's `deploy/helm`, and no later chart is published. It ran `ghcr.io/mgd43b/plotroom:0.7.0` pinned by its index digest `sha256:0b03aadb41d25495b2e878280b9fdc766e34264367dd4122d3443b1177f44c83`, and the pod reported that digest. Details are in [Codex switchboard witness](#codex-switchboard-witness-december-10).
 - **Hosted App polling across a token renewal (R2; row 5).** Not yet run. The fixture GitHub App's client ID, installation ID and key location are not recorded where this lane can read them. The coordinator has asked mgd43b for them. #39's local renewal and #122's kind mount remain the only App evidence.
@@ -126,6 +128,7 @@ In each run, an orchestrator started lane `witness-lane` for worker `codexw` and
 | R10. Inbound worker messages or turn reports open a next item, wake watch and close on ack | #145 and #224 show an armed CLI waking on a worker turn report and a Switchboard delivery waking MCP wait, followed by ack. The 0.7.0 #424 closure confirms published-package ingest, next and bulk acknowledgment via `ack_kind`. On December 10 a real Codex message woke an armed published-package CLI `watch`, directly and through the kind bridge. [#43][i43] · [Intake][intake] · [Integrated run][integrated] · [#424][c424] · [December 10 witness](#codex-switchboard-witness-december-10) | Met |
 | R11. Infer inbound lanes from a PR branch or configured sender address | #145 and #147 provide the shared resolver. #238 shows one archived PR merge on the inferred lane from actual GitHub facts. Compose checks the inferred lane for a scripted sender without a supplied lane. #382 corroborates the merged PR and its owning lane in the published package. On December 10, real Codex messages with no lane landed on the lane inferred from the sender's channel address. [#30][i30] · [#35][i35] · [Protected run][integrated] · [Compose witness][bridge] · [#382][c382] | Met |
 | R12. Resolve a GitHub credential from a secret-manager reference | #290 covers successful resolution, failure and credential exclusion from config, logs and ledger. The published 0.1.2 wheel polled on the first run with one 1Password approval and no wrapper in a trial on a private consumer repository. [Resolver plan][p274] · [#274 live comment][c274] | Met |
+| R13. A signed repository or GitHub App delivery wakes a targeted poll, shown by local replay ahead of the next interval poll | Added on December 10 by #440. Story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)) is not yet built, and no replay is recorded. | Not met |
 
 ### Done when
 
@@ -140,6 +143,7 @@ In each run, an orchestrator started lane `witness-lane` for worker `codexw` and
 | 7. A GitHub deployment and an owned lane deploy report each appear once | #154 fixture cases exercise GET-only deployment deduplication and one owned report over both MCP transports. The live #29 run records one owned report, but the deployments endpoint returned zero records. On December 10, published 0.7.0 recorded one fixture deployment and one owned report once each, with no duplicates after a re-poll and a restart. [#40][i40] · [Deployment tests][deploytests] · [Live report][live29] · [Comment on #2][c2deploy] | Met |
 | 8. An inbound worker message raises an item that wakes `plotroom watch` | The #46 runner uses an authenticated worker turn report as the `inbound_message` witness. #145 tests the armed CLI locally. The December Compose run verifies the armed CLI wake before its timer recheck and equality of its resume cursor and the persisted item sequence. The relay witness exercises MCP wait for a scripted worker message and CLI catch-up from the earlier cursor. On December 10 a real Codex message woke an armed published-package CLI `watch`, directly and through the kind bridge. [#43][i43] · [Intake][intake] · [Runner definition][runner] · [December run][integrated-later] | Met |
 | 9. A PR event and a switchboard message without a lane each land on the inferred lane | #145/#147 cover both inference routes. #238 verifies the merged PR on its inferred lane from pinned GitHub facts. Compose observes the configured sender's inferred lane on the committed event using the scripted participant. On December 10, real Codex messages with no lane were committed on the lane inferred from the sender's channel address. [#30][i30] · [#35][i35] · [Archived assertions][archive] · [Compose witness][bridge] · [Protected run][integrated] | Met |
+| 10. Local replay of signed GitHub deliveries against the published package advances a poll and projects the API result before the interval elapses; an invalid signature returns 401 and starts no poll | Added on December 10 by #440. It waits on story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)) being built and replayed. | Not met |
 
 ### Deferred live acceptance from November 28
 
@@ -157,7 +161,7 @@ In each run, an orchestrator started lane `witness-lane` for worker `codexw` and
 
 ## Action items
 
-Two of the three acceptance items were met on December 10. The hosted App renewal stays on #2 and waits on the fixture App details from mgd43b. The December replay maintenance is already recorded by #291 and #307.
+Two of the three acceptance items were met on December 10. The hosted App renewal stays on #2 and waits on the fixture App details from mgd43b. R13 and row 10, added on December 10, wait on #439. The December replay maintenance is already recorded by #291 and #307.
 
 ## Follow-up dispositions
 
@@ -166,6 +170,7 @@ Two of the three acceptance items were met on December 10. The hosted App renewa
 | Real Codex delivery and acknowledgment, including the hosted bridge | **Done December 10.** [December 10 witness](#codex-switchboard-witness-december-10) |
 | Hosted App polling across refresh | **Open.** The kind cluster is approved as hosted. The run waits only on the fixture App's client ID, installation ID and key location, requested from mgd43b on December 10. Verify a committed poll after a distinct renewed token and scan configuration, logs and records for credential material. |
 | Deployment and owned lane report, once each | **Done December 10.** [Comment on #2][c2deploy] |
+| Signed webhook wake-ups (R13, row 10) | **Open.** Build story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)), then record a local replay against the published package that shows a valid delivery's poll projected before the interval, and a 401 with no poll for an invalid signature. |
 
 ## Decision records
 
@@ -173,15 +178,20 @@ The delivery, transaction and projection choices are recorded in the architectur
 
 ## Acceptance verdict
 
-**not-accepted** against the declared criteria. Re-evaluated on December 10 under the owner's "Yes, use kind" ruling: R5, R9 and Done-when rows 2 and 7 are now met. R2 and Done-when row 5 still lack a hosted GitHub App poll across an installation-token renewal with a clean credential scan. That run did not fail. It has not started, because the fixture App's client ID, installation ID and key location are not available to the lane. The owner's "Yes, close #2" applies once that witness is recorded. [#46 scope][e46] · [Protected run][integrated] · [December 10 witnesses](#live-witnesses-on-december-10-re-evaluated)
+**not-accepted** against the declared criteria. Re-evaluated on December 10 under the owner's "Yes, use kind" ruling: R5, R9 and Done-when rows 2 and 7 are now met. Two items remain:
+
+- R2 and Done-when row 5 still lack a hosted GitHub App poll across an installation-token renewal with a clean credential scan. That run did not fail. It has not started, because the App key cannot yet be read on this machine.
+- R13 and Done-when row 10, added by #440 on December 10, are not met until story 2.26 (#439) is built and its signed-delivery replay is recorded.
+
+With the renewal witness recorded, R13 and row 10 would be the only remaining items. The owner's "Yes, close #2" applies once every criterion is met. [#46 scope][e46] · [Protected run][integrated] · [December 10 witnesses](#live-witnesses-on-december-10-re-evaluated)
 
 ## Open questions
 
-mgd43b is asked for the fixture GitHub App's client ID, installation ID on `mgd43b/plotroom-test` and key location, to run the remaining kind-hosted renewal witness.
+The fixture GitHub App's key must be readable on this machine to run the remaining kind-hosted renewal witness. macOS refused this session read access to the copy in Downloads, so mgd43b was asked to place a copy outside the protected folders.
 
 ## Assumptions
 
-- The explicit headless target `epic-one-inbox` resolves to #2. BMad reports no pending child tickets. The verdict uses the checked-in 12 Requirements and nine Done-when lines.
+- The explicit headless target `epic-one-inbox` resolves to #2. BMad reports no pending child tickets. The first verdict used the checked-in 12 Requirements and nine Done-when lines. The December 10 re-evaluation also counts R13 and the tenth Done-when line from #440.
 - R4, R10 and Done-when rows 8 and 9 use the bounded local and integrated observations defined by the acceptance runner. The table records which inputs were scripted and where packaged evidence stops.
 - The headless verdict follows the skill's rejected outcome for unmet declared criteria, using the requested spelling `not-accepted`. As first recorded, the three dispositions retained the epic checks. After December 10, only the hosted App renewal remains, and it depends on the fixture App details.
 
