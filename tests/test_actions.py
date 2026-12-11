@@ -1,11 +1,14 @@
 import asyncio
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from patience import hang_guard
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.app.serve import Daemon
@@ -177,4 +180,134 @@ async def test_interrupted_final_attempt_can_deliver_after_restart(tmp_path: Pat
         assert not (await ledger.read_board("orchestrator"))[1]
     finally:
         await ledger.stop()
+        await store.close()
+
+
+async def test_a_tick_that_fails_once_does_not_stop_the_scheduled_ticks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One transient SQLite lock on a tick must not end the tick loop for the daemon's life."""
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(), clock)
+    ledger.start()
+    runtime = ProjectRuntime(ledger, clock, tick_seconds=1, action_attempts=2, retry_seconds=0)
+    real_run = ledger.run
+    failures = 0
+
+    async def locked_once(*args: Any, **kwargs: Any) -> Any:
+        nonlocal failures
+        if failures == 0:
+            failures += 1
+            raise sqlite3.OperationalError("database is locked")
+        return await real_run(*args, **kwargs)
+
+    ledger.run = locked_once  # type: ignore[method-assign]
+    first = runtime.next_tick
+    clock.advance(1)
+    runtime.start()
+    try:
+        async with hang_guard():
+            while runtime.next_tick == first:
+                assert not runtime._tasks[0].done(), "the tick loop ended after one failed tick"  # pyright: ignore[reportPrivateUsage]
+                await asyncio.sleep(0.01)
+        assert failures == 1
+        [failed] = [r for r in caplog.records if r.message.startswith("project background loop")]
+        assert (failed.__dict__["loop"], failed.__dict__["error"]) == ("tick", "OperationalError")
+        # Later ticks follow the schedule.
+        second = runtime.next_tick
+        clock.advance(1)
+        async with hang_guard():
+            while runtime.next_tick == second:
+                assert not runtime._tasks[0].done()  # pyright: ignore[reportPrivateUsage]
+                await asyncio.sleep(0.01)
+    finally:
+        await runtime.stop()
+        await ledger.stop()
+        await store.close()
+
+
+async def test_an_action_round_that_fails_does_not_stop_the_action_loop(tmp_path: Path) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(), clock)
+    ledger.start()
+    runtime = ProjectRuntime(ledger, clock, tick_seconds=60, action_attempts=2, retry_seconds=0)
+    rounds = 0
+    again = asyncio.Event()
+
+    async def round_once() -> bool:
+        nonlocal rounds
+        rounds += 1
+        if rounds == 1:
+            raise sqlite3.OperationalError("database is locked")
+        again.set()
+        return False
+
+    runtime.run_one_action = round_once  # type: ignore[method-assign]
+    runtime.start()
+    try:
+        async with hang_guard():
+            await again.wait()
+    finally:
+        await runtime.stop()
+        await ledger.stop()
+        await store.close()
+
+
+async def test_an_input_that_raises_is_started_again(tmp_path: Path) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(), clock)
+    ledger.start()
+    calls = 0
+    restarted = asyncio.Event()
+
+    async def read() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("the source went away")
+        restarted.set()
+        await asyncio.Event().wait()
+
+    runtime = ProjectRuntime(
+        ledger, clock, tick_seconds=60, action_attempts=2, inputs=(read,), retry_seconds=0
+    )
+    runtime.start()
+    try:
+        async with hang_guard():
+            await restarted.wait()
+        assert calls == 2
+    finally:
+        await runtime.stop()
+        await ledger.stop()
+        await store.close()
+
+
+async def test_a_loop_that_keeps_failing_backs_off_to_a_minute(tmp_path: Path) -> None:
+    clock = FixedClock()
+    store = SqliteStore("demo", tmp_path)
+    await store.migrate()
+    ledger = Ledger(store, build_catalog(), clock)
+    runtime = ProjectRuntime(ledger, clock, tick_seconds=60, action_attempts=2)
+    delays: list[float] = []
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+        if len(delays) == 8:
+            raise asyncio.CancelledError
+
+    async def broken() -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    runtime._sleep = record  # pyright: ignore[reportPrivateUsage]
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._supervised("action", broken)  # pyright: ignore[reportPrivateUsage]
+        assert delays == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0, 60.0]
+    finally:
         await store.close()

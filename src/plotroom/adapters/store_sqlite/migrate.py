@@ -7,6 +7,7 @@ import re
 import sqlite3
 import stat
 import tempfile
+import threading
 from contextlib import closing
 from pathlib import Path
 from time import monotonic, time_ns
@@ -149,6 +150,30 @@ def scheduled_backup(path: Path, root: Path, project: str, retain: int) -> str:
     for candidate in older[retain - 1 :]:
         candidate.unlink()
     return current.name
+
+
+def full_integrity_check(path: Path, stop: threading.Event) -> bool | None:
+    """Run ``PRAGMA quick_check(1)`` over the whole file on a read-only connection.
+
+    True when the file is sound, False when SQLite reports damage, None when ``stop`` was set
+    before the check finished. Any other error (the file busy or unreadable for a moment) is
+    raised: only a definite verdict of damage may withdraw a project. Startup checks only the
+    schema revision of a file already at the current revision; this is the full check, meant to
+    run after the project is serving.
+    """
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as source:
+        source.set_progress_handler(lambda: 1 if stop.is_set() else 0, 10_000)
+        try:
+            return source.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)]
+        except sqlite3.DatabaseError as exc:
+            if stop.is_set():
+                return None
+            if (exc.sqlite_errorcode or 0) & 0xFF in (
+                sqlite3.SQLITE_CORRUPT,
+                sqlite3.SQLITE_NOTADB,
+            ):
+                return False
+            raise
 
 
 def prepare_upgrade(path: Path, cfg: Config) -> None:

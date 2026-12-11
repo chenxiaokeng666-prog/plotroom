@@ -9,8 +9,8 @@ import os
 import signal
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -50,7 +50,7 @@ from plotroom.adapters.onepassword import OnePasswordResolver
 from plotroom.adapters.openrouter import OpenRouterUsageMeter
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.adapters.store_sqlite.budgets_sql import foreign_openrouter_bindings
-from plotroom.adapters.store_sqlite.migrate import ProjectMigrationError
+from plotroom.adapters.store_sqlite.migrate import ProjectMigrationError, full_integrity_check
 from plotroom.adapters.store_sqlite.store import retryable_search_write_error
 from plotroom.adapters.switchboard import Switchboard
 from plotroom.adapters.work_items_bmad import BmadTicketTree, read_ticket_body, read_ticket_tree
@@ -223,6 +223,32 @@ class _Project:
     runtime: ProjectRuntime | None = None
     work_items: WorkItemSource | None = None
     embedding_client: httpx.AsyncClient | None = None
+    damaged: bool = False  # the full integrity check failed after the project opened
+    integrity: asyncio.Task[None] | None = None
+    integrity_stop: threading.Event = field(default_factory=threading.Event)
+
+
+class _ServingLedgers(Mapping[str, Ledger]):
+    """A live view of the ledgers that can serve: opened and not found damaged since."""
+
+    def __init__(self, projects: Mapping[str, _Project]) -> None:
+        self._projects = projects
+
+    def __getitem__(self, project_id: str) -> Ledger:
+        project = self._projects[project_id]
+        if project.ledger is None or project.damaged:
+            raise KeyError(project_id)
+        return project.ledger
+
+    def __iter__(self) -> Iterator[str]:
+        return (project_id for project_id in list(self._projects) if project_id in self)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __contains__(self, project_id: object) -> bool:
+        project = self._projects.get(project_id) if isinstance(project_id, str) else None
+        return project is not None and project.ledger is not None and not project.damaged
 
 
 class Daemon:
@@ -379,7 +405,7 @@ class Daemon:
             app = build_app(
                 config.projects,
                 config.allowed_hosts,
-                ledgers=self.ledgers,
+                ledgers=_ServingLedgers(self._projects),
                 work_item_sources={
                     project_id: project.work_items
                     for project_id, project in self._projects.items()
@@ -481,6 +507,39 @@ class Daemon:
                 await self._close_project_resources([project])
                 del self._projects[project_id]
                 self._wake_queues.pop(project_id, None)
+        # One full check at a time, once every project serves, so the scans never hold up
+        # another project's opening or fill the thread pool that backups and requests share.
+        checks = asyncio.create_task(self._check_integrities(list(self._projects.items())))
+        for project in self._projects.values():
+            project.integrity = checks
+
+    async def _check_integrities(self, projects: list[tuple[str, _Project]]) -> None:
+        for project_id, project in projects:
+            if project.integrity_stop.is_set():
+                return
+            await self._check_integrity(project_id, project)
+
+    async def _check_integrity(self, project_id: str, project: _Project) -> None:
+        """Withdraw a serving project whose file the full integrity check finds damaged."""
+        try:
+            sound = await asyncio.to_thread(
+                full_integrity_check, project.store.path, project.integrity_stop
+            )
+        except OSError, sqlite3.Error:
+            # Not a verdict: keep serving rather than withdraw a healthy project on a busy file.
+            log.warning("project integrity check did not finish", extra={"project": project_id})
+            return
+        if sound is not False:
+            return
+        project.damaged = True
+        log.error(
+            "project not ready",
+            extra={"project": project_id, "reason": "SQLite project integrity check failed"},
+        )
+        if project.ledger is not None:
+            project.ledger.stop_waiting()  # a parked wait answers now, not from a damaged file
+        if project.runtime is not None:
+            await project.runtime.stop()
 
     async def _open_project(
         self, project_id: str, project: _Project, tokens: TokenRegistry
@@ -725,6 +784,12 @@ class Daemon:
         self._projects.clear()
 
     async def _close_project_resources(self, projects: list[_Project]) -> None:
+        for project in projects:
+            # Interrupt the integrity check so its read connection closes before the store does.
+            project.integrity_stop.set()
+        for project in projects:
+            if project.integrity is not None:
+                await asyncio.gather(project.integrity, return_exceptions=True)
         for project in projects:
             if project.runtime is not None:
                 await project.runtime.stop()
