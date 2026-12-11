@@ -56,6 +56,8 @@ The chart release workflow reads the version, image digest, and platforms from
 the [committed chart target](../deploy/chart_release_target.json) and packages the
 chart for `oci://ghcr.io/mgd43b/charts/plotroom`. The package pins the public
 image by digest. The chart under `deploy/helm` defaults to the local fixture image.
+The target's `version` is the Plotroom app version, used for the chart's `version` and
+`appVersion`, the image tag and the `v<version>` release tag.
 
 1. On the latest reviewed `main`, manually run **Chart release** in
    `candidate` mode with `reviewed_sha`, `reviewed_version` from the target,
