@@ -24,6 +24,7 @@ from plotroom.core.github_projection import (
     GitHubResource,
     unresolved_threads,
 )
+from plotroom.core.merge_flakes import prior_check_failures
 from plotroom.core.merge_gate import (
     FAIL_CONCLUSIONS,
     PASS_CONCLUSIONS,
@@ -133,7 +134,9 @@ def review_merge(
     ):
         return MergeReview("unreadable", "the review threads have not been read since the merge")
     runs: dict[tuple[str, int | None], list[GitHubRecord]] = {}
-    for run in checks.records:
+    # A run GitHub later updated in place (a re-run under the same ID) keeps its earlier failure
+    # in the read's history; both observations count, ordered by when each completed.
+    for run in (*checks.records, *prior_check_failures(checks)):
         if run.kind == "check_run" and run.fields.get("head_sha") == pull.head_sha:
             runs.setdefault((run.fields["name"], run.details.get("app_id")), []).append(run)
     found: dict[str, _Bucket] = {}
@@ -153,13 +156,20 @@ def review_merge(
         )
         reported = commit_status_buckets(replace(statuses, records=by_then))
     current = reported is not None and (statuses_as_read or _read_since(statuses, merged))
-    # The statuses are read for a waiting merge where the gate reads them: with ``min_checks``.
-    if not current and not policy.required_checks and policy.min_checks is not None:
+    # Every context counts without ``required_checks``, so a merge waits for its statuses. The
+    # sweep of earlier items (``statuses_as_read``) waits only with a minimum, as before: an
+    # earlier version read no statuses without one, and nothing will read them now.
+    if (
+        not current
+        and not policy.required_checks
+        and (not statuses_as_read or policy.min_checks is not None)
+    ):
         return MergeReview("unreadable", "the commit statuses have not been read since the merge")
     contexts: dict[str, _Bucket] = {}
     for context, state in reported or ():
         said: _Bucket = "pass" if state == "pass" else "fail" if state == "fail" else "unfinished"
         _worst(contexts, context, said)
+    check_names = set(found)
     if required := policy.required_checks:
         for name in required:
             listed = [held for held in contexts if held.casefold() == name.casefold()]
@@ -184,10 +194,14 @@ def review_merge(
     for wanted, outcome, words in outcomes:
         if names := sorted(name for name, bucket in judged.items() if bucket == wanted):
             return MergeReview(outcome, f"{words}: {'; '.join(names)}")
-    if not policy.required_checks and (minimum := policy.min_checks) and len(found) < minimum:
-        return MergeReview(
-            "checks_unfinished", f"only {len(found)} checks had reported (at least {minimum})"
-        )
+    if not policy.required_checks and (minimum := policy.min_checks):
+        # Counted as the gate counts: a context that names a check, ignoring case, is that check.
+        folded = {name.casefold() for name in check_names}
+        total = len(check_names) + len({name.casefold() for name in found} - folded)
+        if total < minimum:
+            return MergeReview(
+                "checks_unfinished", f"only {total} checks had reported (at least {minimum})"
+            )
     if unresolved := unresolved_threads(threads):
         return MergeReview("threads_unresolved", f"{len(unresolved)} unresolved review threads")
     return MergeReview("passed", "every judged check had passed at the merge")

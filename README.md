@@ -66,11 +66,13 @@ refused with `forbidden`. The merge gate advises, and a person or a clerk sessio
 
 You need macOS or Linux, [uv](https://docs.astral.sh/uv/) 0.13.8 or newer, and Python 3.14.
 Plotroom needs SQLite 3.51.3 or newer, or the patched 3.44.6 or 3.50.7 backports.
-`--managed-python` gives you a uv-managed Python that has a compatible SQLite.
+The latest uv-managed Python 3.14 bundles a compatible SQLite; an older 3.14 patch release can
+bundle an older one, so step 1 upgrades it first and `--managed-python` installs onto it.
 
 **1. Install.**
 
 ```sh
+uv python install 3.14 --upgrade
 uv tool install --python 3.14 --managed-python plotroom
 ```
 

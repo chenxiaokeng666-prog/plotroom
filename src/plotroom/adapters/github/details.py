@@ -1174,12 +1174,12 @@ class GitHubDetailPoller:
             if minimum_checks is not None and minimum_checks > 0
             else set[str]()
         )
-        if (minimum_checks is not None and minimum_checks > 0) or policy.required_checks:
-            # A merge waiting to be judged is judged by its commit statuses too.
-            waiting = pending_numbers(
-                await self.ledger.fetch_cursor(self.api.repository, PENDING_REVIEWS)
-            )
-            status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
+        # A merge waiting to be judged is judged by its commit statuses too, with or without a
+        # minimum: without ``required_checks`` every context at the merge counts.
+        waiting = pending_numbers(
+            await self.ledger.fetch_cursor(self.api.repository, PENDING_REVIEWS)
+        )
+        status_heads |= {pull.head_sha for pull in pulls if pull.number in waiting}
         return status_heads
 
     async def _drain_held_merges(
@@ -2105,9 +2105,11 @@ class GitHubDetailPoller:
         if pull is None:
             return
         status_heads = await self._status_heads((pull,))
+        # As a scheduled pass does: a merge waiting for its review has its statuses read with
+        # its checks, while the per-PR detail read below stays for open PRs only.
         needs_statuses = pull.state == "open" and pull.head_sha in status_heads
         checks = await self._read_head_checks(
-            client, token, pull.head_sha, (pull,), statuses=needs_statuses
+            client, token, pull.head_sha, (pull,), statuses=pull.head_sha in status_heads
         )
         main = await self.ledger.github_resource(api.repository, MAIN)
         await self._poll_pull_details(

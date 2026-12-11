@@ -168,10 +168,12 @@ def test_a_required_commit_status_is_read_after_the_merge(
 
 def test_an_unresolved_thread_and_unread_threads_are_not_passes() -> None:
     policy = GatePolicy()
-    assert review_merge(PULL, checks(*GREEN), None, threads(False), policy).outcome == (
+    assert review_merge(PULL, checks(*GREEN), statuses(), threads(False), policy).outcome == (
         "threads_unresolved"
     )
-    assert review_merge(PULL, checks(*GREEN), None, None, policy).outcome == "unreadable"
+    assert review_merge(PULL, checks(*GREEN), statuses(), None, policy).outcome == "unreadable"
+    # Every context counts without required_checks, so unread statuses are not "none".
+    assert review_merge(PULL, checks(*GREEN), None, threads(True), policy).outcome == "unreadable"
 
 
 @asynccontextmanager

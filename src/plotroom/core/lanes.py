@@ -1,6 +1,7 @@
 """Persistent lane lifecycle and worker ownership."""
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,7 @@ from plotroom.core.checklists import (
     step_selector,
 )
 from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time
+from plotroom.core.issue_refs import issue_key
 from plotroom.core.lane_binding import overlapping_keys
 from plotroom.core.merge_lane import branch_belongs_to, owning_lane
 from plotroom.core.merge_notices import retire_merge_notices
@@ -184,8 +186,29 @@ async def infer_lane(
     if worker is not None:
         lanes = await uow.worker_lanes(worker)
         return lanes[0].id if len(lanes) == 1 else None
-    lane = await uow.branch_lane(branch) if branch is not None else None
+    lane = await branch_owner(uow, branch) if branch is not None else None
     return lane.id if lane is not None else None
+
+
+async def branch_owner(uow: UnitOfWork, branch: str) -> Lane | None:
+    """The current lane a branch belongs to (see ``owner_of_branch``)."""
+    return owner_of_branch(await uow.active_lanes(), branch)
+
+
+def owner_of_branch(lanes: Iterable[Lane], branch: str) -> Lane | None:
+    """The one current lane keyed to the branch exactly, else the one lane whose
+    ``branch_pattern`` matches it, as the merge gate reads a pattern. None when no lane, or more
+    than one, can claim it."""
+    current = [lane for lane in lanes if lane.state != "archived"]
+    exact = [lane for lane in current if lane.branch == branch]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    matches = [
+        lane
+        for lane in current
+        if lane.branch_pattern is not None and branch_belongs_to(lane, branch)
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 async def holds_lane(uow: UnitOfWork, worker: str, lane_id: str) -> bool:
@@ -225,6 +248,7 @@ async def start_lane(
     imported_channel: str | None = None,
     imported_trigger_id: str | None = None,
     refresh_idle: bool = True,
+    repository: str | None = None,
 ) -> dict[str, Any]:
     lane_id: str = args["lane"]
     worker: str = args["worker"]
@@ -258,7 +282,7 @@ async def start_lane(
                 f"worker already has a lane for that branch: {keys[1]!r} and {keys[0]!r} of lane "
                 f"{held.id!r} can match the same branch",
             )
-    if work_items and (held := await _held_items(uow, work_items)):
+    if work_items and (held := await _held_items(uow, work_items, repository)):
         raise LedgerError(
             "conflict",
             f"work items are already assigned: {', '.join(held)}; a lane releases its items when "
@@ -276,14 +300,21 @@ async def lane_finished(uow: UnitOfWork, lane_id: str) -> bool:
     """Whether the lane's work is done: its PR merged (its checklist is active) and no step of
     its checklist is open. Such a lane no longer holds its work items for a new lane."""
     checklist = await uow.find_checklist(lane_id)
-    return checklist is not None and checklist.state == "active" and not checklist.open_steps()
+    return checklist is not None and checklist.finished
 
 
-async def _held_items(uow: UnitOfWork, work_items: list[str]) -> list[str]:
+async def _held_items(
+    uow: UnitOfWork, work_items: list[str], repository: str | None = None
+) -> list[str]:
     """Each asked item a lane that is not finished holds, with that lane, as ``'item' (lane
-    'id')``."""
-    holders = await uow.work_item_holders()
-    asked = {item: tuple(dict.fromkeys(holders.get(item, ()))) for item in work_items}
+    'id')``. ``#42`` and ``owner/repository#42`` name the same issue of this project."""
+    holders: dict[str, list[str]] = {}
+    for item, lanes in (await uow.work_item_holders()).items():
+        holders.setdefault(issue_key(repository, item), []).extend(lanes)
+    asked = {
+        item: tuple(dict.fromkeys(holders.get(issue_key(repository, item), ())))
+        for item in work_items
+    }
     # Each holding lane's checklist is read once, however many asked items it holds.
     distinct = dict.fromkeys(lane for lanes in asked.values() for lane in lanes)
     finished = {lane: await lane_finished(uow, lane) for lane in distinct}

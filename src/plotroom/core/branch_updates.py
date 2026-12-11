@@ -100,9 +100,25 @@ async def stage_branch_update(uow: UnitOfWork, update: BranchUpdate) -> bool:
 
 
 async def authorize_branch_update(
-    uow: UnitOfWork, action: Action, update: BranchUpdate, *, calls_before: int
+    uow: UnitOfWork,
+    action: Action,
+    update: BranchUpdate,
+    *,
+    calls_before: int,
+    after_unsent: bool = False,
 ) -> tuple[Action, Event] | None:
-    key = f"{action.key}:{update.main_sha}"
+    """Authorize one submission; None when this evidence was already authorized.
+
+    Evidence that was sent once, under any of its keys, is never authorized again. After a
+    decline that sent nothing (a freeze or a gate move between authorization and submission),
+    the same evidence may be authorized again: the key then also names the attempt.
+    """
+    base = f"{action.key}:{update.main_sha}"
+    for earlier in (base, *(f"{base}:{n}" for n in range(1, action.attempts + 1))):
+        declined = await uow.find_event("core", BRANCH_UPDATE_DECLINED, earlier)
+        if declined is not None and declined.fields["sent"]:
+            return None  # this evidence was sent once already
+    key = f"{base}:{action.attempts}" if after_unsent else base
     fields = {
         "action_key": action.key,
         "repository": update.repository,

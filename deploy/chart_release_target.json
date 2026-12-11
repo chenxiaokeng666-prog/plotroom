@@ -1,6 +1,6 @@
 {
-  "version": "0.1.1",
-  "image_revision": "13e7d0b11a48cd668034608a038732e583f0cbdc",
-  "image_digest": "sha256:a99cd90e3a45e47644e69a2d2f52412b97a324fc20019ede52517fd035bee08e",
+  "version": "0.8.0",
+  "image_revision": "cb316d8f79f9332630c769ebc2a35eb1a05d268c",
+  "image_digest": "sha256:781bae2a4146d8c8e2e5a8b65da7bb287521b6a66a9e4143315e3fa22c0a89d5",
   "platforms": ["linux/amd64", "linux/arm64"]
 }

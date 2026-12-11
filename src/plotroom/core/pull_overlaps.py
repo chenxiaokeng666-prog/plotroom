@@ -17,6 +17,7 @@ from plotroom.core.claims import (
     sync_items,
 )
 from plotroom.core.github_projection import FILES
+from plotroom.core.lanes import owner_of_branch
 
 if TYPE_CHECKING:
     from plotroom.core.github import PullRequest
@@ -31,6 +32,7 @@ class _PullFiles:
     paths: set[str]
     moves: set[str]
     edits: set[str]
+    current: bool = True  # the list was read for the PR's latest revision, not only its head
 
 
 async def confirmed_paths(reader: Transaction | UnitOfWork, pull: PullRequest) -> set[str] | None:
@@ -61,12 +63,20 @@ async def _confirmed_files(
     uow: UnitOfWork, repository: str, tree: PurePosixPath | None
 ) -> list[_PullFiles]:
     confirmed: list[_PullFiles] = []
+    lanes = await uow.active_lanes()  # read once for every PR below
     for pull in await uow.open_pulls(repository):
         resource = await uow.github_resource(repository, FILES, str(pull.number))
         # An unsuccessful refresh may leave a confirmed file list cached.
         if resource is None or resource.attributes.get("head_sha") != pull.head_sha:
             continue
-        lane = await uow.branch_lane(pull.branch) if pull.head_repository == repository else None
+        # A list for this head read before the PR last changed (a retarget moves the diff and
+        # keeps the head, and a comment changes nothing) still says something: its overlap stays,
+        # marked unconfirmed until a list for the latest revision is read.
+        current = (
+            resource.attributes.get("pull_version") == pull.version
+            and resource.attributes.get("pull_updated_at") == pull.updated_at
+        )
+        lane = owner_of_branch(lanes, pull.branch) if pull.head_repository == repository else None
         paths: set[str] = set()
         moves: set[str] = set()
         edits: set[str] = set()
@@ -86,7 +96,7 @@ async def _confirmed_files(
             ):
                 moves.update((prior, path))
         confirmed.append(
-            _PullFiles(pull.number, None if lane is None else lane.id, paths, moves, edits)
+            _PullFiles(pull.number, None if lane is None else lane.id, paths, moves, edits, current)
         )
     return confirmed
 
@@ -105,13 +115,18 @@ async def _reconcile_pr_claims(
             if paths:
                 matches[claim.lane].append({"claim": claim.render(), "paths": paths})
         for lane, evidence in matches.items():
-            desired[json.dumps([pull.number, lane])] = {
+            context: dict[str, object] = {
                 "lanes": [lane] if pull.lane is None else sorted((lane, pull.lane)),
                 "prs": [pull.number],
                 "claiming_lane": lane,
                 "matches": evidence,
             }
-    await sync_items(uow, PR_CLAIM_OVERLAP, desired)
+            if not pull.current:
+                context["unconfirmed"] = (
+                    "the PR changed after its file list was read; these paths are from that list"
+                )
+            desired[json.dumps([pull.number, lane])] = context
+    await sync_items(uow, PR_CLAIM_OVERLAP, desired, notes=frozenset({"unconfirmed"}))
 
 
 def _merge_order(mover: int, dependencies: dict[int, set[int]]) -> list[int]:

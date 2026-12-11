@@ -1157,7 +1157,12 @@ class MemoryStore:
             human_login,
             issues,
             tree,
-            self._lanes.values(),
+            # As the SQLite store does: a finished lane has released its items.
+            [
+                lane
+                for lane in self._lanes.values()
+                if (checklist := self._checklists.get(lane.id)) is None or not checklist.finished
+            ],
             decisions,
         )
 

@@ -25,7 +25,7 @@ import httpx
 
 from plotroom.adapters.mcp.proxy import LocalEndpoint, UpstreamStartError
 from plotroom.app.cli import DEFAULT_START_TIMEOUT, EXIT_LOCKED
-from plotroom.app.config import Config
+from plotroom.app.config import Config, expand_path
 from plotroom.app.lock import LOCK_FILE_NAME, DataDirLock, LockError
 from plotroom.app.portfile import (
     START_DIRECTORY_ENV,
@@ -68,7 +68,7 @@ def daemon_env(env: Mapping[str, str]) -> dict[str, str]:
         if key in env:
             # relative paths mean the client's working directory, not the daemon's
             clean[key] = (
-                str(Path(env[key]).expanduser().resolve()) if key in _PATH_KEYS else env[key]
+                str(expand_path(key, env[key]).resolve()) if key in _PATH_KEYS else env[key]
             )
     return clean
 

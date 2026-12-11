@@ -1203,3 +1203,22 @@ def test_dual_native_jobs_use_the_builder_archive(
     else:
         release.main()
         assert stage == ["artifact", "main", "image", "package", "arm64", "main", "artifact"]
+
+
+@pytest.mark.parametrize(
+    ("probe", "accepted"),
+    [
+        ({"httpGet": {"path": "/healthz", "port": "http"}}, True),
+        ({"httpGet": {"path": "/readyz", "port": "http"}}, True),  # charts packaged earlier
+        ({"httpGet": {"path": "/metrics", "port": "http"}}, False),
+        (None, False),
+    ],
+    ids=["healthz", "readyz", "other-path", "none"],
+)
+def test_release_check_accepts_current_and_earlier_readiness_probes(
+    release: ModuleType, probe: dict[str, Any] | None, accepted: bool
+) -> None:
+    server: dict[str, Any] = {"name": "plotroom"}
+    if probe is not None:
+        server["readinessProbe"] = probe
+    assert release.probes_readiness(server) is accepted

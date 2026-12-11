@@ -301,10 +301,14 @@ async def apply_resource(
         and result.complete
         and (
             current is None
-            or current.attributes.get("head_sha") != attributes.get("head_sha")
+            or any(
+                current.attributes.get(key) != attributes.get(key)
+                for key in ("head_sha", "pull_version", "pull_updated_at")
+            )
             or previous != fresh
         )
     ):
+        # A list read for the PR's latest revision confirms (or clears) what an older one said.
         uow.pull_overlaps_changed()
 
 

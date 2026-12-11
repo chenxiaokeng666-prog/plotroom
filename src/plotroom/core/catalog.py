@@ -374,7 +374,7 @@ def build_catalog(
                 FieldSpec("work_items", "array"),
                 FieldSpec("branch_pattern", "str", required=False),
             ),
-            partial(start_lane, workers=workers),
+            partial(start_lane, workers=workers, repository=github_repository),
         ),
         rules=orchestrator,
     )

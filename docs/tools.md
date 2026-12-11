@@ -9,12 +9,15 @@ its PR has merged and its checklist (even an empty one) has no open steps. A fin
 can go to a new lane, while the finished lane stays on the board, with its archive proposal, until
 it is archived; until then the `idle_worker` item still counts them as assigned. A lane whose PR
 merged without a checklist keeps its items until it is archived. `lane_start` asking for an item a
-lane still holds is refused, and the refusal names each such item and the lane holding it. When its worker is shared or holds several lanes, a session acts only on
+lane still holds is refused, and the refusal names each such item and the lane holding it; `#42` and
+`owner/repository#42` name the same issue of the project. When its worker is shared or holds several lanes, a session acts only on
 the lane its git branch binds it to
 ([one worker token for many lane sessions](running.md#share-one-worker-token-between-lane-sessions)).
 Workers `claim` the paths they plan to change, with a reason. Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
-work collides. `next` pages through one ranked attention queue for your role: overlaps, lanes
+work collides. A PR item whose file list was read before the PR last changed (a retarget can
+change the diff and keep the head) stays open with an `unconfirmed` note until the list for the
+PR's latest revision is read. `next` pages through one ranked attention queue for your role: overlaps, lanes
 waiting on the orchestrator, PRs ready to merge, stale questions and missing action routes. With
 `kind`, such as `next(kind="flake_candidate")`, it pages through the open items of that kind only;
 a kind it does not know is refused with the list of item kinds. The item kinds are `archive_lane`,
@@ -38,7 +41,8 @@ freshness, overlaps and closing keywords, and can require a completed Kodus revi
 is advisory: a person or a clerk session does the merge. A refusal someone can act on goes to
 the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
 `freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
-advice: it does not stop anyone from merging outside the gate.
+advice: it does not stop anyone from merging outside the gate. A fixture branch update that a
+freeze stops before it is sent goes out after `unfreeze`.
 
 *How old a verdict's evidence is:* `as_of` is the oldest observation among the verdict's inputs.
 It is not the age of all of them, and an input is counted whether or not a rule got to it: a
@@ -58,7 +62,8 @@ settles a tie:
 - `labels`: the PR's labels.
 - `main`: the default branch itself.
 - `comparison`: the comparison of the PR with the default branch.
-- `pull_text`: the PR's body and commit messages.
+- `pull_text`: the PR's body and commit messages, every commit included. Past the 250 commits
+  GitHub lists for a PR, they are read from a comparison of the PR's base with its head.
 - `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
 
 An input that has not been observed is left out. A `merge_gate` call without `expected_head_sha` or
@@ -143,10 +148,14 @@ names the run to rerun, and main is not reported green from an older commit
 whole. A longer one keeps its last lines and, when the failing step's first failure-looking line
 (a test runner's own mark of a failed test, else the first line with an error word that does not
 report a passing test) is further back than that, also the step's opening line and about 64 KiB of
-the log from that line, with the tail shortened to fit. Where lines were left out, the log itself
-says so with a line such as `##[plotroom]lines 9-118 of the job log are not kept`, which gives the
-full log's own line numbers (counting lines that end in a newline). The failing step's own
-`##[error]` line is kept with it so the log can still place the failure. `total_lines`,
+the log from that line, with the tail shortened to fit. The failing step is the last one to
+report an error before Actions' post-job cleanup or, when none did, the last post step after it to
+report one. Where lines were left out between kept parts, the log says so with a line such as
+`##[plotroom]lines 9-118 of the job log are not kept`, which gives the full log's own line numbers
+(counting lines that end in a newline). A log kept from its tail alone has no such line, whether
+the failure is in the tail or no failing step was found: only `truncated` and `bytes` show that
+its head is gone. The failing
+step's own `##[error]` line is kept with it so the log can still place the failure. `total_lines`,
 `step_offset`, `failure_offset` and every other offset count the lines that were kept, so a
 page that starts at `failure_offset` shows the first failure and the
 lines after it; `truncated` is true and `bytes` is the full log's size whenever anything was

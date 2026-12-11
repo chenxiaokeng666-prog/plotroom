@@ -163,6 +163,19 @@ def _without_comments(body: str) -> str:
     return "".join(parts)
 
 
+_BMAD_NULL = re.compile(r"^(?:~|null|Null|NULL|)$")
+
+
+def _bmad_truthy(node: yaml.ScalarNode) -> bool:
+    """A scalar's truth as BMad's ``FrontmatterLoader`` types it: only plain nulls, ``false``
+    and ``0`` are false; a quoted scalar is text, so any non-empty one is true."""
+    if node.style:  # quoted: always a string
+        return node.value != ""
+    if _BMAD_NULL.match(node.value) or node.value == "false":
+        return False
+    return not re.fullmatch(r"-?0", node.value)
+
+
 def _body_allows_start(kind: str, body: str) -> bool:
     if len(body) > _BODY_LIMIT:
         return False
@@ -185,6 +198,14 @@ def _body_allows_start(kind: str, body: str) -> bool:
         if not isinstance(metadata, yaml.MappingNode):
             return False
         for key, value in metadata.value:
+            # BMad's readiness leaves out a ticket whose metadata marks it blocked.
+            if isinstance(key, yaml.ScalarNode) and key.value in ("blocked_at", "status"):
+                if not isinstance(value, yaml.ScalarNode):
+                    return False
+                if key.value == "status" and value.value == "blocked":
+                    return False
+                if key.value == "blocked_at" and _bmad_truthy(value):
+                    return False
             if isinstance(key, yaml.ScalarNode) and key.value == "refined":
                 if refined is not None or not isinstance(value, yaml.ScalarNode):
                     return False
