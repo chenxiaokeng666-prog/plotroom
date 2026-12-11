@@ -59,9 +59,12 @@ spec:
           ports:
             - name: http
               containerPort: 8765
+          # /healthz, not the aggregate /readyz: one project that cannot open its ledger must
+          # not take the only replica, and with it every healthy project, out of the Service.
+          # Monitor each project with /readyz/<project>.
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /healthz
               port: http
               httpHeaders:
                 - name: Host

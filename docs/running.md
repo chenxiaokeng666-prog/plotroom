@@ -444,7 +444,10 @@ Keep the project name and configuration consistent between commands. Set
 to `0` and use `docker compose -p plotroom-local port plotroom 8765` to look up the assigned port.
 `GET /healthz` shows whether HTTP is running. `GET /readyz` checks all configured
 projects, and `GET /readyz/<project>` checks one. A project that cannot serve its
-ledger returns HTTP 503 on its readiness endpoint. Both probes apply the Host
+ledger returns HTTP 503 on its readiness endpoint. A failed scheduled tick or action round,
+such as a write that waits past SQLite's busy timeout, does not change readiness: the daemon
+logs the failure with the loop's name and restarts that loop, after 5 seconds and then up to a
+minute while it keeps failing. A missed tick runs when its loop restarts. Both probes apply the Host
 allowlist. MCP calls use a project-scoped bearer.
 
 An existing project is backed up with SQLite's online backup API before its
@@ -455,6 +458,10 @@ creates no new backup.
 If a backup fails or exceeds its 60-second deadline, or if a project file is
 corrupt or stamped with a newer schema,
 that project's readiness reports unavailable. Healthy projects remain usable.
+A file already at the current schema starts serving after a check of its schema revision and
+the data the opening snapshot reads. The rest of the file is checked in the background once the
+project serves; if that check finds damage, the project's readiness turns unavailable and its
+tools answer `unavailable`.
 Inspect `docker compose -p plotroom-local logs plotroom` for the project and reason. Compose's
 container health check uses `/healthz`, so it can stay healthy while an individual
 project's `/readyz` endpoint returns 503. To restore a backup, stop the daemon
@@ -481,6 +488,10 @@ helm template plotroom deploy/helm --set tokenJob.enabled=true
 python3 deploy/helm/smoke.py --kubeconfig "$KUBECONFIG" --context "kind-$cluster" \
   --namespace plotroom-fixture --release plotroom --image-tag "$cluster"
 ```
+
+The server pod's readiness probe uses `/healthz`, as Compose's health check does. The chart
+runs one replica, so a probe on the aggregate `/readyz` would take every project out of the
+Service when one project cannot open its ledger. Watch each project with `/readyz/<project>`.
 
 The chart keeps the SQLite databases and instance token hashes in one
 ReadWriteOnce claim. A replacement waits for the previous daemon to release

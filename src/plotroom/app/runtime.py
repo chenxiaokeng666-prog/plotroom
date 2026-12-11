@@ -70,6 +70,12 @@ class _SendRouteDeferred(Exception):
     """Keep a cap stop pending until its live lane has a delivery channel."""
 
 
+def _input_name(read: Callable[[], Awaitable[None]]) -> str:
+    """A readable name for an input in the log: its function, unwrapping ``partial``."""
+    target = getattr(read, "func", read)
+    return getattr(target, "__qualname__", type(target).__name__)
+
+
 class ProjectRuntime:
     def __init__(
         self,
@@ -87,6 +93,7 @@ class ProjectRuntime:
         fixture_github_merge: FixtureGitHubMerge | None = None,
         usage_meter: UsageMeter | None = None,
         switchboard_bridged: bool = False,
+        retry_seconds: float = 5.0,
     ) -> None:
         self.ledger = ledger
         self.clock = clock
@@ -114,6 +121,8 @@ class ProjectRuntime:
         )
         self._action_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
+        self._retry_seconds = retry_seconds
+        self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep  # tests watch the backoff
 
     async def tick_if_due(self) -> bool:
         now = self.clock.now()
@@ -511,7 +520,10 @@ class ProjectRuntime:
 
     def start(self) -> None:
         self._tasks = [asyncio.create_task(self._ticks()), asyncio.create_task(self._actions())]
-        self._tasks.extend(asyncio.ensure_future(read()) for read in self.inputs)
+        self._tasks.extend(
+            asyncio.ensure_future(self._supervised(f"input {_input_name(read)}", read))
+            for read in self.inputs
+        )
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -523,12 +535,48 @@ class ProjectRuntime:
         self._tasks.clear()
 
     async def _ticks(self) -> None:
-        while True:
-            await asyncio.sleep(max(0, (self.next_tick - self.clock.now()).total_seconds()))
-            await self.tick_if_due()
+        async def ticks() -> None:
+            while True:
+                await asyncio.sleep(max(0, (self.next_tick - self.clock.now()).total_seconds()))
+                await self.tick_if_due()
+
+        await self._supervised("tick", ticks)
 
     async def _actions(self) -> None:
+        async def actions() -> None:
+            while True:
+                committed = self.ledger.commit_signal
+                if not await self.run_one_action():
+                    await committed.wait()
+
+        await self._supervised("action", actions)
+
+    async def _supervised(self, loop: str, run: Callable[[], Awaitable[None]]) -> None:
+        """Run a background loop for the daemon's life: restart it after a failure.
+
+        A transient fault (SQLite busy past its timeout, a provider read) must not end the loop
+        while the project still reports ready. A failed tick leaves ``next_tick`` where it was,
+        so the restarted loop runs that tick at once. The delay doubles while the loop keeps
+        failing, up to a minute, and resets once it has run for a whole delay.
+        """
+        delay = self._retry_seconds
         while True:
-            committed = self.ledger.commit_signal
-            if not await self.run_one_action():
-                await committed.wait()
+            started = asyncio.get_running_loop().time()
+            try:
+                await run()
+                return
+            except Exception as exc:
+                if asyncio.get_running_loop().time() - started > max(delay, 1.0):
+                    delay = self._retry_seconds  # it ran healthy for a while: start over
+                # Exception text can carry provider data; the class is enough to find the line.
+                log.error(
+                    "project background loop failed; restarting it",
+                    extra={
+                        "project": self.ledger.project_id,
+                        "loop": loop,
+                        "error": type(exc).__name__,
+                        "retry_seconds": delay,
+                    },
+                )
+            await self._sleep(delay)
+            delay = min(max(delay * 2, self._retry_seconds), 60.0)
