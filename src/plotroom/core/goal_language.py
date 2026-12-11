@@ -14,6 +14,7 @@ _MAX_SOURCE = 4096
 _MAX_TOKENS = 512
 _MAX_DEPTH = 32
 _WORD_OR_INTEGER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*|[0-9]+")
+_LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 _DECODER = json.JSONDecoder()
 
 
@@ -22,8 +23,15 @@ class GoalSyntaxError(ValueError):
 
     def __init__(self, text: str, position: int, message: str) -> None:
         self.position = position
-        self.line = text.count("\n", 0, position) + 1
-        self.column = position - text.rfind("\n", 0, position)
+        self.line = 1
+        line_start = 0
+        # Look one character ahead so a CRLF at the offset stays together.
+        for line_break in _LINE_BREAK.finditer(text, 0, position + 1):
+            if line_break.end() > position:
+                break
+            self.line += 1
+            line_start = line_break.end()
+        self.column = position - line_start + 1
         super().__init__(f"{message} at line {self.line}, column {self.column}")
 
 
