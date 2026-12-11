@@ -177,7 +177,8 @@ def _in_log(path: str, title: str, logged: tuple[str, ...]) -> bool:
             return True
         if (located := _LOCATED_TEST.match(test)) is not None:
             file, name = located.groups()
-            absolute = file.startswith("/") or (len(file) > 2 and file[1:3] in (":/", ":\\"))
+            file = file.replace("\\", "/")  # a Windows runner prints D:\a\app\math.test.js
+            absolute = file.startswith("/") or (len(file) > 2 and file[1:3] == ":/")
             if name == title and (file == path or (absolute and file.endswith(f"/{path}"))):
                 return True
     return False

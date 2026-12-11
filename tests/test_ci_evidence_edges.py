@@ -222,6 +222,7 @@ def test_a_bare_node_test_title_is_a_test_when_the_spec_log_names_that_failing_t
     ("logged_path", "title", "is_test"),
     [
         ("/home/runner/work/app/app/math.test.js", "multiplies two numbers", True),
+        ("D:\\a\\app\\app\\math.test.js", "multiplies two numbers", True),  # a Windows runner
         ("sub/math.test.js", "multiplies two numbers", False),  # the same name in another file
         ("math.test.js", "adds two numbers", False),  # another title
     ],
