@@ -212,6 +212,15 @@ def test_invalid_predicates_produce_positioned_errors(predicate: str, position: 
     assert error.value.position == len(prefix) + position
 
 
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r"])
+def test_invalid_predicate_reports_line_and_column_for_each_line_ending(separator: str) -> None:
+    with pytest.raises(GoalSyntaxError, match="line 2, column 17") as error:
+        parse_goal("every issue where state=open" + separator + "satisfies state=pending")
+
+    assert error.value.line == 2
+    assert error.value.column == 17
+
+
 @pytest.mark.parametrize(
     ("predicate", "message"),
     [
