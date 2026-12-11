@@ -33,12 +33,23 @@ async def reconcile_checklist_reminders(uow: UnitOfWork, workers: frozenset[str]
         subject = json.dumps((lane, owner), separators=(",", ":"))
         item = active.pop(subject, None)
         payload = [step.render() for step in steps]
+        role = f"worker:{owner}" if owner in workers else "orchestrator"
         if item is not None and item.context["published_at"] > cutoff:
-            if item.state == "open" and item.context["steps"] != payload:
+            if item.role != role:
+                # The owner became (or stopped being) a configured worker: move the reminder now,
+                # keeping its daily schedule, rather than at its next publication.
+                await uow.clear_item(CHECKLIST_REMINDER, subject)
+                await uow.raise_item(
+                    CHECKLIST_REMINDER,
+                    subject,
+                    role,
+                    {**item.context, "steps": payload},
+                    state="snoozed" if item.state == "snoozed" else "open",
+                )
+            elif item.state == "open" and item.context["steps"] != payload:
                 context = {**item.context, "steps": payload}
                 await uow.save_item(replace(item, context=context), record_change=False)
             continue
-        role = f"worker:{owner}" if owner in workers else "orchestrator"
         if item is not None and item.role != role:
             await uow.clear_item(CHECKLIST_REMINDER, subject)
         await uow.raise_item(

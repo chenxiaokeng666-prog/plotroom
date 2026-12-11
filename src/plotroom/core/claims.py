@@ -8,7 +8,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from itertools import combinations
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from plotroom.core.events import LedgerError
 
@@ -249,13 +249,33 @@ async def release(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
     return {"claims": [entry.render() for entry in released], "changed": bool(released)}
 
 
-async def sync_items(uow: UnitOfWork, kind: str, desired: dict[str, dict[str, Any]]) -> None:
-    """Refresh one state-backed item per subject, preserving unchanged occurrences."""
-    active = await uow.active_item_subjects(kind)
-    for subject in sorted(active - desired.keys()):
+async def sync_items(
+    uow: UnitOfWork,
+    kind: str,
+    desired: dict[str, dict[str, Any]],
+    *,
+    notes: frozenset[str] = frozenset(),
+) -> None:
+    """Refresh one state-backed item per subject, preserving unchanged occurrences.
+
+    A change only in a ``notes`` key updates the item but keeps its state, so an acknowledged
+    item is not reopened by a note coming or going.
+    """
+    active = {item.subject_ref: item for item in await uow.active_items(kind)}
+    for subject in sorted(active.keys() - desired.keys()):
         await uow.clear_item(kind, subject)
     for subject, context in sorted(desired.items()):
-        await uow.raise_item(kind, subject, "orchestrator", context)
+        current = active.get(subject)
+        state: Literal["open", "snoozed"] = "open"
+        if (
+            notes
+            and current is not None
+            and current.state == "snoozed"
+            and {k: v for k, v in current.context.items() if k not in notes}
+            == {k: v for k, v in context.items() if k not in notes}
+        ):
+            state = "snoozed"
+        await uow.raise_item(kind, subject, "orchestrator", context, state=state)
 
 
 def _shortest_prefixes(entries: list[tuple[Claim, str]]) -> list[str]:

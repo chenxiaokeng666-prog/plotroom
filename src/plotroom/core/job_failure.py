@@ -56,7 +56,8 @@ _PASSING = re.compile(
 # the list reporter marks a failed spec with U+2718 as it runs.
 _NODE_DETAILS = re.compile(r"^\u2716 failing tests:$")
 _NODE_FAILED = re.compile(r"^\u2716 (\S.*?)(?: \(\d[\d.]*m?s\))?$")
-_NODE_AT = re.compile(r"^test at (\S+)$")
+# The location is unquoted, so a path may hold spaces: it ends at its line and column.
+_NODE_AT = re.compile(r"^test at (.+:\d+:\d+)$")
 _TAP_FAILED = re.compile(r"^not ok \d+ - (?!.*# (?:SKIP|TODO)\b)(.+?)(?: # .*)?$")
 # "not ok 2 - x # TODO" and "# SKIP" are not failures, and neither is the YAML block that follows
 _TAP_DIRECTED = re.compile(r"^(?:not )?ok \d+ - .*# (?:SKIP|TODO)\b")
@@ -82,8 +83,9 @@ _PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
 _PYTEST_E_LINE = re.compile(r"^E {2,}\S")
 _PYTEST_BLOCK = re.compile(r"^(_+ .+ _+|={3,} .*)$")
 _TEST_ID = (
-    # pytest's short summary: a node id may hold spaces (a parameter), and ends at " - message"
-    re.compile(r"^(?:FAILED|ERROR) (\S+::.+?)(?: - .*)?\s*$"),
+    # pytest's short summary: a node id ends at " - message", except inside a bracketed
+    # parameter id, which may itself hold spaces and " - " and runs to its closing bracket.
+    re.compile(r"^(?:FAILED|ERROR) (\S+::[^\s\[]*(?:\[.*?\](?= - |\s*$))?)(?: - .*)?\s*$"),
     re.compile(r"^--- FAIL: (\S+)"),  # go test
 )
 

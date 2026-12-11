@@ -187,7 +187,7 @@ class Config:
 def default_config_path(env: Mapping[str, str]) -> Path:
     """``PLOTROOM_CONFIG``, else ``~/.config/plotroom/config.toml``."""
     if explicit := env.get("PLOTROOM_CONFIG"):
-        return Path(explicit).expanduser()
+        return expand_path("PLOTROOM_CONFIG", explicit)
     return Path.home() / ".config" / "plotroom" / "config.toml"
 
 
@@ -226,7 +226,7 @@ def load_config(
     data_dir = _data_dir(env.get("PLOTROOM_DATA_DIR"), raw.get("data_dir"), base).resolve()
     backup_dir = None
     if (backup_path := raw.get("backup_dir")) is not None:
-        backup_dir = (base / Path(_string("backup_dir", backup_path)).expanduser()).resolve()
+        backup_dir = (base / expand_path("backup_dir", backup_path)).resolve()
         if backup_dir.is_relative_to(data_dir) or data_dir.is_relative_to(backup_dir):
             raise ConfigError("backup_dir must be separate from data_dir")
     host = _string("host", env.get("PLOTROOM_HOST", raw.get("host", DEFAULT_HOST)))
@@ -311,11 +311,22 @@ def load_config(
 def _data_dir(env_value: str | None, file_value: Any, base: Path) -> Path:
     """The environment's path is relative to the process; the file's is relative to the file."""
     if env_value is not None:
-        return Path(_string("PLOTROOM_DATA_DIR", env_value)).expanduser()
+        return expand_path("PLOTROOM_DATA_DIR", env_value)
     if file_value is None:
         return default_data_dir()
-    candidate = Path(_string("data_dir", file_value)).expanduser()
+    candidate = expand_path("data_dir", file_value)
     return candidate if candidate.is_absolute() else (base / candidate)
+
+
+def expand_path(name: str, value: Any) -> Path:
+    """A path setting with ``~`` expanded; an unknown ``~user`` is a configuration error."""
+    text = _string(name, value)
+    if "\0" in text:
+        raise ConfigError(f"{name} must not contain a NUL character")
+    try:
+        return Path(text).expanduser()
+    except RuntimeError, ValueError:
+        raise ConfigError(f"{name} could not expand the home directory") from None
 
 
 def _string(name: str, value: Any) -> str:
@@ -539,14 +550,7 @@ def _embedders(projects: tuple[str, ...], table: Any, base: Path) -> dict[str, E
         if "key_file" in settings:
             if endpoint.scheme != "https":
                 raise ConfigError(f"{label}.key_file requires an HTTPS endpoint")
-            setting = f"{label}.key_file"
-            key_path = _string(setting, settings["key_file"])
-            if "\0" in key_path:
-                raise ConfigError(f"{setting} must not contain a NUL character")
-            try:
-                key_file = base / Path(key_path).expanduser()
-            except RuntimeError:
-                raise ConfigError(f"{setting} could not expand the home directory") from None
+            key_file = base / expand_path(f"{label}.key_file", settings["key_file"])
         configured[project_id] = EmbedderConfig(url, EmbeddingModel(model, dimension), key_file)
     return configured
 
@@ -565,12 +569,8 @@ def _session_readers(
         if not isinstance(raw_settings, dict):
             raise ConfigError(f"{label} must be a table")
         settings = cast("dict[str, Any]", raw_settings)
-        home = (
-            base / Path(_string(f"{label}.claude_home", settings.get("claude_home"))).expanduser()
-        )
-        support = (
-            base / Path(_string(f"{label}.app_support", settings.get("app_support"))).expanduser()
-        )
+        home = base / expand_path(f"{label}.claude_home", settings.get("claude_home"))
+        support = base / expand_path(f"{label}.app_support", settings.get("app_support"))
         interval = _integer(f"{label}.poll_seconds", settings.get("poll_seconds", 1), minimum=1)
         configured[project_id] = SessionReaderConfig(
             home.resolve(), support.resolve(), sessions[project_id], interval
@@ -675,7 +675,7 @@ def _openrouter_runs(
             if pin in pins:
                 raise ConfigError("each OpenRouter run must have a unique key pin")
             pins.add(pin)
-            path = base / Path(_string(f"{label} key_file", binding["key_file"])).expanduser()
+            path = base / expand_path(f"{label} key_file", binding["key_file"])
             runs[run] = OpenRouterRun(path, pin)
         configured[project_id] = runs
     return configured
@@ -711,9 +711,7 @@ def _github_projects(
             names.add(name)
         token_file = None
         if "token_file" in settings:
-            token_file = (
-                base / Path(_string(f"{label}.token_file", settings["token_file"])).expanduser()
-            )
+            token_file = base / expand_path(f"{label}.token_file", settings["token_file"])
         api_url = _string(f"{label}.api_url", settings.get("api_url", GITHUB_API)).rstrip("/")
         if not is_github_api_url(api_url):
             raise ConfigError(f"{label}.api_url must be the GitHub API or a loopback fixture")
@@ -758,7 +756,7 @@ def _webhook_secret(
         raise ConfigError(f"{label}.webhook_secret_file and webhook_secret_ref cannot be combined")
     if "webhook_secret_file" in settings:
         name = f"{label}.webhook_secret_file"
-        return base / Path(_string(name, settings["webhook_secret_file"])).expanduser(), None
+        return base / expand_path(name, settings["webhook_secret_file"]), None
     if "webhook_secret_ref" in settings:
         reference = _string(f"{label}.webhook_secret_ref", settings["webhook_secret_ref"])
         if reference_scheme(reference) not in SECRET_REFERENCE_SCHEMES:
@@ -820,7 +818,7 @@ def _github_app(settings: dict[str, Any], label: str, base: Path) -> GitHubAppCo
     installation = _integer(f"{label}.installation_id", app["installation_id"], minimum=1)
     if installation > 2**63 - 1:
         raise ConfigError(f"{label}.installation_id is too large")
-    key = Path(_string(f"{label}.private_key_file", app["private_key_file"])).expanduser()
+    key = expand_path(f"{label}.private_key_file", app["private_key_file"])
     return GitHubAppConfig(client_id, installation, base / key)
 
 
@@ -1008,18 +1006,14 @@ def _ticket_trees(
         if "ticket_tree" in settings:
             field_name = f"projects.{project_id}"
             tree = (
-                base
-                / Path(_string(f"{field_name}.ticket_tree", settings["ticket_tree"])).expanduser()
+                base / expand_path(f"{field_name}.ticket_tree", settings["ticket_tree"])
             ).resolve()
             if "bmad_installation" not in settings:
                 raise ConfigError(
                     f"{field_name}.bmad_installation must name a trusted BMad installation"
                 )
             installation = (
-                base
-                / Path(
-                    _string(f"{field_name}.bmad_installation", settings["bmad_installation"])
-                ).expanduser()
+                base / expand_path(f"{field_name}.bmad_installation", settings["bmad_installation"])
             ).resolve()
             sources[project_id] = tree, installation
     return sources
@@ -1077,10 +1071,7 @@ def _github_work_items(
         if project_id not in github:
             raise ConfigError(f"{label} needs GitHub configuration for its work-item source")
         installation = (
-            base
-            / Path(
-                _string(f"{label}.bmad_installation", project.get("bmad_installation"))
-            ).expanduser()
+            base / expand_path(f"{label}.bmad_installation", project.get("bmad_installation"))
         ).resolve()
         if "github_ticket_tree" in configured:
             tree = _string(f"{label}.github_ticket_tree", project["github_ticket_tree"])
@@ -1099,10 +1090,7 @@ def _github_work_items(
         if settings.keys() - {"store_config", "milestone"}:
             raise ConfigError(f"{label}.github_issues supports store_config and milestone")
         store = (
-            base
-            / Path(
-                _string(f"{label}.github_issues.store_config", settings.get("store_config"))
-            ).expanduser()
+            base / expand_path(f"{label}.github_issues.store_config", settings.get("store_config"))
         ).resolve()
         milestone = (
             _integer(f"{label}.github_issues.milestone", settings["milestone"], minimum=1)

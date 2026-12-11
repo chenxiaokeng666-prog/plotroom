@@ -9,6 +9,7 @@ come from the check evidence (annotations or JUnit) the poller already keeps for
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import FieldSpec, NewEvent
@@ -152,6 +153,10 @@ def failing_jobs(
     ]
 
 
+# A test id as Node's spec reporter and Playwright print it: file:line:col, U+203A, then the name.
+_LOCATED_TEST = re.compile(r"^(?:\[[^\]]+\] \u203a )?(.+):\d+:\d+ \u203a (.+)$")
+
+
 def _in_log(path: str, title: str, logged: tuple[str, ...]) -> bool:
     """Whether the log's failing tests include the one this annotation names.
 
@@ -160,10 +165,23 @@ def _in_log(path: str, title: str, logged: tuple[str, ...]) -> bool:
     ``tests/test_x.py::TestC::test_y``, not the same name in another file. A logged name with no
     file, such as go test's ``--- FAIL: TestFormat``, cannot say which file an annotation is on,
     so it confirms nothing.
+
+    Node and Playwright print ``file:line:col`` and the name, joined by U+203A (Playwright may
+    lead with a ``[project]``), and the file may be absolute: it confirms a title when its file
+    is the annotation's path, or an absolute path that ends in it.
     """
-    return bool(title) and any(
-        test.startswith(f"{path}::") and test.endswith(f"::{title}") for test in logged
-    )
+    if not title:
+        return False
+    for test in logged:
+        if test.startswith(f"{path}::") and test.endswith(f"::{title}"):
+            return True
+        if (located := _LOCATED_TEST.match(test)) is not None:
+            file, name = located.groups()
+            file = file.replace("\\", "/")  # a Windows runner prints D:\a\app\math.test.js
+            absolute = file.startswith("/") or (len(file) > 2 and file[1:3] == ":/")
+            if name == title and (file == path or (absolute and file.endswith(f"/{path}"))):
+                return True
+    return False
 
 
 def job_report(

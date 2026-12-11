@@ -181,6 +181,8 @@ clears the pattern and keeps only the PR's exact branch, including after the mer
 can then start a sibling lane on another branch the old pattern matched. If the branch changed,
 Plotroom records a `core.lane_branch_changed` event, and polls and merges follow the new branch.
 When a live merge has one clear lane owner, it can bind that lane even before `lane_ready`.
+Before then, a pull request on a branch only one lane's pattern matches already belongs to that
+lane: its events name the lane, and it raises no overlap with the lane's own claims.
 Merges first seen in the initial history scan stay historical.
 Before reporting ready, the orchestrator can set a branch that the pattern matches with
 `lane_branch(lane, branch)`. Moving to a branch already held by another open lane is refused.

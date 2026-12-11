@@ -80,6 +80,12 @@ class Checklist:
     def open_steps(self) -> tuple[ChecklistStep, ...]:
         return tuple(step for step in self.steps if step.completion_ref is None)
 
+    @property
+    def finished(self) -> bool:
+        """The lane's PR merged (the checklist is active) and no step is open: the lane's work
+        is done, and it no longer holds its work items."""
+        return self.state == "active" and not self.open_steps()
+
     def step_id(self, step: ChecklistStep) -> int:
         """A step's id: its 1-based position in the declared checklist."""
         return self.steps.index(step) + 1

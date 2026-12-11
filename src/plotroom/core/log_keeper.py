@@ -10,10 +10,11 @@ further back than that. So while the log streams past, this keeps two things:
   the line that opens the step.
 
 When the log ends, the step that failed (the last one to report an error before Actions' post-job
-cleanup) is looked at. If its first failure is inside the tail, the tail is the result, as it
-always was. If it came before the tail, the result is the step's opening line, a window of the
-log from its first failure, and a shorter tail, the three joined by marker lines that name the
-log's own line numbers of what was left out::
+cleanup, or failing that, the last post step after it to report one) is looked at. If its first
+failure is inside the tail, the tail is the result, as it always was. If it came before the tail,
+the result is the step's opening line, a window of the log from its first failure, and a shorter
+tail, the three joined by marker lines that name the log's own line numbers of what was left
+out::
 
     ##[group]Run npx playwright test
     ##[plotroom]lines 9-118 of the job log are not kept
@@ -106,6 +107,10 @@ class LogKeeper:
         self._failing: _Step | None = None  # the step that holds the last error before cleanup
         self._failing_error: tuple[int, bytes] | None = None  # that error's line number and text
         self._cleanup = False
+        # A post step after the cleanup line that reports an error: the failing step only when
+        # no step before the cleanup did, as ``locate_failure`` reads a log.
+        self._post_failing: _Step | None = None
+        self._post_error: tuple[int, bytes] | None = None
 
     def feed(self, chunk: bytes) -> None:
         self.total += len(chunk)
@@ -142,7 +147,7 @@ class LogKeeper:
             while tail and size > room:
                 size -= len(tail.pop(0)[1])
             return b"\n" + b"".join(raw for _, raw in tail)
-        pinned = self._failing_error
+        pinned = self._failing_error if self._failing is not None else self._post_error
         reserve = 4 * MARKER_RESERVE + HEADER_WIDTH
         budget = room - step.size - len(step.header or b"") - reserve
         tail = list(self._tail)
@@ -170,7 +175,7 @@ class LogKeeper:
 
     def _failing_before_tail(self) -> _Step | None:
         """The failed step, when its first failure is further back than the tail reaches."""
-        step = self._failing
+        step = self._failing if self._failing is not None else self._post_failing
         if step is None or not step.lines or not self._tail:
             return None
         return step if step.first_no < self._tail[0][0] else None
@@ -192,8 +197,6 @@ class LogKeeper:
         while self._tail_bytes > self.keep:
             self._tail_bytes -= len(self._tail.popleft()[1])
             self._dropped = True
-        if self._cleanup:
-            return
         step = self._step
         text: str | None = None
         # Reading a line costs more than keeping it, so only the lines that can matter are read:
@@ -205,8 +208,11 @@ class LogKeeper:
         if _ANY_MARK in raw or _CLEANUP in raw or looks or marks:
             text = line_text(raw.decode("utf-8", errors="replace"))
         if text is not None:
-            if is_cleanup(text):
+            if is_cleanup(text) and not self._cleanup:
                 self._cleanup = True
+                # Nothing after it joins the step's window. A post step with no header of its own is
+                # read, as ``locate_failure`` reads it, as part of the last step that opened.
+                self._step = _Step(step.header, step.header_no, in_header=False)
                 return
             if is_step_start(text):
                 self._step = _Step(raw[:HEADER_WIDTH].rstrip(b"\r\n") + b"\n", no)
@@ -219,8 +225,11 @@ class LogKeeper:
                     return
                 step.in_header = False
             if is_error_mark(text):
-                self._failing = step
-                self._failing_error = (no, raw[:HEADER_WIDTH].rstrip(b"\r\n") + b"\n")
+                error = (no, raw[:HEADER_WIDTH].rstrip(b"\r\n") + b"\n")
+                if self._cleanup:
+                    self._post_failing, self._post_error = step, error
+                else:
+                    self._failing, self._failing_error = step, error
             step.tap, excused = tap_excused(step.tap, text)
             if marks and not excused and is_runner_marker(text):
                 # A runner's own mark outranks what an earlier line merely looked like (a

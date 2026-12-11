@@ -434,6 +434,10 @@ async def _project_pull(
     if not changes:
         if current != projected:
             await uow.save_pull_request(projected)
+            if current is not None and current.updated_at != projected.updated_at:
+                # A retarget changes the diff and keeps the head: the file list read before it
+                # no longer confirms an overlap.
+                uow.pull_overlaps_changed()
         return
     if current is not None and current.head_repository == repository:
         branches.add(current.branch)

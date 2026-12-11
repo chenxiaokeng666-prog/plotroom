@@ -580,6 +580,14 @@ class SqliteStore:
                 if any(goal.uses_lanes for goal in goals)
                 else []
             )
+            # A finished lane has released its work items: it is no issue's active owner.
+            finished = set[str]()
+            for lane in lanes:
+                if lane.state != "archived" and lane.work_items:
+                    checklist = await checklists_sql.find_checklist(connection, lane.id)
+                    if checklist is not None and checklist.finished:
+                        finished.add(lane.id)
+            lanes = [lane for lane in lanes if lane.id not in finished]
             decisions = (
                 await human_queue_sql.decision_refs(connection)
                 if any(goal.uses_decisions for goal in goals)

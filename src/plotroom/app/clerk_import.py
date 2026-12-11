@@ -24,6 +24,9 @@ log = logging.getLogger("plotroom")
 
 _LINE_END = re.compile(r"\r\n?|\n")
 _HEADING = re.compile(r" {0,3}##[ \t]+(.+?)[ \t]*")
+# A ledger heading's optional closing sequence of hashes (`## Open PRs ##`). Trigger headings keep
+# theirs: their text is the trigger's retained source.
+_CLOSING = re.compile(r"[ \t]+#+$")
 _COMMENT_START = re.compile(r" {0,3}<!--")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LABEL = re.compile(r"(T[0-9]+):[ \t]*(.*)")
@@ -38,7 +41,6 @@ _NOTIFY = re.compile(r'- Tell the coordinator:[ \t]*"(.+?)"( Don\'t message the 
 _ARCHIVE_OWNER = re.compile(r'- Owner: [^`]+ `[^`]+`\. Its post-merge list is "none"\.')
 _TRIGGER_TITLE = "# Clerk triggers"
 _LEDGER_TITLE = re.compile(r"# Clerk ledger: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
-_OPEN_HEADING = re.compile(r"open prs(?:[ \t]+#+)?", re.IGNORECASE)
 _OPEN_HEADER = ("pr", "owner (lane)", "kind", "channel", "state", "after merge")
 _SKIP_HEADER = ("pr", "why, and who asked")
 
@@ -237,7 +239,7 @@ def parse_ledger(text: str) -> tuple[str, list[PullImportRow], list[SkipImportRo
         raise ValueError("expected a clerk ledger with an owner/repository title")
     pulls: dict[int, PullImportRow] = {}
     skips: dict[int, SkipImportRow] = {}
-    sections = _sections(text)
+    sections = [(_CLOSING.sub("", heading), body) for heading, body in _sections(text)]
     if not any(
         heading.lower() == "open prs"
         or heading.lower() == "skip list"
@@ -245,8 +247,7 @@ def parse_ledger(text: str) -> tuple[str, list[PullImportRow], list[SkipImportRo
         for heading, _ in sections
     ):
         raise ValueError("expected the clerk ledger template")
-    # A heading with closing hashes contributes to ambiguity without changing what gets imported.
-    open_sections = [body for heading, body in sections if _OPEN_HEADING.fullmatch(heading)]
+    open_sections = [body for heading, body in sections if heading.lower() == "open prs"]
     if len(open_sections) > 1 and any(
         (cells := _cells(line)) and cells[0].casefold() == "none"
         for body in open_sections

@@ -297,16 +297,37 @@ def render_pulls(
 
 
 def _log_segment_width(log: dict[str, Any], budget: int, *, marked: bool = False) -> int:
-    """The widest segment that fits one page alone, found from the budget so every page agrees."""
-    width = LOG_SEGMENT_WIDTH
-    while width > 1:
+    """The widest segment that fits one page alone, found once per log so every page agrees.
+
+    A three-byte character sizes the first guess. A segment of emoji or escaped control
+    characters costs more once serialized, so the width halves until this log's costliest
+    segment at that width also fits a page alone.
+    """
+    lines = str(log["text"]).splitlines()
+
+    def fits(segment: str) -> bool:
         probe = {
             **_log_header(log, 10**9, 10**9),
             **({"failure_offset": 10**9, "step_offset": 10**9} if marked else {}),
-            "lines": ["\u20ac" * width],
+            "lines": [segment],
             "next_offset": 10**9,
         }
-        if _fits(probe, budget):
+        return _fits(probe, budget)
+
+    def costliest(width: int) -> str:
+        segments = (
+            line[start : start + width] for line in lines for start in range(0, len(line), width)
+        )
+        # Ranked as ``_fits`` counts: UTF-8 bytes of the unescaped serialization.
+        return max(
+            segments,
+            key=lambda segment: len(json.dumps(segment, ensure_ascii=False).encode()),
+            default="",
+        )
+
+    width = LOG_SEGMENT_WIDTH
+    while width > 1:
+        if fits("\u20ac" * width) and fits(costliest(width)):
             return width
         width //= 2
     return 1
@@ -363,6 +384,9 @@ def render_job_log(
             break
     else:
         data.pop("next_offset", None)
+    if not page and offset < len(lines):
+        # A page must move forward: one that cannot hold a single segment would repeat forever.
+        raise LedgerError("unavailable", "log page exceeds the configured token budget")
     return data
 
 
