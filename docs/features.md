@@ -783,7 +783,9 @@ confirmed, the issue passes even when blocker evidence is unavailable.
 Predicates are `state = open`, `state = closed`, `milestone = <positive number>`, `label "name"`,
 `assigned_to human`, `assigned_to "login"`, `blocked_by(<predicate>)`, `lane "lane-id"`,
 and `decision "decision-id"`. Combine predicates with `not`, `and`, `or`, and parentheses.
-`lane` tests active lane ownership by GitHub issue reference, and `decision` tests whether
+`lane` tests active lane ownership by GitHub issue reference: a finished lane (merged, with a
+checklist, even an empty one, that has no open step) has released its items and owns none, and
+`decision` tests whether
 the decision governs the issue. Use `#42` or `owner/repository#42` to link a lane to a GitHub
 issue explicitly. A local ticket reference without a known GitHub issue can leave a lane
 predicate unavailable.

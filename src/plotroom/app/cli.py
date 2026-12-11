@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from plotroom.app.clerk_import import run_import
-from plotroom.app.config import ConfigError, load_config
+from plotroom.app.config import ConfigError, expand_path, load_config
 from plotroom.app.lock import LockError
 from plotroom.app.logging import setup_logging
 from plotroom.app.tokens import LocalCleanupError, TokenError, TokenRegistry, select_local_token
@@ -427,7 +427,7 @@ def _connect(
             if config_path is not None:
                 config_path = config_path.resolve()
             elif path := env.get("PLOTROOM_CONFIG"):
-                env["PLOTROOM_CONFIG"] = str(Path(path).expanduser().resolve())
+                env["PLOTROOM_CONFIG"] = str(expand_path("PLOTROOM_CONFIG", path).resolve())
             config = load_config(config_path, env, require_projects=False)
             location = DaemonLocation(config)
             if bearer is None:

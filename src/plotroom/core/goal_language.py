@@ -22,8 +22,10 @@ class GoalSyntaxError(ValueError):
 
     def __init__(self, text: str, position: int, message: str) -> None:
         self.position = position
-        self.line = text.count("\n", 0, position) + 1
-        self.column = position - text.rfind("\n", 0, position)
+        # The scanner takes CR, LF and CRLF alike as whitespace, so each ends a line here too.
+        before = text[:position].replace("\r\n", "\n").replace("\r", "\n")
+        self.line = before.count("\n") + 1
+        self.column = len(before) - before.rfind("\n")
         super().__init__(f"{message} at line {self.line}, column {self.column}")
 
 

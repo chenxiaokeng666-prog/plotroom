@@ -11,6 +11,7 @@ from plotroom.core.github_projection import (
     GitHubRecord,
     GitHubResource,
 )
+from plotroom.core.issue_refs import issue_number
 from plotroom.core.lanes import Lane
 
 
@@ -55,17 +56,6 @@ def verified_issue_projection(resource: GitHubResource | None) -> TypeGuard[GitH
         and resource.complete
         and resource.attributes.get(ISSUE_PAGINATION_VERIFIED) is True
     )
-
-
-def issue_number(repository: str, ref: str) -> int | None:
-    """Resolve numeric or GitHub-qualified refs against this project only."""
-    owner, separator, number = ref.rpartition("#")
-    if separator and owner and owner.casefold() != repository.casefold():
-        return None
-    if not number.isascii() or not number.isdecimal() or len(number) > 19:
-        return None
-    result = int(number)
-    return result if 0 < result <= 2**63 - 1 else None
 
 
 def _links(repository: str, entries: Iterable[tuple[str, Iterable[str]]]) -> dict[int, set[str]]:

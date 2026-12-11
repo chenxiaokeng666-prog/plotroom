@@ -1110,7 +1110,7 @@ def test_a_parametrized_test_id_with_spaces_is_kept_whole() -> None:
     assert failure is not None
     assert failure.tests == (
         "tests/test_api.py::test_value[hello world]",
-        "tests/test_api.py::test_value[a",
+        "tests/test_api.py::test_value[a - b]",
         "tests/test_api.py::test_plain",
     )
 
