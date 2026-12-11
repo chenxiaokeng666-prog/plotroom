@@ -293,7 +293,11 @@ class ProjectRuntime:
                     await finish_action(uow, action, "failed")
                     return None
                 result = await authorize_branch_update(
-                    uow, action, update, calls_before=calls_before
+                    uow,
+                    action,
+                    update,
+                    calls_before=calls_before,
+                    after_unsent=declined is not None and not declined.fields["sent"],
                 )
                 if result is not None:
                     return result
