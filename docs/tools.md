@@ -38,7 +38,8 @@ freshness, overlaps and closing keywords, and can require a completed Kodus revi
 is advisory: a person or a clerk session does the merge. A refusal someone can act on goes to
 the owning worker, or to the orchestrator for a PR no lane owns. During a deploy window,
 `freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
-advice: it does not stop anyone from merging outside the gate.
+advice: it does not stop anyone from merging outside the gate. A fixture branch update that a
+freeze stops before it is sent goes out after `unfreeze`.
 
 *How old a verdict's evidence is:* `as_of` is the oldest observation among the verdict's inputs.
 It is not the age of all of them, and an input is counted whether or not a rule got to it: a
@@ -58,7 +59,8 @@ settles a tie:
 - `labels`: the PR's labels.
 - `main`: the default branch itself.
 - `comparison`: the comparison of the PR with the default branch.
-- `pull_text`: the PR's body and commit messages.
+- `pull_text`: the PR's body and commit messages, every commit included. Past the 250 commits
+  GitHub lists for a PR, they are read from a comparison of the PR's base with its head.
 - `kodus_review`: the Kodus review evidence, only where a Kodus review is required.
 
 An input that has not been observed is left out. A `merge_gate` call without `expected_head_sha` or

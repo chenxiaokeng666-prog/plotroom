@@ -608,7 +608,11 @@ that started only after the merge does not. If your branch protection requires o
 name them, or an optional check still running at an auto-merge opens an item.
 
 A commit status is judged by its latest report at the merge, so a success reported afterward
-hides nothing.
+hides nothing. The statuses of a merge waiting to be judged are read with its checks, with or
+without `min_checks`, including on the read a merge webhook triggers; until they are, the merge
+waits. Toward `min_checks`, a check run and a commit status whose names differ only in case count
+as one check, as the gate counts them. A check run that failed by the merge counts as failed even when GitHub later
+updated the same run to success.
 
 Items left open by an earlier version close when the cached evidence shows a `passed` merge; each
 tick judges the next 20 open items. The orchestrator can acknowledge all the open items of one kind with

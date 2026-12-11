@@ -83,29 +83,50 @@ async def fetch_files(
     )
 
 
+# GitHub's pull request commits endpoint lists at most 250 commits. Past that, the commits come
+# from a paged comparison of the PR's base commit with its head, which lists the same commits
+# and pages without that cap.
+PULL_COMMITS_CAP = 250
+
+
 async def fetch_pull_text(
     api: GitHubReadClient, client: httpx.AsyncClient, token: str, pr: PullRequest
 ) -> GitHubResource:
     path = f"/pulls/{pr.number}"
 
-    async def confirm_pull() -> tuple[str, int]:
+    async def confirm_pull() -> tuple[str, int, str]:
         current = obj(await api.get(client, token, path))
         if string(obj(current["head"])["sha"]) != pr.head_sha or datetime.fromisoformat(
             string(current["updated_at"])
         ) != datetime.fromisoformat(pr.updated_at):
             raise ValueError("PR changed during text poll")
-        body = current["body"]
-        return "" if body is None else string(body), number(current["commits"])
+        body, count = current["body"], number(current["commits"])
+        base_sha = ""
+        if count > PULL_COMMITS_CAP:  # only the comparison needs the base
+            base_sha = string(obj(current["base"])["sha"])
+            if not full_sha(base_sha):
+                raise ValueError("PR base is unknown during text poll")
+        return "" if body is None else string(body), count, base_sha
 
-    body, expected = await confirm_pull()
+    body, expected, base_sha = await confirm_pull()
+    if expected <= PULL_COMMITS_CAP:
+        rows = api.pages(client, token, f"{path}/commits", verify_terminal=True)
+    else:
+        rows = api.pages(
+            client,
+            token,
+            f"/compare/{base_sha}...{pr.head_sha}",
+            key="commits",
+            verify_terminal=True,
+        )
     commits: dict[str, str] = {}
-    async for row in api.pages(client, token, f"{path}/commits", verify_terminal=True):
+    async for row in rows:
         sha = string(row["sha"])
         if not full_sha(sha) or sha in commits or len(commits) >= expected:
             raise ValueError("invalid PR commit list")
         commits[sha] = string(obj(row["commit"])["message"])
-    if (body, expected) != await confirm_pull():
-        raise ValueError("PR body or commit count moved during text poll")
+    if (body, expected, base_sha) != await confirm_pull():
+        raise ValueError("PR body, commit count or base moved during text poll")
     if len(commits) != expected or next(reversed(commits), None) != pr.head_sha:
         raise ValueError("incomplete PR commit list")
     return GitHubResource(
