@@ -488,6 +488,18 @@ def helm(work: Path, *command: str, data: str | None = None) -> str:
     return result.stdout + result.stderr if command[0] == "push" else result.stdout
 
 
+# Older charts probed the aggregate /readyz, and a bundle built from such a reviewed SHA must
+# still verify. tests/test_helm_chart_guards.py holds the current chart to a probe that stays
+# ready while one project is unavailable (/healthz).
+READINESS_PATHS = ("/healthz", "/readyz")
+
+
+def probes_readiness(server: Mapping[str, Any]) -> bool:
+    """Whether the server container has an HTTP readiness probe on a daemon readiness path."""
+    probe = server.get("readinessProbe") or {}
+    return (probe.get("httpGet") or {}).get("path") in READINESS_PATHS
+
+
 def verify_package(package: Path, work: Path, target: Target = HISTORICAL) -> None:
     metadata = yaml.safe_load(helm(work, "show", "chart", str(package)))
     values = yaml.safe_load(helm(work, "show", "values", str(package)))
@@ -526,9 +538,8 @@ def verify_package(package: Path, work: Path, target: Target = HISTORICAL) -> No
         for pod in pods.values()
     ):
         raise ValueError("rendered workloads must use the pinned public image without pull secrets")
-    server = pods["Deployment"]["containers"][0]
-    if server.get("readinessProbe", {}).get("httpGet", {}).get("path") != "/readyz":
-        raise ValueError("the chart does not probe the daemon /readyz endpoint")
+    if not probes_readiness(pods["Deployment"]["containers"][0]):
+        raise ValueError("the chart does not probe the daemon /healthz or /readyz endpoint")
 
 
 def package_chart(
