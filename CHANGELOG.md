@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 (2026-12-11)
+
+## What's Changed
+* chore(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the actions-compatible group by @dependabot[bot] in https://github.com/mgd43b/plotroom/pull/433
+* docs: record epic 2 retrospective and verdict by @mgd43b in https://github.com/mgd43b/plotroom/pull/435
+* docs: sync ticket tree with closed issues and draft two tickets by @mgd43b in https://github.com/mgd43b/plotroom/pull/436
+* docs: design signed GitHub webhook polling by @mgd43b in https://github.com/mgd43b/plotroom/pull/440
+* fix: add a version flag and reuse cached recovery annotations by @mgd43b in https://github.com/mgd43b/plotroom/pull/441
+* docs: draft four merge-gate bugs from the 0.7.0 trial by @mgd43b in https://github.com/mgd43b/plotroom/pull/443
+* fix: name why the merge gate cannot judge checks or overlap yet by @mgd43b in https://github.com/mgd43b/plotroom/pull/448
+* docs: record epic 2 live Codex and App renewal witnesses on kind by @mgd43b in https://github.com/mgd43b/plotroom/pull/442
+* feat: wake GitHub polling from signed webhooks by @mgd43b in https://github.com/mgd43b/plotroom/pull/449
+* fix: keep scheduled work running and readiness honest in the daemon and chart by @mgd43b in https://github.com/mgd43b/plotroom/pull/477
+* fix: read every commit of a long PR, judge outside merges as the gate does, resume frozen branch updates by @mgd43b in https://github.com/mgd43b/plotroom/pull/478
+* fix: page every CI log, keep post-step failures and whole test ids; lanes, goals and config agree by @mgd43b in https://github.com/mgd43b/plotroom/pull/479
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.7.0...v0.8.0
+
 ## 0.7.0 (2026-12-06)
 
 ## What's Changed
